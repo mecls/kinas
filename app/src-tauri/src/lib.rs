@@ -230,8 +230,14 @@ pub fn run() {
                 std::thread::spawn(move || {
                     let store = app.state::<store::Store>();
                     let conn = store.conn();
-                    if let Err(e) = crew::focus::stamp(&conn, store.org_id(), focused, store::now_ms()) {
+                    let now = store::now_ms();
+                    if let Err(e) = crew::focus::stamp(&conn, store.org_id(), focused, now) {
                         log::warn!("crew: the focus stamp was not written: {e}");
+                    }
+                    // The span behind "While you were away" (slice 11.2): opened on gain, ended on loss.
+                    let change = if focused { crew::focus::Focus::Gained } else { crew::focus::Focus::Lost };
+                    if let Err(e) = crew::focus::span(&conn, store.org_id(), change, now) {
+                        log::warn!("crew: the focus span was not written: {e}");
                     }
                 });
             }

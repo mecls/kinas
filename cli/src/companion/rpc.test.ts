@@ -262,3 +262,21 @@ describe("the pairing verbs (slice 8.1)", () => {
     expect((out.reply as { phones: unknown[] }).phones).toHaveLength(1);
   });
 });
+
+describe("focus-report (slice 11.2)", () => {
+  test("it keeps the Mac's spans on this machine and answers how many it holds", async () => {
+    const d = deps();
+    const r = await rpc(JSON.stringify({ verb: "focus-report", spans: [[1_795_600_000_000, 1_795_600_060_000]] }), d);
+    expect(r).toEqual({ reply: { v: 1, kept: 1 }, exit: 0 });
+    const again = await rpc(JSON.stringify({ verb: "focus-report", spans: [[1_795_600_000_000, 1_795_600_120_000], [1_795_600_500_000, 1_795_600_560_000]] }), d);
+    expect(again).toEqual({ reply: { v: 1, kept: 2 }, exit: 0 });
+    expect(JSON.parse(readFileSync(join(d.paths.state, "focus-spans.json"), "utf8"))).toEqual([[1_795_600_000_000, 1_795_600_120_000], [1_795_600_500_000, 1_795_600_560_000]]);
+  });
+
+  test("a request the validator refuses writes nothing", async () => {
+    const d = deps();
+    const r = await rpc(JSON.stringify({ verb: "focus-report", spans: [[5, 3]] }), d);
+    expect(r.exit).toBe(2);
+    expect(() => readFileSync(join(d.paths.state, "focus-spans.json"), "utf8")).toThrow();
+  });
+});

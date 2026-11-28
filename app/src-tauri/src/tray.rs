@@ -52,7 +52,9 @@ fn stamp_while_focused(app: &AppHandle) {
     if focused {
         let store = app.state::<Store>();
         let conn = store.conn();
-        let _ = crate::crew::focus::stamp(&conn, store.org_id(), false, now_ms());
+        let now = now_ms();
+        let _ = crate::crew::focus::stamp(&conn, store.org_id(), false, now);
+        let _ = crate::crew::focus::span(&conn, store.org_id(), crate::crew::focus::Focus::Tick, now);
     }
 }
 

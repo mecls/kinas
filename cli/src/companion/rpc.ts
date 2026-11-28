@@ -12,6 +12,7 @@ import { readFile } from "node:fs/promises";
 import { focusWorkspace, launchFirstMate, openWorkspace, viewNow } from "./actions.ts";
 import { answersForBundle, deliver } from "./answer.ts";
 import { chunkSince } from "./factory.ts";
+import { recordSpans } from "./focus.ts";
 import type { Cloud } from "./cloud.ts";
 import type { Firstmate } from "./firstmate.ts";
 import type { Herdr } from "./herdr.ts";
@@ -138,6 +139,12 @@ async function answer(request: Request, deps: RpcDeps): Promise<RpcResult> {
         return { reply: { v: RPC_VERSION, error: "cloud-failed" }, exit: 0 };
       }
     }
+    case "focus-report":
+      try {
+        return { reply: { v: RPC_VERSION, kept: recordSpans(deps.paths.state, request.spans) }, exit: 0 };
+      } catch {
+        return { reply: { v: RPC_VERSION, error: "focus-failed" }, exit: 1 };
+      }
     case "unpair": {
       if (!deps.cloud) return { reply: { v: RPC_VERSION, error: "no-cloud" }, exit: 0 };
       try {

@@ -26,12 +26,17 @@ export type Request =
   | { verb: "pair-start" }
   | { verb: "phones" }
   | { verb: "test-notification" }
+  // Slice 11.2: when the Mac's window had focus, for "While you were away" (the companion keeps them with the factory's events).
+  | { verb: "focus-report"; spans: [number, number][] }
   | { verb: "unpair"; id: string }
   | { verb: "install"; item: InstallItem; folder?: string; repo?: string; adopt?: boolean; restart?: boolean };
 
 export type Validated = Request | { refused: string };
 
 const MAX_STRING = 256;
+/** A focus report carries at most this many spans, none from before 2020. */
+const MAX_SPANS = 500;
+const MIN_SPAN_MS = 1_577_836_800_000;
 /** A folder's path under the projects folder, as the Mac's reader allows one. */
 const MAX_FOLDER = 1024;
 /** Open in the terminal's label (reader/workspace.rs `MAX_LABEL_CHARS`). */
@@ -101,6 +106,18 @@ export function validate(input: unknown): Validated {
       if (extra) return { refused: extra };
       const cursor = cursorOf(input.cursor);
       return typeof cursor === "string" ? { refused: cursor } : { verb: "bundle", cursor };
+    }
+    case "focus-report": {
+      const extra = onlyKeys(input, ["verb", "spans"]);
+      if (extra) return { refused: extra };
+      const spans = input.spans;
+      if (!Array.isArray(spans) || spans.length > MAX_SPANS) return { refused: `spans is not a list of at most ${MAX_SPANS}` };
+      const out: [number, number][] = [];
+      for (const s of spans) {
+        if (!Array.isArray(s) || s.length !== 2 || !Number.isSafeInteger(s[0]) || !Number.isSafeInteger(s[1]) || s[0] < MIN_SPAN_MS || s[0] > s[1]) return { refused: "a span is a start and an end in milliseconds, start first" };
+        out.push([s[0], s[1]]);
+      }
+      return { verb: "focus-report", spans: out };
     }
     case "unpair": {
       const extra = onlyKeys(input, ["verb", "id"]);

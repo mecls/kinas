@@ -74,6 +74,28 @@ describe("the companion's request validator (ADR 0024)", () => {
     for (const from of ["phone", undefined, "MAC"]) expect(validate({ ...ok, from })).toEqual({ refused: "from is not mac" });
   });
 
+  test("focus-report takes the Mac's focus spans: pairs of times, start before end, at most 500, nothing else", () => {
+    expect(validate({ verb: "focus-report", spans: [] })).toEqual({ verb: "focus-report", spans: [] });
+    expect(validate({ verb: "focus-report", spans: [[1_795_600_000_000, 1_795_600_060_000], [1_795_600_100_000, 1_795_600_100_000]] })).toEqual({ verb: "focus-report", spans: [[1_795_600_000_000, 1_795_600_060_000], [1_795_600_100_000, 1_795_600_100_000]] });
+    const two = [[1_795_600_000_000, 1_795_600_060_000]];
+    const bad: unknown[] = [
+      { verb: "focus-report" },
+      { verb: "focus-report", spans: "x" },
+      { verb: "focus-report", spans: [[1]] },
+      { verb: "focus-report", spans: [[1_795_600_000_000, 1_795_600_060_000, 3]] },
+      { verb: "focus-report", spans: [["a", "b"]] },
+      { verb: "focus-report", spans: [[1_795_600_060_000, 1_795_600_000_000]] },
+      { verb: "focus-report", spans: [[1.5, 2.5]] },
+      { verb: "focus-report", spans: [[1_795_600_000_000, 1_795_600_060_000.5]] },
+      { verb: "focus-report", spans: [[-1, 5]] },
+      { verb: "focus-report", spans: [[1_000, 2_000]] },
+      { verb: "focus-report", spans: Array.from({ length: 501 }, (_, i) => [1_795_600_000_000 + i * 10, 1_795_600_000_000 + i * 10 + 5]) },
+      { verb: "focus-report", spans: two, extra: 1 },
+    ];
+    for (const b of bad) expect("refused" in (validate(b) as object), JSON.stringify(b).slice(0, 80)).toBe(true);
+    expect(validate({ verb: "focus-report", spans: Array.from({ length: 500 }, (_, i) => [1_795_600_000_000 + i * 10, 1_795_600_000_000 + i * 10 + 5]) })).toMatchObject({ verb: "focus-report" });
+  });
+
   test("the pairing verbs: pair-start and phones take nothing, unpair one phone's id", () => {
     expect(validate({ verb: "pair-start" })).toEqual({ verb: "pair-start" });
     expect(validate({ verb: "phones" })).toEqual({ verb: "phones" });

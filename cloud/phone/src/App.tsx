@@ -39,6 +39,8 @@ function Paired({ token, onUnpaired }: { token: string; onUnpaired: () => void }
   const now = useNow();
   const reading = useQuery(api.phone.reading, { token });
   const inbox = useQuery(api.phone.inbox, { token });
+  // The Factory tab's figures: read only while that tab is open, so the other tabs ask the store for nothing more.
+  const weeks = useQuery(api.phone.weeks, tab === "factory" ? { token } : "skip");
 
   useEffect(() => {
     const on = () => {
@@ -73,7 +75,7 @@ function Paired({ token, onUnpaired }: { token: string; onUnpaired: () => void }
         ) : tab === "crew" ? (
           <Crew summary={summary} fresh={fresh} label={label} />
         ) : (
-          <Factory />
+          <Factory weeks={weeks} label={label} />
         )}
       </main>
       <nav className="p-tabs" aria-label="Tabs">

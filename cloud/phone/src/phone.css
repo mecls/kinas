@@ -98,3 +98,14 @@ button, input, textarea { font: inherit; color: inherit; }
 }
 .p-area { padding: var(--space-3); font-family: inherit; font-size: var(--fs-lg); letter-spacing: normal; resize: vertical; }
 .p-pair { padding-top: max(var(--space-6), env(safe-area-inset-top)); }
+
+/* The Factory tab (slice 12.2): the week picker, the three figures, the list of weeks. */
+.p-week { display: flex; align-items: center; gap: var(--space-2); margin-top: var(--space-2); }
+.p-week .ui-button { min-width: var(--hit-touch); height: var(--hit-touch); justify-content: center; font-size: var(--fs-lg); }
+.p-week-label { color: var(--ink-2); font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-size: var(--fs-md); line-height: var(--lh-md); min-width: 12ch; text-align: center; }
+.p-figures { display: grid; gap: var(--space-3); margin-top: var(--space-2); }
+.p-figure { display: grid; gap: var(--space-1); background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-md); padding: var(--space-4); }
+.p-figure-value { display: flex; align-items: baseline; gap: var(--space-1h); }
+.p-num { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.p-figure .p-num { font-size: var(--fs-num); line-height: var(--lh-num); font-weight: 500; }
+.p-row[data-selected="true"] { background: var(--accent-soft); }

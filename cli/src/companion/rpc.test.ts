@@ -216,6 +216,7 @@ describe("the pairing verbs (slice 8.1)", () => {
       unpair: async (id) => void calls.push(`unpair ${id}`),
       testNotification: async () => void calls.push("test"),
       appendFactory: async () => {},
+      replaceWeeks: async () => {},
       ...over,
     };
   };

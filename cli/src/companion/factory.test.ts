@@ -4,7 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FactoryEvent, View } from "@kinas/factory";
 import { CloudError, type Cloud } from "./cloud.ts";
-import { EVENTS_FILE, appendEvents, chunkSince, freshFactory, loadEvents, tendFactory, viewOf, type FactoryDeps } from "./factory.ts";
+import { EVENTS_FILE, appendEvents, chunkSince, freshFactory, freshWeeks, loadEvents, tendFactory, tendWeeks, viewOf, weeksPayloadOf, type FactoryDeps } from "./factory.ts";
+import { FOCUS_FILE } from "./focus.ts";
+import { EVENTS as SCENARIO, MON, SPANS, at } from "@kinas/factory/scenario";
 
 // Slice 11.2 (build spec §11.3 B): after each reading the companion derives the factory's events (packages/factory), appends
 // the new ones to `events.jsonl` (append-only, each task-event-time once) and sends them to the cloud store, which keeps
@@ -216,4 +218,111 @@ test("chunkSince carries at most the cap in one bundle, and the Mac asks again f
   writeFileSync(w.file, Array.from({ length: 5 }, (_, i) => `${JSON.stringify(ev(i))}\n`).join(""));
   expect(chunkSince(w.state, 0, 2)).toEqual({ from: 0, taken: 2, events: [ev(0), ev(1)] });
   expect(chunkSince(w.state, 2, 2)).toEqual({ from: 2, taken: 2, events: [ev(2), ev(3)] });
+});
+
+// ---- the weeks for the phone (slice 12.2) ----
+
+const FIELDS = ["start", "end", "merged", "mergedPrev", "cycle", "waiting", "neededYou", "wentRed", "away"];
+
+test("weeksPayloadOf: eight weeks, oldest first, of figures only: no project, no task, no tokens, no plan", () => {
+  const p = weeksPayloadOf(SCENARIO, SPANS, at(2, 15), at(2, 15));
+  expect(p.v).toBe(1);
+  expect(p.asOf).toBe(at(2, 15));
+  expect(p.weeks).toHaveLength(8);
+  expect(p.weeks[7]!.start).toBe(MON);
+  expect(p.weeks[6]!.start).toBe(MON - 7 * 86_400_000);
+  for (const w of p.weeks) expect(Object.keys(w).sort()).toEqual([...FIELDS].sort());
+  expect(JSON.stringify(p)).not.toContain("alpha");
+  expect(JSON.stringify(p)).not.toContain("byProject");
+  expect(p.weeks[7]).toMatchObject({ merged: 6, mergedPrev: 1 });
+  expect(p.weeks[7]!.cycle.median).toEqual({ value: 8 * 3_600_000, n: 6 });
+});
+
+function weeksWorld(cloud: Partial<Cloud> | null = {}) {
+  const w = world({ cloud: cloud === null ? null : {} });
+  const sent: unknown[] = [];
+  const deps: FactoryDeps = {
+    ...w.deps,
+    cloud: cloud === null ? null : ({ ...w.deps.cloud, replaceWeeks: async (p: unknown) => void sent.push(p), ...cloud } as Cloud),
+  };
+  for (const e of SCENARIO) writeFileSync(w.file, `${JSON.stringify(e)}\n`, { flag: "a" });
+  writeFileSync(join(w.state, FOCUS_FILE), JSON.stringify(SPANS));
+  return { ...w, deps, sent };
+}
+
+test("tendWeeks sends the weeks once, and not again while nothing about them changed", async () => {
+  const w = weeksWorld();
+  const st = freshWeeks();
+  await tendWeeks(w.deps, st, at(2, 15));
+  await tendWeeks(w.deps, st, at(2, 15) + 5 * 60_000);
+  expect(w.sent).toHaveLength(1);
+  // It carries what the Mac's spans made of "away": two of the four tasks it could judge (the scenario's hand count).
+  const last = (w.sent[0] as { weeks: { away: unknown }[] }).weeks[7]!;
+  expect(last.away).toEqual({ value: 2 / 4, n: 4 });
+});
+
+test("the minute is a floor: exactly a minute later it may send, a second short of it may not", async () => {
+  const w = weeksWorld();
+  const st = freshWeeks();
+  await tendWeeks(w.deps, st, at(2, 15));
+  const more = `${JSON.stringify({ task: "y1", project: "alpha", event: "dispatched", at: at(2, 14) })}\n${JSON.stringify({ task: "y1", project: "alpha", event: "merged", at: at(2, 15, 1) })}\n`;
+  writeFileSync(w.file, more, { flag: "a" });
+  await tendWeeks(w.deps, st, at(2, 15) + 59_000);
+  expect(w.sent).toHaveLength(1);
+  await tendWeeks(w.deps, st, at(2, 15) + 60_000);
+  expect(w.sent).toHaveLength(2);
+});
+
+test("a failed send is not tried again inside the minute either", async () => {
+  let calls = 0;
+  const w = weeksWorld({ replaceWeeks: async () => { calls++; throw new CloudError("unreachable"); } });
+  const st = freshWeeks();
+  await tendWeeks(w.deps, st, at(2, 15));
+  await tendWeeks(w.deps, st, at(2, 15) + 30_000);
+  expect(calls).toBe(1);
+  await tendWeeks(w.deps, st, at(2, 15) + 60_000);
+  expect(calls).toBe(2);
+});
+
+test("tendWeeks sends again when the weeks change, but not twice inside a minute", async () => {
+  const w = weeksWorld();
+  const st = freshWeeks();
+  await tendWeeks(w.deps, st, at(2, 15));
+  // A task merged in the week changes its figures (merged 6 to 7); a task only dispatched would not.
+  writeFileSync(w.file, `${JSON.stringify({ task: "z9", project: "alpha", event: "dispatched", at: at(2, 14) })}\n${JSON.stringify({ task: "z9", project: "alpha", event: "merged", at: at(2, 15, 1) })}\n`, { flag: "a" });
+  await tendWeeks(w.deps, st, at(2, 15) + 30_000);
+  expect(w.sent).toHaveLength(1);
+  await tendWeeks(w.deps, st, at(2, 15) + 61_000);
+  expect(w.sent).toHaveLength(2);
+});
+
+test("a task only dispatched changes no week's figures, so nothing is sent for it", async () => {
+  const w = weeksWorld();
+  const st = freshWeeks();
+  await tendWeeks(w.deps, st, at(2, 15));
+  writeFileSync(w.file, `${JSON.stringify({ task: "z8", project: "alpha", event: "dispatched", at: at(2, 15, 1) })}\n`, { flag: "a" });
+  await tendWeeks(w.deps, st, at(2, 15) + 61_000);
+  expect(w.sent).toHaveLength(1);
+});
+
+test("tendWeeks keeps trying while the cloud fails, then stops once it got through", async () => {
+  let down = true;
+  const w = weeksWorld({ replaceWeeks: async () => { if (down) throw new CloudError("unreachable"); w.sent.push("ok"); } });
+  const st = freshWeeks();
+  await tendWeeks(w.deps, st, at(2, 15));
+  expect(w.logs).toContain("companion: cloud failed (unreachable)");
+  down = false;
+  await tendWeeks(w.deps, st, at(2, 15) + 61_000);
+  await tendWeeks(w.deps, st, at(2, 15) + 122_000);
+  expect(w.sent).toEqual(["ok"]);
+});
+
+test("tendWeeks does nothing with no cloud, and with no events sends nothing", async () => {
+  const none = weeksWorld(null);
+  await tendWeeks(none.deps, freshWeeks(), at(2, 15));
+  expect(none.sent).toEqual([]);
+  const empty = world({ cloud: {} });
+  const sent: unknown[] = [];
+  await tendWeeks({ ...empty.deps, cloud: { replaceWeeks: async (p: unknown) => void sent.push(p) } as unknown as Cloud }, freshWeeks(), at(2, 15));
+  expect(sent).toEqual([]);
 });

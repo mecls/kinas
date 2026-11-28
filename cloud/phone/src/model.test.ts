@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import type { InboxItem, Summary, SummaryTask } from "./model.ts";
 import { TABS, TAB_WORDS, ago, deviceName, answerLines, captionOf, codeFromHash, codeTyped, freshness, groupByProject, hhmm, hhmmss, inboxCount, mintRequestId, projectLine, refusalWords, requestFor, taskMeta } from "./model.ts";
 
@@ -105,4 +105,89 @@ test("a phone is named by its kind, never by its owner", () => {
   expect(deviceName("Mozilla/5.0 (iPad; CPU OS 17_4)")).toBe("iPad");
   expect(deviceName("Mozilla/5.0 (Linux; Android 14; Pixel 8)")).toBe("Android phone");
   expect(deviceName("Mozilla/5.0 (Macintosh)")).toBe("Phone");
+});
+
+// ---- the Factory tab (slice 12.2) ----
+
+import { weekEnd, weekStart } from "@kinas/factory";
+import { weeksView, type WeeksPayload } from "./model.ts";
+
+const WFIG = (value: number | null, n: number) => ({ value, n });
+const WEEK_MS = 7 * 86_400_000;
+const WMON = Date.UTC(2026, 10, 16); // Mon 16 Nov 2026, 00:00 Lisbon (UTC in winter)
+const wrow = (i: number, merged: number, cycleMs: number | null): WeeksPayload["weeks"][number] => ({
+  // Real Lisbon weeks: in summer a Monday 00:00 is Sunday 23:00 UTC, so the starts come from the package's own clock.
+  start: weekStart(WMON - (7 - i) * WEEK_MS + 12 * 3_600_000),
+  end: weekEnd(weekStart(WMON - (7 - i) * WEEK_MS + 12 * 3_600_000)),
+  merged,
+  mergedPrev: merged - 1,
+  cycle: { median: WFIG(cycleMs, cycleMs === null ? 2 : 6), p90: WFIG(cycleMs === null ? null : cycleMs * 3, cycleMs === null ? 2 : 6) },
+  waiting: { median: WFIG(1_080_000, 9), longest: WFIG(7_800_000, 9), questions: 9 },
+  neededYou: WFIG(0.5, 6),
+  wentRed: WFIG(2 / 7, 7),
+  away: WFIG(null, 2),
+});
+const payload = (): WeeksPayload => ({ v: 1, asOf: WMON + 3 * 3_600_000, weeks: Array.from({ length: 8 }, (_, i) => wrow(i, i + 3, i === 0 ? null : 9_600_000 + i * 60_000)) });
+
+describe("the Factory tab's words", () => {
+  test("nothing read yet is loading, and nothing sent yet is the Mac's empty line", () => {
+    expect(weeksView(undefined, 0).state).toBe("loading");
+    const none = weeksView(null, 0);
+    expect(none.state).toBe("empty");
+    if (none.state === "empty") expect(none.line).toBe("The factory counts from Firstmate's fleet ledger, and it is off.");
+  });
+
+  test("the current week: its label, three figures and the caption", () => {
+    const v = weeksView(payload(), 0);
+    expect(v.state).toBe("ready");
+    if (v.state !== "ready") return;
+    expect(v.label).toBe("16–22 Nov");
+    expect(v.title).toBe("This week");
+    expect(v.canNewer).toBe(false);
+    expect(v.canOlder).toBe(true);
+    expect(v.figures.map((f) => [f.title, f.value, f.unit, f.detail])).toEqual([
+      ["Merged", "10", "tasks", "9 the week before"],
+      ["Cycle time", "2 h 47 min", "median", "90th percentile 8 h 21 min · dispatch → merge"],
+      ["Waiting on you", "18 min", "median", "09:00–21:00 · longest 2 h 10 min · 9 questions"],
+    ]);
+  });
+
+  test("going back a week: that week, › enabled, and the oldest week cannot go back further", () => {
+    const back = weeksView(payload(), 1);
+    expect(back.state === "ready" && back.label).toBe("9–15 Nov");
+    expect(back.state === "ready" && back.title).toBe("That week");
+    expect(back.state === "ready" && back.canNewer).toBe(true);
+    const oldest = weeksView(payload(), 7);
+    expect(oldest.state === "ready" && oldest.canOlder).toBe(false);
+    expect(oldest.state === "ready" && oldest.figures[1]).toMatchObject({ value: "—", unit: "", detail: "n = 2" });
+  });
+
+  test("an offset past the payload is held at its oldest week", () => {
+    const v = weeksView(payload(), 99);
+    expect(v.state === "ready" && v.label).toBe("28 Sep–4 Oct");
+  });
+
+  test("the list of weeks: newest first, the chosen one marked, counts and shares as words", () => {
+    const v = weeksView(payload(), 1);
+    if (v.state !== "ready") throw new Error("not ready");
+    expect(v.weeks).toHaveLength(8);
+    expect(v.weeks[0]).toMatchObject({ label: "16–22 Nov", merged: "10", cycle: "2 h 47 min", waiting: "18 min", red: "29 %", away: "—", selected: false });
+    expect(v.weeks[1]!.selected).toBe(true);
+    expect(v.weeks.filter((w) => w.selected)).toHaveLength(1);
+  });
+
+  test("a payload with no weeks is the empty line, a negative offset is the current week, and one merged task is `1 task`", () => {
+    expect(weeksView({ v: 1, asOf: WMON, weeks: [] }, 0).state).toBe("empty");
+    const now = weeksView(payload(), -3);
+    expect(now.state === "ready" && now.label).toBe("16–22 Nov");
+    const one = payload();
+    one.weeks[7]!.merged = 1;
+    const v = weeksView(one, 0);
+    expect(v.state === "ready" && v.figures[0]).toMatchObject({ value: "1", unit: "task" });
+  });
+
+  test("the caption is when the machine counted them, on this phone's clock", () => {
+    const v = weeksView(payload(), 0);
+    expect(v.state === "ready" && v.asOf).toBe(WMON + 3 * 3_600_000);
+  });
 });

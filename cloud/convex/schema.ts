@@ -5,6 +5,7 @@
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 import { summary } from "./lib/summary.ts";
+import { weeksPayload } from "./lib/weeks.ts";
 
 const nullableNumber = v.union(v.number(), v.null());
 
@@ -54,6 +55,8 @@ export default defineSchema({
   pairings: defineTable({ codeHash: v.string(), expiresAt: v.number(), usedAt: v.optional(v.number()), tries: v.number() }).index("by_expiresAt", ["expiresAt"]),
   /** The factory's events, immutable and never deleted (slice 11). */
   factory_events: defineTable({ task: v.string(), project: v.string(), event: v.string(), at: v.number(), value: v.optional(nullableNumber) }).index("by_at", ["at"]).index("by_key", ["task", "event", "at"]),
+  /** The factory's eight weeks as figures, one row replaced whole (slice 12.2): numbers only, never a task or a title. */
+  weeks: defineTable({ payload: weeksPayload }),
   /** The last "unreachable" and "back" pushed, so a change sends one push. */
   alerts: defineTable({ kind: v.union(v.literal("unreachable"), v.literal("back")), at: v.number() }).index("by_kind", ["kind"]),
 });

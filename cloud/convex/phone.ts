@@ -100,3 +100,13 @@ export const subscribe = mutation({
     await ctx.db.patch(device._id, { subscription, lastSeenAt: clock() });
   },
 });
+
+/** The factory's weeks for the Factory tab: figures the companion counted, or null before a first send. */
+export const weeks = query({
+  args: { token: v.string() },
+  handler: async (ctx, { token }) => {
+    await deviceOf(ctx, token);
+    const row = await ctx.db.query("weeks").first();
+    return row?.payload ?? null;
+  },
+});

@@ -18,6 +18,7 @@ function cloudWith(over: Partial<Cloud> = {}): Cloud & { calls: string[] } {
     unpair: async (id) => void calls.push(`unpair ${id}`),
     testNotification: async () => {},
     appendFactory: async () => {},
+    replaceWeeks: async () => {},
     ...over,
   };
 }

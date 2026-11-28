@@ -8,6 +8,7 @@ import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/s
 import { PAIR_TTL_MS, companionOk } from "./lib/auth.ts";
 import { takeable } from "./lib/answers.ts";
 import { eventsViolation } from "./lib/factory.ts";
+import { weeksPayload, weeksViolation } from "./lib/weeks.ts";
 import { CAPS, capsViolation, conforms, summary } from "./lib/summary.ts";
 import { diffWaiting, splitKey } from "./lib/waiting.ts";
 
@@ -165,5 +166,18 @@ export const appendFactory = mutation({
       added++;
     }
     return added;
+  },
+});
+
+/** The factory's eight weeks for the phone's Factory tab: the figures only, checked whole, replacing the one row. */
+export const replaceWeeks = mutation({
+  args: { secret: v.string(), payload: weeksPayload },
+  handler: async (ctx, { secret, payload }) => {
+    await requireCompanion(secret);
+    const wrong = conforms(weeksPayload, payload, "weeks") ?? weeksViolation(payload);
+    if (wrong) throw new ConvexError(`refused: ${wrong}`);
+    const row = await ctx.db.query("weeks").first();
+    if (row) await ctx.db.replace(row._id, { payload });
+    else await ctx.db.insert("weeks", { payload });
   },
 });

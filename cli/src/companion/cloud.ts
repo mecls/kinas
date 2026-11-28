@@ -9,6 +9,7 @@ import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync, statSync } from "node:fs";
 import { wordOfInput, type CrewWord } from "@kinas/commands/crew-words";
 import type { FactoryEvent } from "@kinas/factory";
+import type { WeeksPayload } from "./factory.ts";
 import { itemOf, type QuestionOut } from "./answer.ts";
 import { fleetOf, type FleetTask } from "./fleet.ts";
 import type { PrOut, Reading } from "./run.ts";
@@ -219,6 +220,8 @@ export interface Cloud {
   testNotification(): Promise<void>;
   /** Slice 11.2: the factory's new events; the store keeps each (task, event, time) once, so telling it twice is harmless. */
   appendFactory(events: FactoryEvent[]): Promise<void>;
+  /** Slice 12.2: the factory's eight weeks as figures, for the phone's Factory tab; the store holds the latest one. */
+  replaceWeeks(payload: WeeksPayload): Promise<void>;
 }
 
 /** Why a call failed, in words that carry no URL, secret or payload: the log line is `companion: cloud failed (<this>)`. */
@@ -265,6 +268,7 @@ export function convexCloud(url: string, secret: string, fetchImpl: (url: string
     unpair: async (id) => void (await call("mutation", "companion:unpair", { id })),
     testNotification: async () => void (await call("mutation", "companion:testNotification", {})),
     appendFactory: async (events) => void (await call("mutation", "companion:appendFactory", { events })),
+    replaceWeeks: async (payload) => void (await call("mutation", "companion:replaceWeeks", { payload })),
   };
 }
 
@@ -292,6 +296,7 @@ export function fileCloud(path: string): Cloud {
     unpair: async (id) => log("unpair", { id }),
     testNotification: async () => log("testNotification", {}),
     appendFactory: async (events) => log("appendFactory", { events }),
+    replaceWeeks: async (payload) => log("replaceWeeks", { payload }),
   };
 }
 

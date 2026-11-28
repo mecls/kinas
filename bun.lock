@@ -63,6 +63,7 @@
     "cloud": {
       "name": "@kinas/cloud",
       "dependencies": {
+        "@kinas/factory": "workspace:*",
         "convex": "1.51.0",
         "react": "19.3.0",
         "react-dom": "19.3.0",

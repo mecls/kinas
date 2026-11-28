@@ -67,6 +67,7 @@ function world() {
     unpair: async () => {},
     testNotification: async () => {},
     appendFactory: async () => {},
+    replaceWeeks: async () => {},
   };
   const phone = (over: Partial<PendingAnswer> = {}): PendingAnswer => ({ requestId: "phone-p1", key: ITEM, task: TASK, decision: KEY, kind: "approve", text: "", submittedAt: T0 - 5_000, ...over });
   const state = freshPhone();

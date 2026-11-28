@@ -12,7 +12,7 @@ import { closeSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, r
 import { join, dirname } from "node:path";
 import { answersForBundle, questionsOf, tendReceipts, type QuestionOut } from "./answer.ts";
 import { freshTend, summaryOf, tendCloud, type Cloud } from "./cloud.ts";
-import { freshFactory, tendFactory, viewOf, type FactoryDeps } from "./factory.ts";
+import { freshFactory, freshWeeks, tendFactory, tendWeeks, viewOf, type FactoryDeps } from "./factory.ts";
 import { phoneLoop } from "./phone.ts";
 import { CALL, installed, laneConfig, LIMITS, type Firstmate, type ScriptOut } from "./firstmate.ts";
 import { HERDR, herdrAt, type Herdr, type HerdrCall } from "./herdr.ts";
@@ -647,6 +647,7 @@ export async function loop(deps: Deps, sleep: (ms: number) => Promise<void> = (m
   const tend = freshTend();
   // The factory's events (slice 11.2): kept in `events.jsonl` on every machine, and sent to the cloud store when there is one.
   const factory = freshFactory();
+  const weeksState = freshWeeks();
   const factoryDeps: FactoryDeps = {
     paths: deps.paths,
     cloud: deps.cloud?.cloud ?? null,
@@ -673,6 +674,7 @@ export async function loop(deps: Deps, sleep: (ms: number) => Promise<void> = (m
       deps.log(`companion: reading in ${deps.clock() - started} ms`);
       if (deps.cloud) await tendCloud(deps.cloud.cloud, prev, deps.cloud.label, deps.version, tend, deps.clock(), deps.log);
       await tendFactory(factoryDeps, viewOf(summaryOf(prev, deps.cloud?.label ?? "Linux machine")), factory);
+      await tendWeeks(factoryDeps, weeksState, deps.clock());
     } catch (e) {
       deps.log(`companion: reading failed (${(e as Error).name})`);
     }

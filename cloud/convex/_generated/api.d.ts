@@ -16,6 +16,7 @@ import type * as lib_factory from "../lib/factory.js";
 import type * as lib_push from "../lib/push.js";
 import type * as lib_summary from "../lib/summary.js";
 import type * as lib_waiting from "../lib/waiting.js";
+import type * as lib_weeks from "../lib/weeks.js";
 import type * as phone from "../phone.js";
 import type * as push from "../push.js";
 import type * as pushData from "../pushData.js";
@@ -35,6 +36,7 @@ declare const fullApi: ApiFromModules<{
   "lib/push": typeof lib_push;
   "lib/summary": typeof lib_summary;
   "lib/waiting": typeof lib_waiting;
+  "lib/weeks": typeof lib_weeks;
   phone: typeof phone;
   push: typeof push;
   pushData: typeof pushData;

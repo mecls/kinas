@@ -19,7 +19,7 @@ function publicFunctions(file: string): Map<string, string> {
 
 test("every function the companion may call checks its secret before it touches a table", () => {
   const fns = publicFunctions("companion.ts");
-  expect([...fns.keys()].sort()).toEqual(["appendFactory", "heartbeat", "phones", "replaceReading", "settleAnswer", "startPairing", "takeAnswers", "testNotification", "unpair"]);
+  expect([...fns.keys()].sort()).toEqual(["appendFactory", "heartbeat", "phones", "replaceReading", "replaceWeeks", "settleAnswer", "startPairing", "takeAnswers", "testNotification", "unpair"]);
   for (const [name, body] of fns) {
     expect(body, name).toMatch(/args: \{\s*secret: v\.string\(\)/);
     const check = body.indexOf("await requireCompanion(secret)");
@@ -33,7 +33,7 @@ test("every function the companion may call checks its secret before it touches 
 
 test("every function a phone may call but `pair` checks its token before it touches a table", () => {
   const fns = publicFunctions("phone.ts");
-  expect([...fns.keys()].sort()).toEqual(["inbox", "pair", "reading", "submitAnswer", "subscribe"]);
+  expect([...fns.keys()].sort()).toEqual(["inbox", "pair", "reading", "submitAnswer", "subscribe", "weeks"]);
   for (const [name, body] of fns) {
     if (name === "pair") continue;
     expect(body, name).toMatch(/args: \{\s*token: v\.string\(\)/);
@@ -49,6 +49,15 @@ test("appendFactory validates the batch before it stores any of it, and stores e
   expect(body.indexOf("eventsViolation(events)")).toBeGreaterThan(-1);
   expect(body.indexOf("eventsViolation(events)")).toBeLessThan(body.indexOf("ctx.db.insert"));
   expect(body).toContain('.withIndex("by_key"');
+});
+
+test("replaceWeeks refuses a payload that is not exactly the weeks' figures before it writes, and replaces the one row", () => {
+  const body = publicFunctions("companion.ts").get("replaceWeeks")!;
+  expect(body).toContain("conforms(weeksPayload");
+  expect(body).toContain("weeksViolation(");
+  expect(body.indexOf("weeksViolation(")).toBeLessThan(body.indexOf("ctx.db.insert"));
+  expect(body.indexOf("conforms(weeksPayload")).toBeLessThan(body.indexOf("ctx.db."));
+  expect(body).toContain("ctx.db.replace");
 });
 
 test("a phone can't pair another phone, and the companion's functions aren't in the phone's file", () => {

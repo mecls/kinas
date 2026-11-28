@@ -224,6 +224,7 @@ function recorder(fail: { on: boolean } = { on: false }): { cloud: Cloud; calls:
     unpair: async () => {},
     testNotification: async () => {},
     appendFactory: async () => {},
+    replaceWeeks: async () => {},
   };
   return { cloud, calls };
 }

@@ -5,8 +5,10 @@
 
 import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { eventsFrom, ledgerEventsOf, type AnswerEvent, type FactoryEvent, type View } from "@kinas/factory";
+import { createHash } from "node:crypto";
+import { eventsFrom, ledgerEventsOf, weekStart, weeks, type AnswerEvent, type FactoryEvent, type View } from "@kinas/factory";
 import { CloudError, type Cloud, type Summary } from "./cloud.ts";
+import { loadSpans } from "./focus.ts";
 
 export const EVENTS_FILE = "events.jsonl";
 /** One call to the cloud carries at most this many (`cloud/convex/lib/factory.ts` MAX_EVENTS). */
@@ -147,4 +149,55 @@ export function chunkSince(state: string, from: number, cap = CHUNK_CAP): Factor
   const start = Number.isSafeInteger(from) && from >= 0 && from <= lines.length ? from : 0;
   const slice = lines.slice(start, start + cap);
   return { from: start, taken: slice.length, events: parseEvents(slice) };
+}
+
+// ---- the weeks for the phone (slice 12.2) ----
+
+/** The weeks the phone's Factory tab shows: this many, ending with the current one. */
+const WEEKS_SENT = 8;
+/** The weeks are sent when they changed, and no more often than this. */
+const WEEKS_MIN_GAP_MS = 60_000;
+
+/** One week as the store holds it: figures only. The by-project rows, the tokens and the plan are not sent. */
+export type WeekOut = Omit<ReturnType<typeof weeks>[number], "byProject" | "tokensPerTask" | "planPeak">;
+
+export interface WeeksPayload {
+  v: 1;
+  asOf: number;
+  weeks: WeekOut[];
+}
+
+/** The eight weeks up to the one `now` falls in, counted from the events and the Mac's spans; oldest first. */
+export function weeksPayloadOf(events: FactoryEvent[], spans: [number, number][], now: number, asOf: number): WeeksPayload {
+  const counted = weeks(events, spans, [], weekStart(now), WEEKS_SENT);
+  return {
+    v: 1,
+    asOf,
+    weeks: counted.map(({ start, end, merged, mergedPrev, cycle, waiting, neededYou, wentRed, away }) => ({ start, end, merged, mergedPrev, cycle, waiting, neededYou, wentRed, away })),
+  };
+}
+
+export interface WeeksState {
+  hash: string | null;
+  at: number;
+}
+
+export const freshWeeks = (): WeeksState => ({ hash: null, at: 0 });
+
+/** After a reading: count the weeks from what is on disk, and send them when they differ from what was last sent. */
+export async function tendWeeks(deps: FactoryDeps, st: WeeksState, now: number): Promise<void> {
+  if (!deps.cloud || now - st.at < WEEKS_MIN_GAP_MS) return;
+  const events = loadEvents(deps.paths.state);
+  if (events.length === 0) return;
+  const payload = weeksPayloadOf(events, loadSpans(deps.paths.state), now, now);
+  const hash = createHash("sha256").update(JSON.stringify(payload.weeks)).digest("hex");
+  if (hash === st.hash) return;
+  try {
+    await deps.cloud.replaceWeeks(payload);
+    st.hash = hash;
+    st.at = now;
+  } catch (e) {
+    st.at = now;
+    deps.log(`companion: cloud failed (${e instanceof CloudError ? e.status : "error"})`);
+  }
 }

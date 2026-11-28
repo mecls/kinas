@@ -59,3 +59,20 @@ write every companion table; a device token can only answer, finish its own pair
   Content-Security-Policy is written from the Convex address; `vercel.json` adds the frame and referrer headers.
 - **Environment names in the deployment:** `COMPANION_SECRET_SHA256`, `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`,
   `VAPID_SUBJECT`, and optionally `KINAS_TIME_ZONE` (default `Europe/Lisbon`, for the unreachable notification's time).
+
+## Slices 11 and 12 as built (2026-11-28)
+
+- **Convex** (`cloud/convex/`): `companion.ts` gains `appendFactory` (the factory's events, each stored once by task, event
+  and time through the `by_key` index, checked by `lib/factory.ts` before any is written, never changed or deleted) and
+  `replaceWeeks` (the eight weeks' figures, checked whole by `conforms(weeksPayload, …)` and `lib/weeks.ts`, replacing the
+  one `weeks` row); `phone.ts` gains `weeks` (token-checked). The `weeks` table holds numbers only: no task, title, project or
+  path. The source guards list both new companion functions and the phone's query.
+- **Companion** (`cli/src/companion/`): `factory.ts` (derives the events with `packages/factory` after each reading, keeps them
+  append-only in `events.jsonl`, sends them in batches of 200, serves them to the Mac in `rpc bundle` as `factory`, and
+  counts the weeks for the phone and sends them when they changed, at most once a minute), `focus.ts` (the Mac's focus spans,
+  kept in `focus-spans.json`), the verb `focus-report`. Both files live in the state folder, `~/.local/state/kinas`.
+- **Not recorded in this version:** the model tokens per task (no source counts them per task) and the Claude plan's weekly
+  peak (only the latest reading is kept). The Factory page and the phone's tab do not show them.
+- **Deploying it** is the captain's: `cd cloud && npx convex dev --once` (adds the functions and the `weeks` table, removes
+  nothing), a new Linux companion on the home lab (backup first, a rename swap, the hash checked after), and a rebuilt phone
+  page. Until the companion is swapped nothing records events there, so the page says the ledger is off.

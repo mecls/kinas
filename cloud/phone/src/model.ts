@@ -5,8 +5,10 @@ import type { Summary, SummaryItem, SummaryTask } from "../../convex/lib/summary
 import type { AnswerFacts, InboxItem } from "../../convex/lib/waiting.ts";
 import { COMPANION_FRESH_MS } from "../../convex/lib/answers.ts";
 import { normalizeCode } from "../../convex/lib/auth.ts";
+import type { WeeksPayload } from "../../convex/lib/weeks.ts";
+import { cycleDetail, durationWords, figureWords, mergedDetail, shareWords, waitingDetail, weekLabel, weekTitle } from "@kinas/factory";
 
-export type { Summary, SummaryItem, SummaryTask, InboxItem };
+export type { Summary, SummaryItem, SummaryTask, InboxItem, WeeksPayload };
 export type Kind = AnswerFacts["kind"];
 
 export const TABS = ["home", "inbox", "crew", "factory"] as const;
@@ -173,4 +175,49 @@ export function deviceName(userAgent: string): string {
   if (/iPad/.test(userAgent)) return "iPad";
   if (/Android/.test(userAgent)) return "Android phone";
   return "Phone";
+}
+
+// ---- the Factory tab (slice 12.2; DESIGN.md 1.14): the week's figures the Linux machine counted, in the Mac's own words ----
+
+const EMPTY_LINE = "The factory counts from Firstmate's fleet ledger, and it is off.";
+
+export interface FigureView { key: "merged" | "cycle" | "waiting"; title: string; value: string; unit: string; detail: string }
+export interface WeekRow { start: number; label: string; merged: string; cycle: string; waiting: string; red: string; away: string; selected: boolean }
+export type WeeksView =
+  | { state: "loading" }
+  | { state: "empty"; line: string }
+  | { state: "ready"; label: string; title: string; asOf: number; canNewer: boolean; canOlder: boolean; figures: FigureView[]; weeks: WeekRow[] };
+
+/** The tab for the week `offset` weeks before the newest the store holds; `undefined` is still reading, `null` nothing sent yet. */
+export function weeksView(p: WeeksPayload | null | undefined, offset: number): WeeksView {
+  if (p === undefined) return { state: "loading" };
+  if (p === null || p.weeks.length === 0) return { state: "empty", line: EMPTY_LINE };
+  const last = p.weeks.length - 1;
+  const at = Math.min(Math.max(0, offset), last);
+  const w = p.weeks[last - at]!;
+  const cycle = figureWords(w.cycle.median, durationWords);
+  const waiting = figureWords(w.waiting.median, durationWords);
+  return {
+    state: "ready",
+    label: weekLabel(w.start, w.end),
+    title: weekTitle(at === 0),
+    asOf: p.asOf,
+    canNewer: at > 0,
+    canOlder: at < last,
+    figures: [
+      { key: "merged", title: "Merged", value: String(w.merged), unit: w.merged === 1 ? "task" : "tasks", detail: mergedDetail(w.mergedPrev) },
+      { key: "cycle", title: "Cycle time", value: cycle, unit: cycle === "—" ? "" : "median", detail: cycleDetail(w.cycle) },
+      { key: "waiting", title: "Waiting on you", value: waiting, unit: waiting === "—" ? "" : "median", detail: waitingDetail(w.waiting) },
+    ],
+    weeks: [...p.weeks].reverse().map((x, i) => ({
+      start: x.start,
+      label: weekLabel(x.start, x.end),
+      merged: String(x.merged),
+      cycle: figureWords(x.cycle.median, durationWords),
+      waiting: figureWords(x.waiting.median, durationWords),
+      red: shareWords(x.wentRed),
+      away: shareWords(x.away),
+      selected: i === at,
+    })),
+  };
 }

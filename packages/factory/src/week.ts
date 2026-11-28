@@ -172,7 +172,9 @@ function figures(all: Map<string, Life>, mine: (l: Life) => boolean, start: numb
   const holds = [...all.values()].filter(mine).flatMap((l) => l.holds).filter((h) => h.end !== null && h.start >= start && h.start < end);
   const waits = holds.map((h) => h.end! - h.start);
   const dayWaits = holds.filter((h) => inDay(h.start)).map((h) => h.end! - h.start);
-  const away = merged.filter((l) => l.dispatched !== null);
+  // Away is judged only for tasks dispatched once the Mac was recording its focus: before that it could not know.
+  const recordedFrom = spans.length === 0 ? Infinity : Math.min(...spans.map((s) => s[0]));
+  const away = merged.filter((l) => l.dispatched !== null && l.dispatched >= recordedFrom);
   const tokens = merged.filter((l) => l.tokens !== null).map((l) => l.tokens!);
   return {
     merged: merged.length,

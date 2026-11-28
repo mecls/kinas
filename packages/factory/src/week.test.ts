@@ -63,7 +63,17 @@ test("needed you, went red and away are shares, over the merged (or finished) ta
   const w = week(EVENTS, SPANS, PLAN, MON);
   expect(w.neededYou).toEqual({ value: 3 / 6, n: 6 }); // a1 a2 a3 of the six merged
   expect(w.wentRed).toEqual({ value: 2 / 7, n: 7 }); // finished: the six merged and d1; red: a2 and d1
-  expect(w.away).toEqual({ value: 2 / 6, n: 6 }); // b1 and b2
+  expect(w.away).toEqual({ value: 2 / 4, n: 4 }); // a1, a2, b1, b2 were dispatched after the first span began; b1 and b2 were away
+});
+
+test("away counts only tasks dispatched after the first focus span was recorded, and is none with no span at all", () => {
+  // The first span begins Mon 09:00: a3 (dispatched 08:00) and a4 (the Friday before) could not be judged, so they are not counted.
+  // a1 and a2 overlap that span's 09:00–12:30 and are not away; b1 and b2 (Wed 10:00 on) are.
+  const w = week(EVENTS, SPANS, PLAN, MON);
+  expect(w.away).toEqual({ value: 2 / 4, n: 4 });
+  // The Mac began recording on Wednesday: only b1 and b2 were dispatched after it, and two is under three.
+  expect(week(EVENTS, [[at(2, 9), at(2, 9, 30)]], PLAN, MON).away).toEqual({ value: null, n: 2 });
+  expect(week(EVENTS, [], PLAN, MON).away).toEqual({ value: null, n: 0 });
 });
 
 test("tokens per merged task: the median of each task's total, from the tasks that have any", () => {

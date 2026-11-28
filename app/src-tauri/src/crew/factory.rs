@@ -75,6 +75,56 @@ pub(crate) fn mirror(conn: &mut Connection, org: &str, factory: Option<&serde_js
     Ok(added)
 }
 
+// ---- reading, for the Factory page ----
+
+/// The most events one read carries: a year of a busy factory is thousands, so this is a bound and not a limit anyone meets.
+const READ_CAP: usize = 50_000;
+
+#[derive(Debug, serde::Serialize, PartialEq)]
+pub(crate) struct EventOut {
+    pub task: String,
+    pub project: String,
+    pub event: String,
+    pub at: i64,
+    pub value: Option<i64>,
+}
+
+/// What the Factory page counts from: every event before `to` (a week's figures need the dispatch before it), every focus
+/// span, and when the Linux machine last answered. The page computes with `packages/factory`; nothing is counted here.
+#[derive(Debug, serde::Serialize, PartialEq)]
+pub(crate) struct FactoryData {
+    pub events: Vec<EventOut>,
+    pub spans: Vec<(i64, i64)>,
+    /// When the crew reader last read successfully, and whether its last attempt was a success.
+    pub as_of: Option<i64>,
+    pub fresh: bool,
+}
+
+pub(crate) fn read(conn: &Connection, org: &str, to: i64) -> rusqlite::Result<FactoryData> {
+    let mut stmt = conn.prepare("SELECT task_id, project, event, at, value FROM factory_events WHERE org_id = ?1 AND at < ?2 ORDER BY at, task_id, event LIMIT ?3")?;
+    let events = stmt
+        .query_map(params![org, to, READ_CAP as i64], |r| Ok(EventOut { task: r.get(0)?, project: r.get(1)?, event: r.get(2)?, at: r.get(3)?, value: r.get(4)? }))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let spans = crate::crew::focus::spans_since(conn, org, 0)?;
+    let (as_of, fresh) = conn
+        .query_row("SELECT last_success_at, state FROM reader_status WHERE org_id = ?1 AND reader = 'crew'", params![org], |r| Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, String>(1)?)))
+        .map(|(at, state)| (at, state == "ok"))
+        .unwrap_or((None, false));
+    Ok(FactoryData { events, spans, as_of, fresh })
+}
+
+#[tauri::command]
+pub async fn factory_data(app: tauri::AppHandle, to: i64) -> Result<FactoryData, super::CrewError> {
+    use tauri::Manager;
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = app.state::<crate::store::Store>();
+        let conn = store.conn();
+        read(&conn, store.org_id(), to).map_err(|e| super::CrewError::internal(format!("could not read the factory: {e}")))
+    })
+    .await
+    .map_err(|e| super::CrewError::internal(format!("the factory could not be read: {e}")))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -182,5 +232,45 @@ mod tests {
         assert!(!code.to_uppercase().contains("DELETE FROM"), "a factory event is a record: no DELETE in this module");
         assert!(!code.to_uppercase().contains("UPDATE FACTORY_EVENTS"), "and none is changed");
         assert!(!code.to_uppercase().contains("INSERT OR REPLACE"), "nor replaced");
+    }
+    #[test]
+    fn the_page_reads_every_event_before_the_end_of_its_last_week_oldest_first_with_the_spans() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let chunk = json!({ "from": 0, "taken": 4, "events": [ev("t2", "merged", T0 + 20), ev("t1", "dispatched", T0), ev("t3", "held", T0 + 900), ev("t4", "merged", T0 + 100)] });
+        mirror(&mut store.conn(), store.org_id(), Some(&chunk)).unwrap();
+        crate::crew::focus::span(&store.conn(), store.org_id(), crate::crew::focus::Focus::Gained, T0 + 5).unwrap();
+        let data = read(&store.conn(), store.org_id(), T0 + 100).unwrap();
+        assert_eq!(data.events.iter().map(|e| e.task.as_str()).collect::<Vec<_>>(), ["t1", "t2"], "oldest first, none at or after the end");
+        assert_eq!(data.spans, vec![(T0 + 5, T0 + 5)]);
+        assert_eq!(data.as_of, None);
+        assert!(!data.fresh, "nothing has been read yet");
+    }
+
+    #[test]
+    fn the_page_says_when_the_crew_reader_last_read_and_whether_that_was_a_success() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let now = 1_795_700_000_000_i64;
+        store
+            .conn()
+            .execute(
+                "INSERT INTO reader_status (org_id, reader, state, last_attempt_at, last_success_at, stale_after_ms, dead_after_ms) VALUES (?1, 'crew', 'ok', ?2, ?2, 60000, 600000)",
+                params![store.org_id(), now],
+            )
+            .unwrap();
+        let data = read(&store.conn(), store.org_id(), i64::MAX).unwrap();
+        assert_eq!((data.as_of, data.fresh), (Some(now), true));
+        store.conn().execute("UPDATE reader_status SET state = 'error', last_attempt_at = ?2 WHERE org_id = ?1 AND reader = 'crew'", params![store.org_id(), now + 1]).unwrap();
+        let data = read(&store.conn(), store.org_id(), i64::MAX).unwrap();
+        assert_eq!((data.as_of, data.fresh), (Some(now), false), "the last good reading's time, and not fresh");
+    }
+
+    #[test]
+    fn an_empty_factory_reads_as_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let data = read(&store.conn(), store.org_id(), i64::MAX).unwrap();
+        assert_eq!(data, FactoryData { events: vec![], spans: vec![], as_of: None, fresh: false });
     }
 }

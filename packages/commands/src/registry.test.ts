@@ -13,6 +13,7 @@ describe("the registry (R36, CLI v0)", () => {
       ["files.refresh", ["palette"]],
       ["go.home", ["palette"]],
       ["go.usage", ["palette"]],
+      ["go.factory", ["palette"]],
       ["go.work", ["palette"]],
       ["go.crew", ["palette"]],
       ["go.inbox", ["palette"]],
@@ -29,8 +30,8 @@ describe("the registry (R36, CLI v0)", () => {
   });
 
   test("palette filtering by title", () => {
-    expect(paletteMatches("").map((c) => c.id)).toEqual(["status", "refresh", "files.refresh", "go.home", "go.usage", "go.work", "go.crew", "go.inbox", "go.firstmate", "sidebar", "settings"]);
-    expect(paletteMatches("go to").map((c) => c.id)).toEqual(["go.home", "go.usage", "go.work", "go.crew", "go.inbox", "go.firstmate"]);
+    expect(paletteMatches("").map((c) => c.id)).toEqual(["status", "refresh", "files.refresh", "go.home", "go.usage", "go.factory", "go.work", "go.crew", "go.inbox", "go.firstmate", "sidebar", "settings"]);
+    expect(paletteMatches("go to").map((c) => c.id)).toEqual(["go.home", "go.usage", "go.factory", "go.work", "go.crew", "go.inbox", "go.firstmate"]);
     expect(paletteMatches("REFR").map((c) => c.id)).toEqual(["refresh", "files.refresh"]);
     expect(paletteMatches("files").map((c) => c.id)).toEqual(["files.refresh"]);
     expect(paletteMatches("sidebar").map((c) => c.id)).toEqual(["sidebar"]);

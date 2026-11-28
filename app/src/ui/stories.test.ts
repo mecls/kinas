@@ -73,7 +73,7 @@ describe("the law, the library and the stories agree (DESIGN.md §4, §9)", () =
     // 1.4, the first mate: failed, paused, unknown and gone joined the ten (build spec slice 4).
     // 1.12, Firstmate, current: in review joined after the PR it waits on.
     expect(stories.get("StatusBadge")).toEqual(["queued", "working", "blocked", "red", "done", "stale", "dead", "decision", "pr", "review", "ready", "failed", "paused", "unknown", "gone", "counted"]);
-    expect(stories.get("Gauge")).toEqual(["fine", "warn", "danger", "stale", "dead"]);
+    expect(stories.get("Gauge")).toEqual(["fine", "warn", "danger", "stale", "dead", "figure"]);
   });
 
   test("every story name is unique within its component", () => {

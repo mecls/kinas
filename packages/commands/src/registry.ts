@@ -18,7 +18,7 @@ export interface CommandContext {
   /** CLI only, on the VPS: `kinas companion rpc`, run by the door with its arguments; its exit code (ADR 0024). */
   companion?: () => Promise<number>;
   /** Palette only. */
-  navigate?: (page: "home" | "usage" | "work" | "crew" | "inbox") => void;
+  navigate?: (page: "home" | "usage" | "factory" | "work" | "crew" | "inbox") => void;
   /** Palette only: the Crew page's First mate — the launcher, then the Work page with the terminal holding the keys. */
   firstMate?: () => void;
   refresh?: () => Promise<void>;
@@ -145,6 +145,15 @@ export const commands: readonly Command[] = [
     doors: ["palette"],
     async run(ctx) {
       need(ctx.navigate, "navigation")("usage");
+      return {};
+    },
+  },
+  {
+    id: "go.factory",
+    title: "Go to Factory",
+    doors: ["palette"],
+    async run(ctx) {
+      need(ctx.navigate, "navigation")("factory");
       return {};
     },
   },

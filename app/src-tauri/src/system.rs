@@ -97,7 +97,7 @@ pub fn has_command_modifier(chord: &str) -> bool {
 }
 
 /// The app actions with an in-window shortcut (app/src/settings/shortcuts.ts, keymap.md).
-pub const SHORTCUT_ACTIONS: [&str; 8] = ["palette", "go.home", "go.work", "go.crew", "go.usage", "go.inbox", "sidebar", "settings"];
+pub const SHORTCUT_ACTIONS: [&str; 9] = ["palette", "go.home", "go.work", "go.crew", "go.usage", "go.inbox", "go.factory", "sidebar", "settings"];
 
 /// In-window shortcuts as Settings saves them: known actions, one chord each, and every chord with ⌘ so a shortcut
 /// never takes a key from the terminal (R31). The webview explains clashes before a change gets this far.
@@ -263,7 +263,10 @@ mod tests {
         assert!(check_shortcuts(&map(&[("go.home", "Cmd+1"), ("go.usage", "Cmd+4")])).is_ok());
         assert!(check_shortcuts(&map(&[("go.crew", "Cmd+3")])).is_ok());
         assert!(check_shortcuts(&map(&[("go.inbox", "Cmd+5")])).is_ok());
-        assert_eq!(SHORTCUT_ACTIONS.len(), 8);
+        // The Factory page since 2026-11-28 (slice 12).
+        assert!(check_shortcuts(&map(&[("go.factory", "Cmd+6")])).is_ok());
+        assert!(check_shortcuts(&map(&[("go.factory", "Cmd+6"), ("go.inbox", "Cmd+6")])).is_err());
+        assert_eq!(SHORTCUT_ACTIONS.len(), 9);
     }
 
     #[test]

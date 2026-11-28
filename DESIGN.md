@@ -264,7 +264,7 @@ Each component exists once in `app/src/ui/` and is used by name. An agent that n
 | Chip | cat-1, cat-2, cat-3, cat-4, cat-5, cat-6 |
 | Tag | internal, order |
 | ChangeMark | added, modified, deleted, rollup, rollup-many, crew, crew-rollup |
-| Gauge | fine, warn, danger, stale, dead |
+| Gauge | fine, warn, danger, stale, dead, figure |
 | Bar | fine, warn, danger, stale, inline, segmented |
 | MetricRow | rows, attention |
 | SectionHeader | reading, activity, info, plain |
@@ -295,7 +295,7 @@ Each component exists once in `app/src/ui/` and is used by name. An agent that n
 
 **Button.** Three kinds: primary (`--accent`, `--accent-ink`), secondary (`--surface`, 1 px `--line-strong`, `--ink`), and text (`--ink-2`, no border). Height is `--hit` on the Mac and `--hit-touch` on the phone. The label names exactly what happens ("Approve plan", not "Submit"), and the toast that follows uses the same verb. (1.13: the `Kbd` beside a label or inside a button has a `--surface-2` fill; it is also how the palette, the nav rows, the search row and the Usage popover show a chord.)
 
-**Gauge.** A title (`--text-md`, `--ink-2`), the number (`--text-num`, mono), and the unit and phrase beside it ("% used", "of 50 GB"). Below it sits a 4 px bar on `--meter-track`, filled per 2.2, and one line of detail ("resets in 3 h 43 m, 13:30"). A stale reading renders the bar in `--stale` and the detail as "09:31, stale" in `--ink-2`. A dead reading shows "No reading" and no number. There is no dot in the corner, because the bar is the status. (1.2, as built: a window past its reset shows "—" in the number's place and "reset at 14:10 · waiting for a new reading", because its stored number belongs to a window that ended.)
+**Gauge.** A title (`--text-md`, `--ink-2`), the number (`--text-num`, mono), and the unit and phrase beside it ("% used", "of 50 GB"). Below it sits a 4 px bar on `--meter-track`, filled per 2.2, and one line of detail ("resets in 3 h 43 m, 13:30"). A stale reading renders the bar in `--stale` and the detail as "09:31, stale" in `--ink-2`. A dead reading shows "No reading" and no number. There is no dot in the corner, because the bar is the status. (1.14, variant *figure*, slice 12: the same title, number, unit and detail with no bar, for a count or a duration that is not a share of anything; its number is written as given, `2 h 40 min`, `—`.) (1.2, as built: a window past its reset shows "—" in the number's place and "reset at 14:10 · waiting for a new reading", because its stored number belongs to a window that ended.)
 
 **Metric row.** A label on the left, an optional 2 px inline bar, and the value on the right in mono with its unit in `--ink-2`. Rows stack inside a section. Nine Convex metrics are nine rows, not nine tiles. A value past its limit (the 312 % case) fills the bar with `--danger` and puts "upper bound" in the unit slot. (1.2, as built: a figure with no allowance draws no bar at all — an empty one would read as "none used"; the rows of one card share their columns, so the bars line up whatever each value says; a live reading that moves every minute — a CPU, a VPS's memory — draws no bar either.)
 

@@ -127,6 +127,7 @@ pub fn run() {
             place::set_place,
             crew::remote_cmds::remote_hello,
             crew::remote_cmds::remote_install,
+            crew::factory::factory_data,
             crew::remote_cmds::remote_pair_start,
             crew::remote_cmds::remote_phones,
             crew::remote_cmds::remote_test_notification,

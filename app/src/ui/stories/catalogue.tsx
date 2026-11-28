@@ -201,6 +201,7 @@ export const STORIES: Story[] = [
       { name: "danger", node: <Gauge title="Past 95 %" used={97} unit="% used" tone="danger" detail="resets Thursday 14:00" /> },
       { name: "stale", node: <Gauge title="Stale" used={71} unit="% used" tone="stale" muted detail="09:02, stale" /> },
       { name: "dead", node: <Gauge title="Dead" used={null} unit="% used" dead detail="last seen yesterday 22:10" /> },
+      { name: "figure", node: <Gauge title="Cycle time" used={null} unit="median" figure="2 h 40 min" detail="90th percentile 9 h 5 min · dispatch → merge" /> },
     ],
   },
   {

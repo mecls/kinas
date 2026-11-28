@@ -73,7 +73,7 @@ export function weekStart(at: number): number {
 }
 
 /** The Monday 00:00 after a week's start: 167, 168 or 169 hours on, by the clocks. */
-function weekEnd(start: number): number {
+export function weekEnd(start: number): number {
   return weekStart(start + 7 * DAY_MS + 12 * 3_600_000);
 }
 

@@ -301,6 +301,9 @@ export interface CrewTaskDetail {
   decisions: CrewDecision[];
 }
 export const getCrew = () => invoke<CrewSnapshot>("crew_snapshot");
+
+/** The Factory page's source (crew/factory.rs `factory_data`, slice 12): every recorded event before `to` and the focus spans. */
+export const getFactory = (to: number) => invoke<import("./pages/factory.ts").FactoryData>("factory_data", { to });
 /** One task for the panel; null when the mirror never held it. */
 export const getCrewTask = (id: string) => invoke<CrewTaskDetail | null>("crew_task", { id });
 /** The two pages that clear finished work once they have shown it (done work clears). */

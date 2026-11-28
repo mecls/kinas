@@ -44,3 +44,8 @@
   line-height: var(--lh-xs);
   color: var(--ink-2);
 }
+
+/* The figure variant (1.14): no Bar, so the gap the Bar would sit in is the value's own bottom margin. */
+.ui-gauge[data-figure="true"] .ui-gauge-value {
+  margin-bottom: var(--space-1);
+}

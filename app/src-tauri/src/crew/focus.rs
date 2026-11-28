@@ -95,6 +95,28 @@ pub(crate) fn spans_since(conn: &Connection, org: &str, from: i64) -> rusqlite::
     rows.collect()
 }
 
+/// How far the Mac has reported its spans: the latest end the companion has been told (a setting).
+const REPORTED_KEY: &str = "crew_focus_reported_to";
+/// A focus report carries at most this many spans (the companion's validator refuses more).
+pub(crate) const REPORT_CAP: usize = 500;
+
+/// The spans the companion has not heard yet: those that end after what was last reported, oldest first, at most REPORT_CAP.
+/// An open span is told again each time its end moves, and never while it stands still.
+pub(crate) fn to_report(conn: &Connection, org: &str) -> rusqlite::Result<Vec<(i64, i64)>> {
+    let reported = get_setting(conn, org, REPORTED_KEY).and_then(|v| v.as_i64()).unwrap_or(0);
+    let mut spans = spans_since(conn, org, reported.saturating_add(1))?;
+    spans.truncate(REPORT_CAP);
+    Ok(spans)
+}
+
+/// Remember that these spans reached the companion: the next report starts after the latest end among them.
+pub(crate) fn reported(conn: &Connection, org: &str, sent: &[(i64, i64)]) -> rusqlite::Result<()> {
+    if let Some(latest) = sent.iter().map(|s| s.1).max() {
+        put_setting(conn, org, REPORTED_KEY, &serde_json::json!(latest))?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -203,5 +225,54 @@ mod tests {
         c.execute("INSERT INTO focus_spans (org_id, start, end) VALUES (?1, ?2, ?3)", rusqlite::params![store.org_id(), NINE, NINE + 10 * MIN]).unwrap();
         span(&c, store.org_id(), Focus::Gained, NINE).unwrap();
         assert_eq!(spans_since(&c, store.org_id(), 0).unwrap(), vec![(NINE, NINE + 10 * MIN)], "a record is never replaced");
+    }
+    #[test]
+    fn a_report_carries_what_the_companion_has_not_heard_and_nothing_twice() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::open(dir.path()).unwrap();
+        let c = store.conn();
+        assert!(to_report(&c, store.org_id()).unwrap().is_empty(), "no spans, nothing to say");
+        span(&c, store.org_id(), Focus::Gained, NINE).unwrap();
+        span(&c, store.org_id(), Focus::Tick, NINE + MIN).unwrap();
+        let first = to_report(&c, store.org_id()).unwrap();
+        assert_eq!(first, vec![(NINE, NINE + MIN)]);
+        reported(&c, store.org_id(), &first).unwrap();
+        assert!(to_report(&c, store.org_id()).unwrap().is_empty(), "a span that stands still is not told again");
+        span(&c, store.org_id(), Focus::Tick, NINE + 2 * MIN).unwrap();
+        assert_eq!(to_report(&c, store.org_id()).unwrap(), vec![(NINE, NINE + 2 * MIN)], "its end moved, so it is told again");
+        span(&c, store.org_id(), Focus::Lost, NINE + 2 * MIN + 5_000).unwrap();
+        span(&c, store.org_id(), Focus::Gained, NINE + 30 * MIN).unwrap();
+        assert_eq!(to_report(&c, store.org_id()).unwrap(), vec![(NINE, NINE + 2 * MIN + 5_000), (NINE + 30 * MIN, NINE + 30 * MIN)]);
+    }
+
+    #[test]
+    fn a_report_that_failed_is_told_again_because_the_mark_moves_only_on_success() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::open(dir.path()).unwrap();
+        let c = store.conn();
+        span(&c, store.org_id(), Focus::Gained, NINE).unwrap();
+        let first = to_report(&c, store.org_id()).unwrap();
+        // The call failed: reported() is not called.
+        assert_eq!(to_report(&c, store.org_id()).unwrap(), first);
+        reported(&c, store.org_id(), &[]).unwrap();
+        assert_eq!(to_report(&c, store.org_id()).unwrap(), first, "an empty report moves nothing");
+    }
+
+    #[test]
+    fn a_report_is_at_most_the_cap_and_the_next_one_goes_on_from_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::store::Store::open(dir.path()).unwrap();
+        let c = store.conn();
+        for i in 0..(REPORT_CAP as i64 + 20) {
+            c.execute("INSERT INTO focus_spans (org_id, start, end) VALUES (?1, ?2, ?3)", rusqlite::params![store.org_id(), NINE + i * 10 * MIN, NINE + i * 10 * MIN + MIN]).unwrap();
+        }
+        assert_eq!(REPORT_CAP, 500, "the companion's validator refuses a report of more");
+        let first = to_report(&c, store.org_id()).unwrap();
+        assert_eq!(first.len(), REPORT_CAP);
+        assert_eq!(first[0].0, NINE, "the oldest first");
+        reported(&c, store.org_id(), &first).unwrap();
+        let rest = to_report(&c, store.org_id()).unwrap();
+        assert_eq!(rest.len(), 20);
+        assert_eq!(rest[0].0, NINE + REPORT_CAP as i64 * 10 * MIN);
     }
 }

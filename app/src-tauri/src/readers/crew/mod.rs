@@ -521,6 +521,7 @@ fn cycle_remote(app: &AppHandle, target: &str, label: &str, memo: &mut Memo, sta
             let words = crate::crew::read::worker_words(&conn, store.org_id()).unwrap_or_default();
             drop(conn);
             live.set_worker_words(words);
+            report_focus(app, target, &data_dir);
             match (&outcome, &written) {
                 (Ok(fleet), Ok(_)) => {
                     *live.generated.lock().unwrap_or_else(|p| p.into_inner()) = Some(fleet.generated.clone());
@@ -534,6 +535,27 @@ fn cycle_remote(app: &AppHandle, target: &str, label: &str, memo: &mut Memo, sta
     log::info!("crew: remote {} in {} ms", if ok { "reading" } else { "reading failed" }, started.elapsed().as_millis());
     changed(app);
     ok
+}
+
+/// Tell the companion when this Mac's window had focus (slice 11.2): the spans it has not heard, none when there are none.
+/// The store's lock is not held across the call (ADR 0005); the mark moves only when the companion answered, so a report
+/// that was lost goes again next time. A failure is a log line and nothing else: the reading does not wait on it.
+fn report_focus(app: &AppHandle, target: &str, data_dir: &Path) {
+    let spans = {
+        let store = app.state::<Store>();
+        let conn = store.conn();
+        crate::crew::focus::to_report(&conn, store.org_id()).unwrap_or_default()
+    };
+    if spans.is_empty() {
+        return;
+    }
+    if crate::remote::call(target, data_dir, &crate::remote::Request::FocusReport { spans: spans.clone() }).is_ok() {
+        let store = app.state::<Store>();
+        let conn = store.conn();
+        if let Err(e) = crate::crew::focus::reported(&conn, store.org_id(), &spans) {
+            log::warn!("crew: the focus report's mark was not kept: {e}");
+        }
+    }
 }
 
 /// Herdr's view of the VPS's session as the chrome and the Crew page read it: the bundle's `api snapshot` and the

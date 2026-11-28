@@ -127,6 +127,8 @@ pub(crate) enum Request {
     TestNotification,
     /// Remove one phone by the id `Phones` gave: its token stops working.
     Unpair { id: String },
+    /// When this Mac's window had focus (slice 11.2): `[start, end]` in milliseconds, at most 500, for "While you were away".
+    FocusReport { spans: Vec<(i64, i64)> },
     /// Setup (slice 4, §17 2026-11-25 #4): one item, each the captain's click. `folder` and `repo` only for `clone`,
     /// `adopt` only for Herdr's service; an absent one is left out of the JSON, as the companion's validator wants.
     Install {
@@ -182,6 +184,7 @@ impl Request {
             Request::Phones => "phones",
             Request::TestNotification => "test-notification",
             Request::Unpair { .. } => "unpair",
+            Request::FocusReport { .. } => "focus-report",
             Request::Install { .. } => "install",
         }
     }
@@ -349,6 +352,14 @@ mod tests {
                 "rpc"
             ]
         );
+    }
+
+    /// Slice 11.2: the spans travel as pairs in the request's JSON, which the companion's validator reads.
+    #[test]
+    fn a_focus_report_is_a_list_of_pairs() {
+        let json = serde_json::to_string(&Request::FocusReport { spans: vec![(1_795_600_000_000, 1_795_600_060_000), (5, 5)] }).unwrap();
+        assert_eq!(json, "{\"verb\":\"focus-report\",\"spans\":[[1795600000000,1795600060000],[5,5]]}");
+        assert_eq!(Request::FocusReport { spans: vec![] }.name(), "focus-report");
     }
 
     #[test]

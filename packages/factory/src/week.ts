@@ -2,7 +2,7 @@
 // never estimated, and a figure with fewer than three tasks behind it is `null` with its `n`. Pure: the Mac's page, the
 // phone's tab and the companion all count with this one file.
 
-/** What the factory records (build spec §7). `tokens` is a task's model tokens for one day, in `value`. */
+/** What the factory records (build spec §7). `tokens` is a task's model tokens in `value`: one total, or several that add up (the companion records one, at the end of the task's hours). */
 export type EventName = "dispatched" | "pr_ready" | "merged" | "cleaned_up" | "held" | "answered" | "hold_closed" | "red" | "tokens";
 
 export interface FactoryEvent {

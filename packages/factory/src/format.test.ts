@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { cycleDetail, durationWords, figureWords, mergedDetail, shareWords, waitingDetail, weekLabel, weekTitle } from "./format.ts";
+import { cycleDetail, durationWords, figureWords, mergedDetail, shareWords, tokenWords, waitingDetail, weekLabel, weekTitle } from "./format.ts";
 import type { Figure } from "./week.ts";
 
 // The words the Factory page and the phone's tab share (DESIGN.md 1.14, slice 12): every figure is a number and its detail, a
@@ -65,4 +65,29 @@ test("weekLabel: the week's Monday to Sunday as the mockup writes it", () => {
 test("weekTitle: This week for the current one, That week for another", () => {
   expect(weekTitle(true)).toBe("This week");
   expect(weekTitle(false)).toBe("That week");
+});
+
+test("tokenWords: the count as the mockup writes it, 820, 2.4k, 410k, 1.2M", () => {
+  expect(tokenWords(0)).toBe("0");
+  expect(tokenWords(820)).toBe("820");
+  expect(tokenWords(999)).toBe("999");
+  expect(tokenWords(1_000)).toBe("1k");
+  expect(tokenWords(2_449)).toBe("2.4k");
+  expect(tokenWords(2_450)).toBe("2.5k");
+  expect(tokenWords(9_949)).toBe("9.9k");
+  expect(tokenWords(9_950)).toBe("10k");
+  expect(tokenWords(10_000)).toBe("10k");
+  expect(tokenWords(410_400)).toBe("410k");
+  expect(tokenWords(999_499)).toBe("999k");
+  expect(tokenWords(999_500)).toBe("1M");
+  expect(tokenWords(1_000_000)).toBe("1M");
+  expect(tokenWords(1_240_000)).toBe("1.2M");
+  expect(tokenWords(9_949_999)).toBe("9.9M");
+  expect(tokenWords(9_950_000)).toBe("10M");
+  expect(tokenWords(48_300_000)).toBe("48M");
+});
+
+test("a figure of tokens is `—` under three tasks and the count in words otherwise", () => {
+  expect(figureWords(fig(null, 2), tokenWords)).toBe("—");
+  expect(figureWords(fig(410_000, 5), tokenWords)).toBe("410k");
 });

@@ -21,6 +21,8 @@ export const weekRow = v.object({
   neededYou: figure,
   wentRed: figure,
   away: figure,
+  // Added with the tokens (2026-12-02): optional, because the row the store already holds was written without it.
+  tokensPerTask: v.optional(figure),
 });
 
 export const weeksPayload = v.object({ v: v.literal(1), asOf: v.number(), weeks: v.array(weekRow) });
@@ -33,13 +35,14 @@ const whole = (x: number) => Number.isSafeInteger(x) && x >= 0;
 export function weeksViolation(p: WeeksPayload): string | null {
   if (p.weeks.length > MAX_WEEKS) return `too many weeks (${p.weeks.length})`;
   const count = (...xs: number[]) => (xs.every(whole) ? null : "a count is not a whole number");
-  const figures = (fs: { value: number | null; n: number }[], kind: "share" | "duration") => {
+  const figures = (fs: { value: number | null; n: number }[], kind: "share" | "duration" | "tokens") => {
     for (const f of fs) {
       const bad = count(f.n);
       if (bad) return bad;
       if (f.value === null) continue;
       if (kind === "share" && !(f.value >= 0 && f.value <= 1)) return "a share is outside 0 to 1";
       if (kind === "duration" && !(f.value >= 0)) return "a duration is negative";
+      if (kind === "tokens" && !(f.value >= 0)) return "a token count is negative";
     }
     return null;
   };
@@ -49,7 +52,8 @@ export function weeksViolation(p: WeeksPayload): string | null {
     const why =
       count(w.merged, w.mergedPrev, w.waiting.questions) ??
       figures([w.cycle.median, w.cycle.p90, w.waiting.median, w.waiting.longest], "duration") ??
-      figures([w.neededYou, w.wentRed, w.away], "share");
+      figures([w.neededYou, w.wentRed, w.away], "share") ??
+      figures(w.tokensPerTask ? [w.tokensPerTask] : [], "tokens");
     if (why) return why;
   }
   return null;

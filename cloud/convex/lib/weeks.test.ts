@@ -14,6 +14,7 @@ const week = (start: number): WeeksPayload["weeks"][number] => ({
   neededYou: fig(0.5, 6),
   wentRed: fig(2 / 7, 7),
   away: fig(null, 2),
+  tokensPerTask: fig(410_000, 5),
 });
 const good = (n = 8): WeeksPayload => ({ v: 1, asOf: 1_795_700_000_000, weeks: Array.from({ length: n }, (_, i) => week(1_795_000_000_000 + i * 604_800_000)) });
 
@@ -22,6 +23,13 @@ test("a payload of up to eight weeks of figures conforms and passes", () => {
   expect(weeksViolation(good())).toBeNull();
   expect(weeksViolation(good(0))).toBeNull();
   expect(MAX_WEEKS).toBe(8);
+});
+
+test("a week from before tokens were counted, with no such figure, still conforms: the row already stored has none", () => {
+  const { tokensPerTask: _none, ...old } = week(1_795_000_000_000);
+  const payload = { ...good(0), weeks: [old] };
+  expect(conforms(weeksPayload, payload, "weeks")).toBeNull();
+  expect(weeksViolation(payload as WeeksPayload)).toBeNull();
 });
 
 test("more than eight weeks is refused", () => {
@@ -54,6 +62,9 @@ test("a count or a figure out of range is refused: negative counts, a share outs
   expect(bad({ waiting: { median: fig(1, 3), longest: fig(-1, 3), questions: 3 } })).toBe("a duration is negative");
   expect(bad({ waiting: { median: fig(1, 3), longest: fig(1, 3), questions: -2 } })).toBe("a count is not a whole number");
   expect(bad({ cycle: { median: fig(1, -1), p90: fig(1, 6) } })).toBe("a count is not a whole number");
+  expect(bad({ tokensPerTask: fig(-1, 5) })).toBe("a token count is negative");
+  expect(bad({ tokensPerTask: fig(0, 5) })).toBeNull();
+  expect(bad({ tokensPerTask: fig(1, 1.5) })).toBe("a count is not a whole number");
   expect(bad({ start: 5 })).toBe("a week does not start at a time");
   expect(bad({ end: 1_795_000_000_000 })).toBe("a week does not end after it starts");
 });

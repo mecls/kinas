@@ -20,6 +20,7 @@ const PROJECT_COLUMNS = [
   { key: "needed", label: "Needed you", align: "right" as const },
   { key: "red", label: "Went red", align: "right" as const },
   { key: "away", label: "While you were away", align: "right" as const },
+  { key: "tokens", label: "Tokens per task", align: "right" as const },
 ];
 
 const WEEK_COLUMNS = [
@@ -29,6 +30,7 @@ const WEEK_COLUMNS = [
   { key: "waiting", label: "Waiting on you", align: "right" as const },
   { key: "red", label: "Went red", align: "right" as const },
   { key: "away", label: "While you were away", align: "right" as const },
+  { key: "tokens", label: "Tokens per task", align: "right" as const },
 ];
 
 const num = (text: string) => <span className="ui-num">{text}</span>;
@@ -138,6 +140,7 @@ export function FactoryPage({ active }: { active: boolean }) {
               needed: num(p.needed),
               red: num(p.red),
               away: num(p.away),
+              tokens: num(p.tokens),
             }))}
           />
         </Section>
@@ -157,6 +160,7 @@ export function FactoryPage({ active }: { active: boolean }) {
               waiting: num(w.waiting),
               red: num(w.red),
               away: num(w.away),
+              tokens: num(w.tokens),
             }))}
           />
         </Section>

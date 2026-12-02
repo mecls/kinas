@@ -6,7 +6,7 @@ import type { AnswerFacts, InboxItem } from "../../convex/lib/waiting.ts";
 import { COMPANION_FRESH_MS } from "../../convex/lib/answers.ts";
 import { normalizeCode } from "../../convex/lib/auth.ts";
 import type { WeeksPayload } from "../../convex/lib/weeks.ts";
-import { cycleDetail, durationWords, figureWords, mergedDetail, shareWords, waitingDetail, weekLabel, weekTitle } from "@kinas/factory";
+import { cycleDetail, durationWords, figureWords, mergedDetail, shareWords, tokenWords, waitingDetail, weekLabel, weekTitle } from "@kinas/factory";
 
 export type { Summary, SummaryItem, SummaryTask, InboxItem, WeeksPayload };
 export type Kind = AnswerFacts["kind"];
@@ -182,7 +182,7 @@ export function deviceName(userAgent: string): string {
 const EMPTY_LINE = "The factory counts from Firstmate's fleet ledger, and it is off.";
 
 export interface FigureView { key: "merged" | "cycle" | "waiting"; title: string; value: string; unit: string; detail: string }
-export interface WeekRow { start: number; label: string; merged: string; cycle: string; waiting: string; red: string; away: string; selected: boolean }
+export interface WeekRow { start: number; label: string; merged: string; cycle: string; waiting: string; red: string; away: string; tokens: string; selected: boolean }
 export type WeeksView =
   | { state: "loading" }
   | { state: "empty"; line: string }
@@ -217,6 +217,7 @@ export function weeksView(p: WeeksPayload | null | undefined, offset: number): W
       waiting: figureWords(x.waiting.median, durationWords),
       red: shareWords(x.wentRed),
       away: shareWords(x.away),
+      tokens: x.tokensPerTask ? figureWords(x.tokensPerTask, tokenWords) : "—",
       selected: i === at,
     })),
   };

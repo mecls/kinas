@@ -126,6 +126,7 @@ const wrow = (i: number, merged: number, cycleMs: number | null): WeeksPayload["
   neededYou: WFIG(0.5, 6),
   wentRed: WFIG(2 / 7, 7),
   away: WFIG(null, 2),
+  tokensPerTask: i === 7 ? WFIG(410_000, 5) : i === 6 ? WFIG(null, 2) : undefined,
 });
 const payload = (): WeeksPayload => ({ v: 1, asOf: WMON + 3 * 3_600_000, weeks: Array.from({ length: 8 }, (_, i) => wrow(i, i + 3, i === 0 ? null : 9_600_000 + i * 60_000)) });
 
@@ -171,8 +172,10 @@ describe("the Factory tab's words", () => {
     const v = weeksView(payload(), 1);
     if (v.state !== "ready") throw new Error("not ready");
     expect(v.weeks).toHaveLength(8);
-    expect(v.weeks[0]).toMatchObject({ label: "16–22 Nov", merged: "10", cycle: "2 h 47 min", waiting: "18 min", red: "29 %", away: "—", selected: false });
+    expect(v.weeks[0]).toMatchObject({ label: "16–22 Nov", merged: "10", cycle: "2 h 47 min", waiting: "18 min", red: "29 %", away: "—", tokens: "410k", selected: false });
     expect(v.weeks[1]!.selected).toBe(true);
+    // The second newest week had too few tasks with a count; the rest were stored before tokens were counted, and have none.
+    expect(v.weeks.map((w) => w.tokens)).toEqual(["410k", "—", "—", "—", "—", "—", "—", "—"]);
     expect(v.weeks.filter((w) => w.selected)).toHaveLength(1);
   });
 

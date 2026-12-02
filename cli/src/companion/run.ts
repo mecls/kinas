@@ -20,6 +20,7 @@ import type { Paths } from "./paths.ts";
 import { launchRecordFile, readLaunchRecord, readRef, scanWorktree, worktreeState, type Scan } from "./plants.ts";
 import { type CpuSample, type HostOut, hostNow, planNow, type PlanOut, type UsageOut, usageNow } from "./machine.ts";
 import { liveTaskIds, tendTokens, type TokenDeps } from "./tokens.ts";
+import { taskTokens } from "./task-usage.ts";
 
 export const READING_VERSION = 1;
 export const READ_EVERY_MS = 15_000;
@@ -662,6 +663,7 @@ export async function loop(deps: Deps, sleep: (ms: number) => Promise<void> = (m
         .filter((a) => a.state === "delivered")
         .map((a) => ({ task: a.task, project: project.get(a.task) ?? "unknown", at: a.at }));
     },
+    tokensFor: (task, from, to) => taskTokens(deps.paths, task, from, to),
   };
   // A phone's answers don't wait for the reading's fifteen seconds: their own loop takes them every five, and runs beside
   // this one (the answer's lock keeps it and an rpc answer from writing at once).

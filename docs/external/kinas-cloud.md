@@ -71,8 +71,14 @@ write every companion table; a device token can only answer, finish its own pair
   append-only in `events.jsonl`, sends them in batches of 200, serves them to the Mac in `rpc bundle` as `factory`, and
   counts the weeks for the phone and sends them when they changed, at most once a minute), `focus.ts` (the Mac's focus spans,
   kept in `focus-spans.json`), the verb `focus-report`. Both files live in the state folder, `~/.local/state/kinas`.
-- **Not recorded in this version:** the model tokens per task (no source counts them per task) and the Claude plan's weekly
-  peak (only the latest reading is kept). The Factory page and the phone's tab do not show them.
+- **Tokens per task** (2026-12-02): `task-usage.ts` counts a merged task's tokens once, when its place is cleaned (or fifteen
+  minutes after its merge if it never is): the input, cache-write and output tokens in the assistant lines of Claude Code's
+  transcripts under `~/.claude/projects/` for the worktree the task's launch record names, from its dispatch to its cleaning,
+  each message once at the most each field reached, cache reads left out. It is one `tokens` event, at the end of the task's
+  hours; a task whose transcripts are not found has none. Only the count leaves the machine. The Mac's two tables and the
+  phone's eight-week rows show the median (`410k`).
+- **Not recorded:** the Claude plan's weekly peak (only the latest reading is kept, and no other source exists). Neither the
+  Factory page nor the phone's tab shows it.
 - **Deploying it** is the captain's: `cd cloud && npx convex dev --once` (adds the functions and the `weeks` table, removes
-  nothing), a new Linux companion on the home lab (backup first, a rename swap, the hash checked after), and a rebuilt phone
+  nothing; the `tokensPerTask` field of a week is optional, so the row already stored still conforms), a new Linux companion on the home lab (backup first, a rename swap, the hash checked after), and a rebuilt phone
   page. Until the companion is swapped nothing records events there, so the page says the ledger is off.

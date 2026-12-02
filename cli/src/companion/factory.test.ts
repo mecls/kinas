@@ -222,9 +222,9 @@ test("chunkSince carries at most the cap in one bundle, and the Mac asks again f
 
 // ---- the weeks for the phone (slice 12.2) ----
 
-const FIELDS = ["start", "end", "merged", "mergedPrev", "cycle", "waiting", "neededYou", "wentRed", "away"];
+const FIELDS = ["start", "end", "merged", "mergedPrev", "cycle", "waiting", "neededYou", "wentRed", "away", "tokensPerTask"];
 
-test("weeksPayloadOf: eight weeks, oldest first, of figures only: no project, no task, no tokens, no plan", () => {
+test("weeksPayloadOf: eight weeks, oldest first, of figures only: no project, no task, no plan; the tokens only as the one median", () => {
   const p = weeksPayloadOf(SCENARIO, SPANS, at(2, 15), at(2, 15));
   expect(p.v).toBe(1);
   expect(p.asOf).toBe(at(2, 15));
@@ -236,6 +236,9 @@ test("weeksPayloadOf: eight weeks, oldest first, of figures only: no project, no
   expect(JSON.stringify(p)).not.toContain("byProject");
   expect(p.weeks[7]).toMatchObject({ merged: 6, mergedPrev: 1 });
   expect(p.weeks[7]!.cycle.median).toEqual({ value: 8 * 3_600_000, n: 6 });
+  // a1 150, a2 400, a3 1,000 tokens (a4 none): the median of the tasks that have a count, and how many they are.
+  expect(p.weeks[7]!.tokensPerTask).toEqual({ value: 400, n: 3 });
+  expect(p.weeks[6]!.tokensPerTask).toEqual({ value: null, n: 0 });
 });
 
 function weeksWorld(cloud: Partial<Cloud> | null = {}) {
@@ -325,4 +328,88 @@ test("tendWeeks does nothing with no cloud, and with no events sends nothing", a
   const sent: unknown[] = [];
   await tendWeeks({ ...empty.deps, cloud: { replaceWeeks: async (p: unknown) => void sent.push(p) } as unknown as Cloud }, freshWeeks(), at(2, 15));
   expect(sent).toEqual([]);
+});
+
+// ---- tokens per task (decided 2026-12-02): counted once a merged task's place is cleaned, from the worktree's transcripts ----
+
+const doneLedger = [
+  '{"v":1,"ts":1795600000,"event":"task.dispatched","task":"t1","kind":"ship","project":"alpha"}',
+  '{"v":1,"ts":1795600500,"event":"task.merged","task":"t1","via":"pr"}',
+  '{"v":1,"ts":1795601000,"event":"task.cleaned_up","task":"t1"}',
+  "",
+].join("\n");
+
+test("a merged and cleaned task's tokens are counted once, over its own hours, and sent like any event", async () => {
+  const w = world({ ledger: doneLedger });
+  const asked: [string, number, number][] = [];
+  w.deps.tokensFor = (task, from, to) => {
+    asked.push([task, from, to]);
+    return 4321;
+  };
+  const st = freshFactory();
+  await tendFactory(w.deps, view(T0), st);
+  expect(asked).toEqual([["t1", 1795600000000, 1795601000000]]);
+  expect(w.lines().at(-1)).toEqual({ task: "t1", project: "alpha", event: "tokens", at: 1795601000000, value: 4321 });
+  expect(w.sent.flat().filter((e) => e.event === "tokens")).toHaveLength(1);
+  expect(w.logs.some((l) => l.includes("4 new events"))).toBe(true);
+  await tendFactory(w.deps, view(T0 + 15_000), st);
+  expect(asked).toHaveLength(1);
+  expect(w.lines().filter((e) => e.event === "tokens")).toHaveLength(1);
+});
+
+test("a task with no transcripts gets no figure and is not asked again while the companion runs", async () => {
+  const w = world({ ledger: doneLedger });
+  let asked = 0;
+  w.deps.tokensFor = () => {
+    asked++;
+    return null;
+  };
+  const st = freshFactory();
+  await tendFactory(w.deps, view(T0), st);
+  await tendFactory(w.deps, view(T0 + 15_000), st);
+  expect(asked).toBe(1);
+  expect(w.lines().some((e) => e.event === "tokens")).toBe(false);
+});
+
+test("a task counted before a restart is not counted again", async () => {
+  const w = world({ ledger: doneLedger });
+  w.deps.tokensFor = () => 10;
+  await tendFactory(w.deps, view(T0), freshFactory());
+  let asked = 0;
+  w.deps.tokensFor = () => {
+    asked++;
+    return 99;
+  };
+  w.ledgerText.text = doneLedger;
+  await tendFactory(w.deps, view(T0 + 15_000), freshFactory());
+  expect(asked).toBe(0);
+  expect(w.lines().filter((e) => e.event === "tokens").map((e) => e.value)).toEqual([10]);
+});
+
+test("a count that throws costs only that task's figure", async () => {
+  const w = world({ ledger: doneLedger });
+  w.deps.tokensFor = () => {
+    throw new Error("boom");
+  };
+  await tendFactory(w.deps, view(T0), freshFactory());
+  expect(w.lines().map((e) => e.event)).toEqual(["dispatched", "merged", "cleaned_up"]);
+});
+
+test("a companion with no way to count tokens counts none", async () => {
+  const w = world({ ledger: doneLedger });
+  await tendFactory(w.deps, view(T0), freshFactory());
+  expect(w.lines().some((e) => e.event === "tokens")).toBe(false);
+});
+
+test("a task that finished before this run and has no figure is counted once the companion starts", async () => {
+  const w = world({ ledger: null });
+  const events = [
+    { task: "old1", project: "alpha", event: "dispatched", at: 1795600000000 },
+    { task: "old1", project: "alpha", event: "merged", at: 1795600500000 },
+    { task: "old1", project: "alpha", event: "cleaned_up", at: 1795601000000 },
+  ];
+  writeFileSync(w.file, events.map((e) => `${JSON.stringify(e)}\n`).join(""));
+  w.deps.tokensFor = (task, from, to) => (task === "old1" && from === 1795600000000 && to === 1795601000000 ? 777 : null);
+  await tendFactory(w.deps, view(T0), freshFactory());
+  expect(w.lines().filter((e) => e.event === "tokens")).toEqual([{ task: "old1", project: "alpha", event: "tokens", at: 1795601000000, value: 777 }]);
 });

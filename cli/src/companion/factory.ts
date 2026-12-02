@@ -9,6 +9,7 @@ import { createHash } from "node:crypto";
 import { eventsFrom, ledgerEventsOf, weekStart, weeks, type AnswerEvent, type FactoryEvent, type View } from "@kinas/factory";
 import { CloudError, type Cloud, type Summary } from "./cloud.ts";
 import { loadSpans } from "./focus.ts";
+import { dueTokens } from "./task-usage.ts";
 
 export const EVENTS_FILE = "events.jsonl";
 /** One call to the cloud carries at most this many (`cloud/convex/lib/factory.ts` MAX_EVENTS). */
@@ -26,6 +27,8 @@ export interface FactoryDeps {
   ledger: (cursor: { epoch: string; offset: number } | null) => { epoch: string; to: number; text: string } | null;
   /** The answers this companion delivered, as events (the new view names each task's project). */
   answers: (view: View) => AnswerEvent[];
+  /** A finished task's tokens between two times, from its worktree's transcripts; null when there are none to count (task-usage.ts). */
+  tokensFor?: (task: string, from: number, to: number) => number | null;
 }
 
 export interface FactoryState {
@@ -34,9 +37,13 @@ export interface FactoryState {
   unsent: FactoryEvent[];
   prev: View | null;
   cursor: { epoch: string; offset: number } | null;
+  /** Every event in the log, for the tasks whose tokens are due. */
+  events: FactoryEvent[];
+  /** Tasks whose tokens were asked for in this run: counted or not, a task is not asked again until a restart (the log says which were counted). */
+  tried: Set<string>;
 }
 
-export const freshFactory = (): FactoryState => ({ loaded: false, seen: new Set(), unsent: [], prev: null, cursor: null });
+export const freshFactory = (): FactoryState => ({ loaded: false, seen: new Set(), unsent: [], prev: null, cursor: null, events: [], tried: new Set() });
 
 const idOf = (e: FactoryEvent): string => `${e.task}\u0000${e.event}\u0000${e.at}`;
 
@@ -89,6 +96,23 @@ export function appendEvents(state: string, seen: Set<string>, events: FactoryEv
   return fresh;
 }
 
+/** The `tokens` events now due: one per finished task, at the end of its hours, so telling it again makes the same event. */
+function countTokens(deps: FactoryDeps, st: FactoryState, now: number): FactoryEvent[] {
+  const count = deps.tokensFor;
+  if (!count) return [];
+  const out: FactoryEvent[] = [];
+  for (const d of dueTokens(st.events, now, st.tried)) {
+    st.tried.add(d.task);
+    try {
+      const value = count(d.task, d.from, d.to);
+      if (value !== null) out.push({ task: d.task, project: d.project, event: "tokens", at: d.to, value });
+    } catch {
+      // a task whose transcripts cannot be read has no figure; the rest of the reading goes on
+    }
+  }
+  return out;
+}
+
 const clamp = (e: FactoryEvent): FactoryEvent => ({ ...e, task: e.task.slice(0, MAX_TASK), project: e.project.slice(0, MAX_PROJECT) });
 
 /** After one reading: derive, keep, and send. Never throws: a cloud that fails is logged by its status alone. */
@@ -96,6 +120,7 @@ export async function tendFactory(deps: FactoryDeps, view: View, st: FactoryStat
   if (!st.loaded) {
     for (const e of loadEvents(deps.paths.state)) {
       st.seen.add(idOf(e));
+      st.events.push(e);
       if (deps.cloud) st.unsent.push(e);
     }
     st.loaded = true;
@@ -110,6 +135,8 @@ export async function tendFactory(deps: FactoryDeps, view: View, st: FactoryStat
   st.prev = view;
   if (chunk) st.cursor = { epoch: chunk.epoch, offset: chunk.to };
   const fresh = appendEvents(deps.paths.state, st.seen, derived);
+  st.events.push(...fresh);
+  fresh.push(...appendEvents(deps.paths.state, st.seen, countTokens(deps, st, view.asOf).map(clamp)));
   if (fresh.length > 0) {
     deps.log(`companion: factory ${fresh.length} new events`);
     if (deps.cloud) st.unsent.push(...fresh);
@@ -158,8 +185,8 @@ const WEEKS_SENT = 8;
 /** The weeks are sent when they changed, and no more often than this. */
 const WEEKS_MIN_GAP_MS = 60_000;
 
-/** One week as the store holds it: figures only. The by-project rows, the tokens and the plan are not sent. */
-export type WeekOut = Omit<ReturnType<typeof weeks>[number], "byProject" | "tokensPerTask" | "planPeak">;
+/** One week as the store holds it: figures only. The by-project rows and the plan are not sent; the tokens only as their one median. */
+export type WeekOut = Omit<ReturnType<typeof weeks>[number], "byProject" | "planPeak">;
 
 export interface WeeksPayload {
   v: 1;
@@ -173,7 +200,7 @@ export function weeksPayloadOf(events: FactoryEvent[], spans: [number, number][]
   return {
     v: 1,
     asOf,
-    weeks: counted.map(({ start, end, merged, mergedPrev, cycle, waiting, neededYou, wentRed, away }) => ({ start, end, merged, mergedPrev, cycle, waiting, neededYou, wentRed, away })),
+    weeks: counted.map(({ start, end, merged, mergedPrev, cycle, waiting, neededYou, wentRed, away, tokensPerTask }) => ({ start, end, merged, mergedPrev, cycle, waiting, neededYou, wentRed, away, tokensPerTask })),
   };
 }
 

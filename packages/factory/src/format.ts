@@ -26,6 +26,16 @@ export const figureWords = (f: Figure, say: (v: number) => string): string => (f
 /** A share as a whole percent: `29 %`. */
 export const shareWords = (f: Figure): string => figureWords(f, (v) => `${Math.round(v * 100)} %`);
 
+/** `n` in thousands or millions: one decimal under ten (`2.4k`, `1.2M`), whole above (`410k`), counted in tenths so a half rounds up. */
+function scaled(n: number, unit: number, suffix: string): string {
+  const tenths = Math.round(n / (unit / 10));
+  if (tenths >= 100) return `${Math.round(n / unit)}${suffix}`;
+  return `${tenths % 10 === 0 ? tenths / 10 : (tenths / 10).toFixed(1)}${suffix}`;
+}
+
+/** A count of tokens as the mockup writes it: `820`, `2.4k`, `410k`, `1.2M`. */
+export const tokenWords = (n: number): string => (n < 1_000 ? String(Math.round(n)) : n < 999_500 ? scaled(n, 1_000, "k") : scaled(n, 1_000_000, "M"));
+
 export const mergedDetail = (before: number): string => `${before} the week before`;
 
 export function cycleDetail(c: Week["cycle"]): string {

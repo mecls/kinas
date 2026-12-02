@@ -1,4 +1,4 @@
-import { cycleDetail, durationWords, figureWords, mergedDetail, shareWords, waitingDetail, weekEnd, weekLabel, weekStart, weekTitle, weeks, type FactoryEvent, type Week } from "@kinas/factory";
+import { cycleDetail, durationWords, figureWords, mergedDetail, shareWords, tokenWords, waitingDetail, weekEnd, weekLabel, weekStart, weekTitle, weeks, type FactoryEvent, type Week } from "@kinas/factory";
 
 // The Factory page's model (DESIGN.md 1.14, slice 12; PRD rules 18–21): what the page says for a week, counted by
 // `packages/factory` from the events and the focus spans the Mac keeps. Pure: the page only draws it.
@@ -28,6 +28,7 @@ export interface ProjectRowView {
   needed: string;
   red: string;
   away: string;
+  tokens: string;
 }
 
 export interface WeekRowView {
@@ -38,6 +39,7 @@ export interface WeekRowView {
   waiting: string;
   red: string;
   away: string;
+  tokens: string;
   selected: boolean;
 }
 
@@ -79,6 +81,7 @@ function rowOf(w: Week["byProject"][number]): ProjectRowView {
     needed: shareWords(w.neededYou),
     red: shareWords(w.wentRed),
     away: shareWords(w.away),
+    tokens: figureWords(w.tokensPerTask, tokenWords),
   };
 }
 
@@ -115,6 +118,7 @@ export function factoryView(data: FactoryData, now: number, offset: number, cloc
       waiting: figureWords(w.waiting.median, durationWords),
       red: shareWords(w.wentRed),
       away: shareWords(w.away),
+      tokens: figureWords(w.tokensPerTask, tokenWords),
       selected: w.start === week.start,
     })),
   };

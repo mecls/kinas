@@ -57,7 +57,7 @@ export function Factory({ weeks, label }: { weeks: WeeksPayload | null | undefin
               <span className="p-num">{w.merged} merged</span>
             </div>
             <span className="p-meta">
-              cycle {w.cycle} · waiting {w.waiting} · red {w.red} · away {w.away}
+              cycle {w.cycle} · waiting {w.waiting} · red {w.red} · away {w.away} · tokens {w.tokens}
             </span>
           </div>
         ))}

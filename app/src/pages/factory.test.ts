@@ -38,16 +38,16 @@ describe("the page with the scenario's week", () => {
     expect(v.projects.map((p) => p.project)).toEqual(["alpha", "beta", "gamma"]);
     const alpha = v.projects[0]!;
     // alpha: four merged (cycle 2, 12, 24 and 120 h); three answered holds begun in the day (30, 60 and 90 min); a1 a2 a3 held; a2 red;
-    // only a1 and a2 were dispatched once the first span began, so two is under three.
-    expect(alpha).toMatchObject({ merged: "4", cycle: "18 h", waiting: "1 h", needed: "75 %", red: "25 %", away: "—" });
+    // only a1 and a2 were dispatched once the first span began, so two is under three. Tokens: a1 150, a2 400, a3 1,000 (a4 has none): median 400.
+    expect(alpha).toMatchObject({ merged: "4", cycle: "18 h", waiting: "1 h", needed: "75 %", red: "25 %", away: "—", tokens: "400" });
     const beta = v.projects[1]!;
-    expect(beta).toMatchObject({ merged: "2", cycle: "—", waiting: "—", needed: "—", red: "—", away: "—" });
+    expect(beta).toMatchObject({ merged: "2", cycle: "—", waiting: "—", needed: "—", red: "—", away: "—", tokens: "—" });
   });
 
   test("the last eight weeks, newest first, each with its label and its figures", () => {
     expect(v.weeks).toHaveLength(8);
-    expect(v.weeks[0]).toMatchObject({ label: "16–22 Nov", merged: "6", cycle: "8 h", waiting: "1 h", red: "29 %", away: "50 %", selected: true });
-    expect(v.weeks[1]).toMatchObject({ label: "9–15 Nov", merged: "1", cycle: "—", selected: false });
+    expect(v.weeks[0]).toMatchObject({ label: "16–22 Nov", merged: "6", cycle: "8 h", waiting: "1 h", red: "29 %", away: "50 %", tokens: "400", selected: true });
+    expect(v.weeks[1]).toMatchObject({ label: "9–15 Nov", merged: "1", cycle: "—", tokens: "—", selected: false });
     expect(v.weeks[7]!.label).toBe("28 Sep–4 Oct");
   });
 });

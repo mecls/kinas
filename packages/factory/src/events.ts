@@ -8,7 +8,8 @@
 // - `answered`: an answer the companion delivered, at its time.
 // - `red`: a task whose word turned blocked, failed or CI red since the previous reading.
 // The first reading has no previous one: it tells the holds in view, and no red and no close.
-// `tokens` are not derived here: no source counts a task's tokens yet (build spec §17).
+// `tokens` are not derived here: the companion counts a finished task's tokens from its worktree's transcripts (cli task-usage.ts,
+// decided 2026-12-02) and records them as one event, at the end of the task's hours.
 
 import type { EventName, FactoryEvent } from "./week.ts";
 

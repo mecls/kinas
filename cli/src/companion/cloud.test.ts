@@ -262,3 +262,29 @@ test("a cloud that fails is logged by its status alone, keeps nothing as sent, a
   await tendCloud(cloud, reading(), "homelab", "0.1.0", st, AT + 15_000, (l) => logs.push(l));
   expect(calls).toEqual(["beat", "replace"]);
 });
+
+test("the words of a title and of a held question reach the cloud without a branch, a commit, a path, a link or a key", () => {
+  // The real text the check on 2026-12-02 found in the store, and the PR link the first mate adds to a merge call.
+  const planted = JSON.parse(snapshot);
+  const held = planted.backlog.records.find((r: { state: string; hold_reason?: string }) => r.state === "held" || r.hold_reason);
+  expect(held, "the fixture has a held task").toBeTruthy();
+  held.hold_reason = "Merge the README Files PR https://github.com/acme-client/billing/pull/5 ? commit fee0818 is on remote branch fm/readme-files; key ghp_abc123 in /home/claude/x/y.";
+  held.title = "Fix src/billing/invoice.ts on fm/invoice-total";
+  const s = summaryOf(reading({}, JSON.stringify(planted)), "homelab");
+  const text = JSON.stringify(s);
+  for (const leak of ["acme-client", "fm/", "fee0818", "ghp_", "/home/", "src/billing", "github.com"]) expect(text, leak).not.toContain(leak);
+  const q = s.waiting.find((w) => w.question.includes("README Files"));
+  expect(q?.question).toBe("Merge the README Files PR #5 ? a commit is on a branch; key a key in a path.");
+  expect(s.waiting.concat(s.board as never).some((x) => (x as { title: string }).title === "Fix a path on a branch")).toBe(true);
+});
+
+test("the words are scrubbed before they are cut to their cap, so a link at the end is not half-cut and half-kept", () => {
+  const planted = JSON.parse(snapshot);
+  const held = planted.backlog.records.find((r: { state: string; hold_reason?: string }) => r.state === "held" || r.hold_reason);
+  held.hold_reason = `${"x".repeat(1_960)} see https://github.com/acme-client/billing/pull/5 then done`;
+  const s = summaryOf(reading({}, JSON.stringify(planted)), "homelab");
+  const q = s.waiting[0]!.question;
+  expect(q.endsWith("see #5 then done")).toBe(true);
+  expect(q).not.toContain("…");
+  expect(q).not.toContain("acme-client");
+});

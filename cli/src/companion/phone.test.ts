@@ -217,3 +217,14 @@ test("while another answer is being sent the answer stays pending, then goes on 
   expect(w.store.settled).toEqual([`phone-p1 delivered ${T0}`]);
   expect(noteCalls(w)).toHaveLength(1);
 });
+
+test("the first mate's reply reaches the store without a branch, a commit, a path, a link or a key in it", async () => {
+  const w = world();
+  w.store.pending = [w.phone()];
+  await w.tick();
+  w.now.t = T0 + 20_000;
+  w.fm.receipts = out(0, receipts([], [rnote("kinas-phone-p1", { at: "2026-11-26T10:05:00Z", body: "Merged commit fee0818 from remote branch fm/readme-files, see https://github.com/acme-client/billing/pull/12 and /home/claude/x/y" })]));
+  await tendReceipts(w.answer);
+  await w.tick();
+  expect(w.store.settled.at(-1)).toBe(`phone-p1 read ${T0 + 20_000} Merged a commit from a branch, see #12 and a path`);
+});

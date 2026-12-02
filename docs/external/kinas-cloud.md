@@ -29,6 +29,12 @@ which notifies through Web Push.
 
 - `cli/src/companion/cloud.ts` — writes the reading summary, the heartbeat, the factory's events and pairings; takes
   pending answers and settles them.
+- `cli/src/companion/scrub.ts` — the words that do cross (a task's title, a held question, the first mate's reply) are
+  scrubbed on the companion before they are cut to their cap and sent (2026-12-02, after the check on the real store found
+  `fm/readme-files` and a commit id in a question): a branch, a commit id, a path, a link (a pull request keeps its number,
+  `#6`, and loses its owner and repository) and a key become `a branch`, `a commit`, `a path`, `a link`, `a key`; fenced
+  code, a diff and an import or function line become `code`. A net with named holes, not a proof: the store's own shape
+  (no field but the ones named) does the rest. Project and task names are not scrubbed: they are names the captain chose.
 - `cloud/convex/` — its own functions and crons: expire answers older than 60 s, watch the heartbeat, send pushes.
 - The phone page — reads the summary, the inbox and the weeks; submits answers; pairs; subscribes to pushes.
 - The Mac app — nothing: it reads the VPS through the companion, not the cloud.

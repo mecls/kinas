@@ -3,7 +3,8 @@
 //
 // `summaryOf` is the only function whose output reaches the cloud. It builds each field by name from the reading and
 // clamps every string to the cap the store checks (`cloud/convex/lib/summary.ts`), so a path, a branch, a diff, a log
-// line or a key has no field to ride in. The store refuses any other field; a test feeds a reading full of them.
+// line or a key has no field to ride in. The store refuses any other field; a test feeds a reading full of them. The words
+// that do have a field (a title, a question) go through `scrub` first: the first mate may name a branch or a commit in them.
 
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync, statSync } from "node:fs";
@@ -13,6 +14,7 @@ import type { WeeksPayload } from "./factory.ts";
 import { itemOf, type QuestionOut } from "./answer.ts";
 import { fleetOf, type FleetTask } from "./fleet.ts";
 import type { PrOut, Reading } from "./run.ts";
+import { scrub } from "./scrub.ts";
 
 /** The caps, equal to the store's `CAPS` (a test holds the two together). */
 export const CAPS = { question: 2_000, title: 200, recommendation: 500, project: 100, task: 128, key: 300, label: 32, kind: 40, harness: 40, checks: 40, reply: 2_000, version: 40 } as const;
@@ -140,7 +142,7 @@ export function summaryOf(r: Reading, label: string): Summary {
     board.push({
       task: clamp(t.id, CAPS.task),
       project: clamp(t.project ?? "", CAPS.project),
-      title: clamp(t.title ?? t.id, CAPS.title),
+      title: clamp(scrub(t.title ?? t.id), CAPS.title),
       word,
       kind: clamp(t.kind, CAPS.kind),
       harness: t.harness === null ? null : clamp(t.harness, CAPS.harness),
@@ -160,8 +162,8 @@ export function summaryOf(r: Reading, label: string): Summary {
       key: clamp(itemOf(q.task, q.key, q.opened_at), CAPS.key),
       task: clamp(q.task, CAPS.task),
       project: clamp(t.project ?? "", CAPS.project),
-      title: clamp(t.title ?? t.id, CAPS.title),
-      question: clamp(question, CAPS.question),
+      title: clamp(scrub(t.title ?? t.id), CAPS.title),
+      question: clamp(scrub(question), CAPS.question),
       recommendation: null,
       since: q.opened_at,
     });

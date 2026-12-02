@@ -56,7 +56,7 @@ describe("the command palette", () => {
         more: document.querySelector('[data-more="command"]')?.textContent ?? null,
         ids: [...document.querySelectorAll('.ui-palette-row[data-kind="command"]')].map((row) => row.getAttribute("data-command")),
       }));
-    expect(await commandRows()).toEqual({ more: "6 more", ids: ["status", "refresh", "files.refresh", "go.home", "go.usage"] });
+    expect(await commandRows()).toEqual({ more: "7 more", ids: ["status", "refresh", "files.refresh", "go.home", "go.usage"] });
     await $('[data-more="command"]').click();
     const { more, ids } = await commandRows();
     expect(more).toBeNull();
@@ -64,7 +64,7 @@ describe("the command palette", () => {
     // "Refresh files", the Files header's ↻ for the keyboard. 2026-09-24: Go to Crew and Go to the first mate (the first
     // mate); the Inbox joins with its slice.
     // 2026-09-25: Go to Inbox (the first mate, slice 5).
-    expect(ids).toEqual(["status", "refresh", "files.refresh", "go.home", "go.usage", "go.work", "go.crew", "go.inbox", "go.firstmate", "sidebar", "settings"]);
+    expect(ids).toEqual(["status", "refresh", "files.refresh", "go.home", "go.usage", "go.factory", "go.work", "go.crew", "go.inbox", "go.firstmate", "sidebar", "settings"]);
   });
 
   it("Refresh files with no folder in Files says so and stays open", async () => {

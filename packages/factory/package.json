@@ -1,0 +1,9 @@
+{
+  "name": "@kinas/factory",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./scenario": "./src/scenario.ts"
+  }
+}

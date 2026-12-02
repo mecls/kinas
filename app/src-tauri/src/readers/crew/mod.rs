@@ -449,9 +449,10 @@ fn cycle_remote(app: &AppHandle, target: &str, label: &str, memo: &mut Memo, sta
     let cursor = {
         let store = app.state::<Store>();
         let conn = store.conn();
-        crate::system::get_setting(&conn, store.org_id(), mirror::LEDGER_CURSOR_SETTING).and_then(|v| serde_json::from_value::<ledger::Cursor>(v).ok())
+        let ledger = crate::system::get_setting(&conn, store.org_id(), mirror::LEDGER_CURSOR_SETTING).and_then(|v| serde_json::from_value::<ledger::Cursor>(v).ok());
+        bundle::cursor_for(ledger, crate::crew::factory::cursor(&conn, store.org_id()))
     };
-    let reply = crate::remote::call(target, &data_dir, &crate::remote::Request::Bundle { cursor: cursor.map(bundle::cursor_for) });
+    let reply = crate::remote::call(target, &data_dir, &crate::remote::Request::Bundle { cursor: Some(cursor) });
     let now = now_ms();
     let decoded = reply.map(bundle::decode);
     let store = app.state::<Store>();
@@ -513,9 +514,14 @@ fn cycle_remote(app: &AppHandle, target: &str, label: &str, memo: &mut Memo, sta
             if let Err(e) = crate::crew::answer::apply_states(&conn, store.org_id(), b.answers.as_ref(), b.served_at, now) {
                 log::warn!("crew: answers' states not applied: {e}");
             }
+            // The factory's events since the Mac's count (slice 11.2): each kept once, never removed.
+            if let Err(e) = crate::crew::factory::mirror(&mut conn, store.org_id(), b.factory.as_ref()) {
+                log::warn!("crew: factory events not kept: {e}");
+            }
             let words = crate::crew::read::worker_words(&conn, store.org_id()).unwrap_or_default();
             drop(conn);
             live.set_worker_words(words);
+            report_focus(app, target, &data_dir);
             match (&outcome, &written) {
                 (Ok(fleet), Ok(_)) => {
                     *live.generated.lock().unwrap_or_else(|p| p.into_inner()) = Some(fleet.generated.clone());
@@ -529,6 +535,27 @@ fn cycle_remote(app: &AppHandle, target: &str, label: &str, memo: &mut Memo, sta
     log::info!("crew: remote {} in {} ms", if ok { "reading" } else { "reading failed" }, started.elapsed().as_millis());
     changed(app);
     ok
+}
+
+/// Tell the companion when this Mac's window had focus (slice 11.2): the spans it has not heard, none when there are none.
+/// The store's lock is not held across the call (ADR 0005); the mark moves only when the companion answered, so a report
+/// that was lost goes again next time. A failure is a log line and nothing else: the reading does not wait on it.
+fn report_focus(app: &AppHandle, target: &str, data_dir: &Path) {
+    let spans = {
+        let store = app.state::<Store>();
+        let conn = store.conn();
+        crate::crew::focus::to_report(&conn, store.org_id()).unwrap_or_default()
+    };
+    if spans.is_empty() {
+        return;
+    }
+    if crate::remote::call(target, data_dir, &crate::remote::Request::FocusReport { spans: spans.clone() }).is_ok() {
+        let store = app.state::<Store>();
+        let conn = store.conn();
+        if let Err(e) = crate::crew::focus::reported(&conn, store.org_id(), &spans) {
+            log::warn!("crew: the focus report's mark was not kept: {e}");
+        }
+    }
 }
 
 /// Herdr's view of the VPS's session as the chrome and the Crew page read it: the bundle's `api snapshot` and the
@@ -1092,7 +1119,9 @@ mod tests {
         let read = bundle::ledger_of(&chunk(v2, 100, 100 + v2.len() as u64));
         assert!(read.error.is_some());
         assert_eq!(read.cursor.offset, 100 + v2.find("{\"v\":2}").unwrap() as u64, "stops before the record it cannot read");
-        assert_eq!(bundle::cursor_for(ledger::Cursor { dev: 7, ino: 9, offset: 3 }), crate::remote::Cursor { epoch: "7:9".into(), offset: 3, events: 0 });
+        assert_eq!(bundle::cursor_for(Some(ledger::Cursor { dev: 7, ino: 9, offset: 3 }), 0), crate::remote::Cursor { epoch: "7:9".into(), offset: 3, events: 0 });
+        assert_eq!(bundle::cursor_for(Some(ledger::Cursor { dev: 7, ino: 9, offset: 3 }), 12), crate::remote::Cursor { epoch: "7:9".into(), offset: 3, events: 12 });
+        assert_eq!(bundle::cursor_for(None, 5), crate::remote::Cursor { epoch: String::new(), offset: 0, events: 5 }, "no ledger cursor yet still carries the factory's count");
     }
 
     /// A clone path is checked on the VPS's home as `repo::clone_repo` checks one here.

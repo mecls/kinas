@@ -61,7 +61,7 @@ Settings' list; the defaults are the eight above, and ⌘5 is no longer the term
 Amended 2026-11-17 (the factory in the cloud, Gate 1, `tasks/cloud-factory/prd.md`; lands with its slice 12): ⌘6 goes
 to the Factory page, a default Settings can rebind, so the defaults become nine — ⌘K, ⌘1 to ⌘6, ⌘S and ⌘, — and the
 rules above hold for all nine. Go to Factory follows Go to Usage in the palette and in Settings' list. Until slice 12
-lands, ⌘6 stays the terminal's.
+lands, ⌘6 stays the terminal's. *Landed 2026-11-28 (slice 12):* ⌘6 goes to the Factory page (`go.factory`); the terminal no longer receives it.
 
 ## Command palette
 

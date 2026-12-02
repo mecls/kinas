@@ -10,13 +10,17 @@
 import { run } from "@kinas/context";
 import { closeSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readSync, renameSync, statSync, writeFileSync, mkdirSync } from "node:fs";
 import { join, dirname } from "node:path";
-import { questionsOf, tendReceipts, type QuestionOut } from "./answer.ts";
+import { answersForBundle, questionsOf, tendReceipts, type QuestionOut } from "./answer.ts";
+import { freshTend, summaryOf, tendCloud, type Cloud } from "./cloud.ts";
+import { freshFactory, freshWeeks, tendFactory, tendWeeks, viewOf, type FactoryDeps } from "./factory.ts";
+import { phoneLoop } from "./phone.ts";
 import { CALL, installed, laneConfig, LIMITS, type Firstmate, type ScriptOut } from "./firstmate.ts";
 import { HERDR, herdrAt, type Herdr, type HerdrCall } from "./herdr.ts";
 import type { Paths } from "./paths.ts";
 import { launchRecordFile, readLaunchRecord, readRef, scanWorktree, worktreeState, type Scan } from "./plants.ts";
 import { type CpuSample, type HostOut, hostNow, planNow, type PlanOut, type UsageOut, usageNow } from "./machine.ts";
 import { liveTaskIds, tendTokens, type TokenDeps } from "./tokens.ts";
+import { taskTokens } from "./task-usage.ts";
 
 export const READING_VERSION = 1;
 export const READ_EVERY_MS = 15_000;
@@ -126,6 +130,8 @@ export interface Deps {
   herdr?: Herdr;
   /** GitHub's API for the workers' tokens (ADR 0029): renewed and ended on each reading. Absent: left alone. */
   tokens?: TokenDeps;
+  /** The cloud store (ADR 0023), with the machine's label for the phone. Absent: nothing leaves the machine. */
+  cloud?: { cloud: Cloud; label: string; phoneUrl?: string | null };
 }
 
 // ---- the fleet, only as far as choosing PRs needs ----
@@ -639,12 +645,38 @@ export function lastReading(paths: Paths): Reading | null {
 export async function loop(deps: Deps, sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms))): Promise<never> {
   const since = deps.clock();
   let prev = lastReading(deps.paths);
+  const tend = freshTend();
+  // The factory's events (slice 11.2): kept in `events.jsonl` on every machine, and sent to the cloud store when there is one.
+  const factory = freshFactory();
+  const weeksState = freshWeeks();
+  const factoryDeps: FactoryDeps = {
+    paths: deps.paths,
+    cloud: deps.cloud?.cloud ?? null,
+    log: deps.log,
+    ledger: (cursor) => {
+      const l = ledgerSince(deps.paths.home, cursor);
+      return l ? { epoch: l.epoch, to: l.to, text: l.text } : null;
+    },
+    answers: (view) => {
+      const project = new Map(view.board.map((t) => [t.task, t.project]));
+      return answersForBundle(deps.paths)
+        .filter((a) => a.state === "delivered")
+        .map((a) => ({ task: a.task, project: project.get(a.task) ?? "unknown", at: a.at }));
+    },
+    tokensFor: (task, from, to) => taskTokens(deps.paths, task, from, to),
+  };
+  // A phone's answers don't wait for the reading's fifteen seconds: their own loop takes them every five, and runs beside
+  // this one (the answer's lock keeps it and an rpc answer from writing at once).
+  if (deps.cloud) void phoneLoop({ cloud: deps.cloud.cloud, answer: { paths: deps.paths, fm: deps.fm, clock: deps.clock, log: deps.log }, clock: deps.clock, log: deps.log }, sleep);
   for (;;) {
     const started = deps.clock();
     try {
       // The reading on disk, when there is one: an rpc `refresh` may have written a newer one than this loop's.
       prev = await readOnce(deps, lastReading(deps.paths) ?? prev, since);
       deps.log(`companion: reading in ${deps.clock() - started} ms`);
+      if (deps.cloud) await tendCloud(deps.cloud.cloud, prev, deps.cloud.label, deps.version, tend, deps.clock(), deps.log);
+      await tendFactory(factoryDeps, viewOf(summaryOf(prev, deps.cloud?.label ?? "Linux machine")), factory);
+      await tendWeeks(factoryDeps, weeksState, deps.clock());
     } catch (e) {
       deps.log(`companion: reading failed (${(e as Error).name})`);
     }

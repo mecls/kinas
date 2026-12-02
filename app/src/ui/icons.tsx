@@ -47,6 +47,11 @@ export const GaugeIcon = (p: Props) => (
     <path d="M2.5 11.5a5.5 5.5 0 1 1 11 0M8 11.5l2.5-3" />
   </Icon>
 );
+export const FactoryIcon = (p: Props) => (
+  <Icon {...p}>
+    <path d="M2.5 13.5h11M4.5 11V8M8 11V5M11.5 11V3" />
+  </Icon>
+);
 export const FileIcon = (p: Props) => (
   <Icon {...p}>
     <path d="M4 2h5l3 3v9H4zM9 2v3h3" />

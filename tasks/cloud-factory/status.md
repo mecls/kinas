@@ -82,12 +82,15 @@
     rolled back, so the first attempt was refused as `unknown verb`): delivered, read by the first mate, hold resolved
     with the captain's words. Open: an answered Inbox item keeps live buttons until the hold closes; the captain wants
     it gone.
-- [ ] Slice 7 · the cloud store: the companion writes summaries
-- [ ] Slice 8 · the phone: paired, reading
-- [ ] Slice 9 · notifications
-- [ ] Slice 10 · answers from the phone → ship point 2
-- [ ] Slice 11 · the factory's events
-- [ ] Slice 12 · the Factory page and tab → ship point 3
+- [ ] Slice 7 · the cloud store: the companion writes summaries — 7.1 and 7.2 built 2026-11-27 on `feat/cloud-store` (the Convex schema and functions, their pure libraries and source guards; the companion's `summaryOf`, the Convex and file doors, `companion.env`, the run loop's change-only send and heartbeat); 7.3 is the captain's: the dev deployment and `companion.env`
+- [ ] Slice 8 · the phone: paired, reading — 8.1 and 8.2 built 2026-11-27 (pairing end to end through Settings, proven in the VPS e2e's case 8; the phone page: Pair, Home, Inbox, the item sheet, Crew); 8.3 is the captain's: the Vercel preview and the pairing from the phone
+- [ ] Slice 9 · notifications — built 2026-11-27 (one push per new item, unreachable after ten minutes and back, the worker, Allow notifications, Send a test notification); the VAPID keys and one real push are the captain's
+- [x] Slice 10 · answers from the phone → ship point 2 — 10.1 and 10.2 built 2026-11-27 (the companion's five-second loop, the read and the reply back to the store); `bun run check` green (bun 1,373, cargo 578); AC-5 and ship point 2's close need the dev deployment, the phone and the captain: `ship-point-2-steps.md` (private)
+  Ship point 2 accepted by the captain on 2026-11-28 without the full e2e (their word): dev deployment `unique-bass-349`, the phone page at kinas-phone.vercel.app, the companion `4254b1ef` on the home lab; a real push and a real answer from the phone (AC-5, the main path) were seen. Not yet seen: the Mac Inbox wording for a phone answer, Mac-then-phone `Already answered`, the ten-minute unreachable push.
+- [x] Slice 11 · the factory's events — built 2026-11-28, local then pushed with `feat/cloud-store`: `packages/factory` (weeks and events, hand-counted fixture), the companion's `events.jsonl` and `focus-spans.json`, the store's `appendFactory`, the Mac's `factory_events` and `focus_spans`, `focus-report`. Not deployed: the new companion is not on the home lab yet. The model-token figure has no per-task source and shows `—` in the first version (captain's word 2026-11-28). The full e2e is accepted as not run (captain's word 2026-11-28: they will not run it).
+- [x] Slice 12 · the Factory page and tab → ship point 3 — built 2026-11-28: the Mac's Factory page (week picker, three figures, by project, eight weeks), the Gauge figure variant, ⌘6, the phone's Factory tab (weeks counted on the companion, figures only); `factory.e2e.ts` written, not run (captain's word). Not shown: the Claude plan's peak (no source). Tokens per task: see slice 12.5 below.
+- [x] Slice 12.5 · tokens per task — built 2026-12-02 on the captain's word ("add the tokens per task"): the companion counts a merged task's tokens from its worktree's transcripts (`task-usage.ts`) and records one `tokens` event; a "Tokens per task" column in the Mac's two tables and on the phone's eight-week rows; the `weeks` row gains an optional `tokensPerTask`. Mutation-checked (survivors are equivalent). The Claude plan's peak stays out: the plan's reading keeps only its latest value.
+- [x] Ship point 3 — closed 2026-12-02 on the captain's word. `bun run check` green; the full e2e accepted as not run (captain's word 2026-11-28); docs amended. Deployed by the captain's steps on 2026-12-02: the Convex dev deployment (`weeks`), the home lab's companion (slices 11–12), the Mac app and the phone page (production deployment of the Vercel project `kinas-phone`). Slice 12.5 is merged but not deployed. Not done: a production Convex deployment and Linux binaries on a release.
 
 ## Notes for a fresh session
 

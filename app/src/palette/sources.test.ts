@@ -72,8 +72,8 @@ describe("commandItems", () => {
 
   test("nothing typed lists every palette command in the registry's order; typing ranks and drops", () => {
     const keys = (q: string) => commandItems(q, DEFAULT_SHORTCUTS, () => {}).map((i) => i.key.replace("command:", ""));
-    expect(keys("")).toEqual(["status", "refresh", "files.refresh", "go.home", "go.usage", "go.work", "go.crew", "go.inbox", "go.firstmate", "sidebar", "settings"]);
-    expect(keys("go to")).toEqual(["go.home", "go.usage", "go.work", "go.crew", "go.inbox", "go.firstmate"]);
+    expect(keys("")).toEqual(["status", "refresh", "files.refresh", "go.home", "go.usage", "go.factory", "go.work", "go.crew", "go.inbox", "go.firstmate", "sidebar", "settings"]);
+    expect(keys("go to")).toEqual(["go.home", "go.usage", "go.factory", "go.work", "go.crew", "go.inbox", "go.firstmate"]);
     expect(keys("usage")[0]).toBe("go.usage");
     expect(keys("readme")).toEqual([]);
   });

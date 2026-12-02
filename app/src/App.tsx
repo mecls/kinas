@@ -34,6 +34,7 @@ import {
 } from "./api.ts";
 import { applyAccent } from "./theme.ts";
 import { SettingsPage } from "./pages/Settings.tsx";
+import { FactoryPage } from "./pages/Factory.tsx";
 import { UsagePage } from "./pages/Usage.tsx";
 import { useUsageSnapshot } from "./usage/useUsageSnapshot.ts";
 import { WorkPage } from "./pages/Work.tsx";
@@ -65,7 +66,7 @@ import { UsagePopover } from "./ui/UsagePopover.tsx";
 import { crewWords, popoverBlocks, statusModel, type CrewTotals } from "./shell/statusBar.ts";
 
 /** The pages, always mounted (below). Home is the first screen since 2026-09-22 (keymap.md: ⌘1 Home, ⌘2 Work, ⌘4 Usage). */
-export type Page = "home" | "work" | "crew" | "inbox" | "usage" | "settings";
+export type Page = "home" | "work" | "crew" | "inbox" | "usage" | "factory" | "settings";
 
 const baseName = (path: string) => path.slice(path.lastIndexOf("/") + 1) || path;
 
@@ -212,6 +213,7 @@ export function App() {
     (action: AppAction) => {
       if (action === "go.home") goTo("home");
       else if (action === "go.usage") goTo("usage");
+      else if (action === "go.factory") goTo("factory");
       else if (action === "go.work") goTo("work");
       else if (action === "go.crew") goTo("crew");
       else if (action === "go.inbox") goTo("inbox");
@@ -778,6 +780,9 @@ export function App() {
           </section>
           <section className="page" data-page="usage" hidden={page !== "usage"}>
             <UsagePage snapshot={usage.snapshot} error={usage.error} crew={crew} crewError={crewError} />
+          </section>
+          <section className="page" data-page="factory" hidden={page !== "factory"}>
+            <FactoryPage active={page === "factory"} />
           </section>
           <section className="page" data-page="work" hidden={page !== "work"}>
             <WorkPage active={page === "work"} shortcuts={shortcuts} machine={machine} />

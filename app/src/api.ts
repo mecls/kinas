@@ -301,6 +301,9 @@ export interface CrewTaskDetail {
   decisions: CrewDecision[];
 }
 export const getCrew = () => invoke<CrewSnapshot>("crew_snapshot");
+
+/** The Factory page's source (crew/factory.rs `factory_data`, slice 12): every recorded event before `to` and the focus spans. */
+export const getFactory = (to: number) => invoke<import("./pages/factory.ts").FactoryData>("factory_data", { to });
 /** One task for the panel; null when the mirror never held it. */
 export const getCrewTask = (id: string) => invoke<CrewTaskDetail | null>("crew_task", { id });
 /** The two pages that clear finished work once they have shown it (done work clears). */
@@ -410,6 +413,26 @@ export const remoteHello = () => invoke<RemoteHello>("remote_hello");
 /** One setup item, the captain's click; the checks again after. A refusal comes back as the command's error, in words. */
 export const remoteInstall = (item: InstallItem, opts: { folder?: string; adopt?: boolean; restart?: boolean } = {}) =>
   invoke<RemoteHello>("remote_install", { item, folder: opts.folder ?? null, adopt: opts.adopt ?? null, restart: opts.restart ?? null });
+
+/** Pairing a phone (slice 8.1): a code, once, and the page's link when the companion knows it. Held in memory, never stored. */
+export interface PairStart {
+  code: string;
+  url: string | null;
+  expires_at: number;
+}
+export interface Phone {
+  id: string;
+  name: string;
+  paired_at: number;
+  last_seen_at: number;
+  push: boolean;
+}
+export const remotePairStart = () => invoke<PairStart>("remote_pair_start");
+export const remotePhones = () => invoke<Phone[]>("remote_phones");
+/** Ask the cloud store to push a test to every phone that has allowed notifications. */
+export const remoteTestNotification = () => invoke<void>("remote_test_notification");
+/** Remove one phone; the phones left come back. */
+export const remoteUnpair = (id: string) => invoke<Phone[]>("remote_unpair", { id });
 
 /** The status bar's VPS part (DESIGN.md 1.14): the agents' machine, as the crew's readings last found it. */
 export type MachineState = "connected" | "reconnecting" | "unreachable" | "not_running";

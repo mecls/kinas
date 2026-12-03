@@ -3,6 +3,7 @@
 // another phone, change a setting or reach the Linux machine.
 
 import { ConvexError, v } from "convex/values";
+import { internal } from "./_generated/api";
 import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import { PAIR_WORDS, newToken, normalizeCode, pairVerdict, sha256Hex } from "./lib/auth.ts";
 import { judgeSubmit, type AnswerRow } from "./lib/answers.ts";
@@ -98,6 +99,8 @@ export const subscribe = mutation({
     const { endpoint, p256dh, auth } = subscription;
     if (!endpoint.startsWith("https://") || endpoint.length > 1_000 || p256dh.length > 200 || auth.length > 100) throw new ConvexError("refused: not a push subscription");
     await ctx.db.patch(device._id, { subscription, lastSeenAt: clock() });
+    // A phone that has just allowed notifications catches up on what still waits (items that arrived before it could be pushed).
+    await ctx.scheduler.runAfter(0, internal.push.notifyPending, {});
   },
 });
 

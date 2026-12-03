@@ -8,7 +8,7 @@ import { v } from "convex/values";
 import * as webpush from "web-push";
 import { internal } from "./_generated/api";
 import { internalAction, type ActionCtx } from "./_generated/server";
-import { alertVerdict, backPayload, itemPayload, payloadViolation, testPayload, unreachablePayload, type Payload } from "./lib/push.ts";
+import { alertVerdict, backPayload, itemPayload, payloadViolation, reachedAPhone, testPayload, unreachablePayload, type Payload } from "./lib/push.ts";
 
 const ZONE = process.env.KINAS_TIME_ZONE ?? "Europe/Lisbon";
 
@@ -40,15 +40,25 @@ async function deliver(ctx: ActionCtx, payload: Payload): Promise<number> {
   return reached;
 }
 
-/** One push for one new item waiting on the captain. Marked notified once it is sent, so a retry can't send a second. */
+/** One push for one new item waiting on the captain. Marked notified once a phone was reached, so a retry can't send a second and an item that reached nobody is pushed later. */
 export const notifyItem = internalAction({
   args: { key: v.string() },
   handler: async (ctx, { key }): Promise<{ sent: number }> => {
     const item = await ctx.runQuery(internal.pushData.itemToNotify, { key });
     if (!item) return { sent: 0 };
     const sent = await deliver(ctx, itemPayload(item));
-    await ctx.runMutation(internal.pushData.markNotified, { key, at: Date.now() });
+    if (reachedAPhone(sent)) await ctx.runMutation(internal.pushData.markNotified, { key, at: Date.now() });
     return { sent };
+  },
+});
+
+/** A phone has subscribed: push what still waits on the captain and no push has reached. Nothing closed, nothing old. */
+export const notifyPending = internalAction({
+  args: {},
+  handler: async (ctx): Promise<{ items: number }> => {
+    const keys = await ctx.runQuery(internal.pushData.pendingKeys, {});
+    for (const key of keys) await ctx.runAction(internal.push.notifyItem, { key });
+    return { items: keys.length };
   },
 });
 

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { BODY_MAX, UNREACHABLE_AFTER_MS, alertVerdict, backPayload, clockIn, itemPayload, payloadViolation, testPayload, unreachablePayload } from "./push.ts";
+import { BODY_MAX, UNREACHABLE_AFTER_MS, alertVerdict, backPayload, clockIn, itemPayload, keysToCatchUp, payloadViolation, reachedAPhone, testPayload, unreachablePayload } from "./push.ts";
 
 const item = { key: "fix-login@license@1700000000000", project: "shop", title: "Stock webhook", question: "Keep the CSV import for one release?\nThe supplier signs with a shared secret.\nOr remove it in this PR?" };
 
@@ -63,4 +63,25 @@ test("the watch: silent over ten minutes says unreachable once, a beat after say
   expect(alertVerdict({ beatAt: old, now, last: { kind: "back", at: now - 10_000 } })).toBe("unreachable");
   expect(alertVerdict({ beatAt: null, now, last: null })).toBeNull();
   expect(alertVerdict({ beatAt: now - 90_000_000, now, last: { kind: "unreachable", at: now - 90_000_000 + 1 } })).toBeNull();
+});
+
+// A push that reached nobody is not a push (2026-12-03: the three items that arrived before the phone was paired to production
+// were marked notified and never pushed). The phone catches up when it subscribes, and only for what still waits.
+
+test("an item is marked notified only once a phone was reached", () => {
+  expect(reachedAPhone(0)).toBe(false);
+  expect(reachedAPhone(1)).toBe(true);
+  expect(reachedAPhone(3)).toBe(true);
+});
+
+test("the catch-up covers the items still waiting that no push has reached, and nothing old", () => {
+  const rows = [
+    { key: "open-unpushed" },
+    { key: "open-pushed", notifiedAt: 5 },
+    { key: "closed-unpushed", closedAt: 9 },
+    { key: "closed-pushed", closedAt: 9, notifiedAt: 5 },
+    { key: "open-unpushed-2" },
+  ];
+  expect(keysToCatchUp(rows)).toEqual(["open-unpushed", "open-unpushed-2"]);
+  expect(keysToCatchUp([])).toEqual([]);
 });

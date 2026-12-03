@@ -226,7 +226,8 @@ describe("kinas crew setup", () => {
     writeFileSync(join(tangle.home, "config", "backend"), "tmux\n");
     await run(tangle, { yes: true });
     expect(readFileSync(join(tangle.home, "config", "backend"), "utf8")).toBe("tmux\n");
-  });
+    // Two whole setups in one test: Bun's 5 s default is not enough on a busy machine (it failed about one run in six).
+  }, 30_000);
 
   test("looking at an existing home takes no optional lock: git status must not refresh the index (ADR 0018)", async () => {
     const w = world();

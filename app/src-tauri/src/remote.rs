@@ -106,6 +106,9 @@ pub(crate) struct Cursor {
 pub(crate) enum Request {
     Hello,
     Bundle { cursor: Option<Cursor> },
+    /// The Hermes engine's `kinas-crew.v1` reading (ADR 0035) and the events after the cursor. Only for an address the Mac
+    /// takes to be the engine's: the Firstmate companion does not know this verb and refuses it.
+    Reading { cursor: Option<Cursor> },
     /// A reading on the VPS now (Refresh readings), before the bundle that carries it.
     Refresh,
     /// Herdr's view of `default` and its focused pane's foreground, read now (slice 3): the chrome and an order's pane.
@@ -174,6 +177,7 @@ impl Request {
         match self {
             Request::Hello => "hello",
             Request::Bundle { .. } => "bundle",
+            Request::Reading { .. } => "reading",
             Request::Refresh => "refresh",
             Request::View => "view",
             Request::LaunchFirstMate => "launch-first-mate",
@@ -376,6 +380,21 @@ mod tests {
         assert!(!args.iter().any(|a| a.contains("bundle") || a.contains("e1")), "{args:?}");
         assert_eq!(String::from_utf8(input).unwrap(), "{\"verb\":\"bundle\",\"cursor\":{\"epoch\":\"e1\",\"offset\":42,\"events\":7}}\n");
         assert_eq!(cwd.as_deref(), Some(Path::new("/tmp")));
+    }
+
+    /// ADR 0035: the engine's reading is asked as the companion's validator takes it, on stdin and never in argv, and waits as long as a bundle.
+    #[test]
+    fn a_reading_request_is_the_companion_s_shape_and_waits_as_a_bundle_does() {
+        let json = |r: &Request| serde_json::to_string(r).unwrap();
+        assert_eq!(json(&Request::Reading { cursor: None }), r#"{"verb":"reading","cursor":null}"#);
+        let cursor = Request::Reading { cursor: Some(Cursor { epoch: "e1".into(), offset: 42, events: 0 }) };
+        assert_eq!(json(&cursor), r#"{"verb":"reading","cursor":{"epoch":"e1","offset":42,"events":0}}"#);
+        assert_eq!(cursor.name(), "reading");
+        assert_eq!(cursor.limit(), Request::Bundle { cursor: None }.limit());
+        assert_eq!(cursor.limit(), RPC_LIMIT);
+        // The door itself is the same for either address.
+        assert_eq!(argv("engine@203.0.113.25")[..16], argv("captain@203.0.113.24")[..16]);
+        assert_eq!(argv("engine@203.0.113.25")[17..], argv("captain@203.0.113.24")[17..]);
     }
 
     /// Slice 3: each action is the shape the companion's validator accepts (cli/src/companion/validate.ts), word for word.

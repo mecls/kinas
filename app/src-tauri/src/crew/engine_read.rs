@@ -239,7 +239,7 @@ fn task_row(r: &rusqlite::Row) -> rusqlite::Result<TaskRow> {
 fn tasks(conn: &Connection, org: &str, now: i64) -> rusqlite::Result<Vec<TaskRow>> {
     let sql = format!(
         "{TASK_SELECT} WHERE t.org_id = ?1 AND (t.gone_at IS NULL OR t.gone_at > ?2)
-           AND (s.word NOT IN ('merged','closed') OR s.ended_at IS NULL OR s.ended_at > ?3) ORDER BY t.first_seen_at DESC, t.id"
+           AND (s.word NOT IN ('merged','closed') OR COALESCE(s.ended_at, s.observed_at) > ?3) ORDER BY t.first_seen_at DESC, t.id"
     );
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(params![org, now - GONE_SHOWN_MS, now - DONE_SHOWN_MS], task_row)?;
@@ -667,6 +667,34 @@ mod tests {
         assert_eq!(json["engine"]["runs"][0]["model"], json!("cloud-strong"));
         assert_eq!(json["engine"]["runs"][1]["tests"]["state"], json!("failed"));
         assert!(json["task"]["engine"].is_object());
+    }
+
+    /// Fails if the panel's engine JSON changes a key, flattens differently, or draws an unknown as anything but null.
+    #[test]
+    fn the_engine_detail_serialises_as_the_panel_reads_it() {
+        let (_dir, store) = hermes_store();
+        let org = store.org_id().to_string();
+        let mut conn = store.conn();
+        apply(&mut conn, &org, &fixture("reading.full.synthetic.json"), NOW);
+        let detail = task_view_engine(&conn, &org, "t_00000002").unwrap().unwrap();
+        assert_eq!(
+            serde_json::to_value(detail.engine.as_ref().unwrap()).unwrap(),
+            json!({
+                "lab_word": "working", "lane": "pi-local", "model_kind": "local", "queue_position": null, "wait_estimate_s": null,
+                "tests": {"state": "not-run", "passed": null, "failed": null},
+                "security": {"state": "not-run", "findings": null},
+                "advisory": "none", "corrections": 0, "escalation": null,
+                "tokens": {"in": null, "out": null, "source": "unknown"},
+                "last_activity_at": 1796590500000u64, "model": "local-default", "harness": "pi 0.85.1", "sandbox": "bwrap",
+                "worktree": "wt-0a1b", "activity": "editing a test file", "run_status": "working",
+                "runs": [{
+                    "run_id": 3, "attempt": 1, "model": "local-default", "model_kind": "local", "harness": "pi 0.85.1", "sandbox": "bwrap",
+                    "worktree": "wt-0a1b", "activity": "editing a test file", "status": "working", "started_at": 1796590000000u64, "ended_at": null,
+                    "tests": {"state": "not-run", "passed": null, "failed": null},
+                    "tokens": {"in": null, "out": null, "source": "unknown"}
+                }]
+            })
+        );
     }
 
     /// Fails if an answer to an engine decision is looked up in the Firstmate era's table.

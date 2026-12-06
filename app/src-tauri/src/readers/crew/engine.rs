@@ -21,6 +21,8 @@ use tauri::{AppHandle, Manager};
 /// What the Mac says when an address answers as anything but the Hermes engine: an old companion refusing the verb, another
 /// engine's reply, an error in place of a reading. Fixed, so it can never carry a byte of what the other side sent.
 pub(crate) const NOT_HERMES: &str = "this address is not the Hermes engine's";
+/// The engine answered, as itself, that it has made no reading yet (its first loop has not finished).
+pub(crate) const NO_READING_YET: &str = "the engine has made no reading yet";
 /// What the Mac says while the engine is Hermes and no address is set.
 pub(crate) const NO_ADDRESS: &str = "no engine address";
 
@@ -42,11 +44,20 @@ fn open_envelope(value: serde_json::Value) -> Result<serde_json::Value, &'static
     }
 }
 
-/// Why a reading was not taken, and what to tell the reachability row.
+/// Why a reading was not taken, and what to tell the reachability row: `why` is None when the door was reached and the
+/// engine answered as itself.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct NotTaken {
     pub line: String,
-    pub why: Unreachable,
+    pub why: Option<Unreachable>,
+}
+
+/// The whole reading or none of it: one transaction, rolled back if anything fails.
+fn apply_in_one_transaction(conn: &mut Connection, org: &str, reading: &neutral::NeutralReading, now: i64) -> rusqlite::Result<neutral::Applied> {
+    let tx = conn.transaction()?;
+    let applied = neutral::apply_neutral(&tx, org, reading, now)?;
+    tx.commit()?;
+    Ok(applied)
 }
 
 /// One attempt, from the door's reply to the rows: the pure chain a test can drive without a window. On success the
@@ -56,21 +67,19 @@ pub(crate) fn take(conn: &mut Connection, org: &str, label: &str, now: i64, repl
     let outcome = reply
         .map_err(|why| match why {
             // An old companion answers an unknown verb with a refusal and exit 2: that is not the engine's.
-            Unreachable::CompanionRefused => NotTaken { line: NOT_HERMES.into(), why },
-            other => NotTaken { line: other.words(label), why: other },
+            Unreachable::CompanionRefused => NotTaken { line: NOT_HERMES.into(), why: Some(why) },
+            other => NotTaken { line: other.words(label), why: Some(other) },
         })
-        .and_then(|value| open_envelope(value).map_err(|line| NotTaken { line: line.into(), why: Unreachable::CompanionRefused }))
-        .and_then(|reading| neutral::parse_value(reading).map_err(|line| NotTaken { line, why: Unreachable::BadReply }))
+        .and_then(|value| open_envelope(value).map_err(|line| NotTaken { line: line.into(), why: Some(Unreachable::CompanionRefused) }))
+        .and_then(|reading| match reading {
+            // The engine's own words for "not yet": a companion that is the engine, with nothing to say.
+            serde_json::Value::Null => Err(NotTaken { line: NO_READING_YET.into(), why: None }),
+            reading => neutral::parse_value(reading).map_err(|line| NotTaken { line, why: Some(Unreachable::BadReply) }),
+        })
         .and_then(|reading| {
-            let applied = (|| {
-                let tx = conn.transaction()?;
-                let applied = neutral::apply_neutral(&tx, org, &reading, now)?;
-                tx.commit()?;
-                Ok::<_, rusqlite::Error>(applied)
-            })();
-            applied
+            apply_in_one_transaction(conn, org, &reading, now)
                 .map(|applied| (applied, reading))
-                .map_err(|_| NotTaken { line: "the reading could not be kept".into(), why: Unreachable::CompanionFailed })
+                .map_err(|_| NotTaken { line: "the reading could not be kept".into(), why: Some(Unreachable::CompanionFailed) })
         });
     match outcome {
         Ok((applied, reading)) => {
@@ -80,8 +89,15 @@ pub(crate) fn take(conn: &mut Connection, org: &str, label: &str, now: i64, repl
             Ok(applied)
         }
         Err(not_taken) => {
-            let _ = bundle::remember(conn, org, label, now, Err(not_taken.why));
-            let _ = write_reader_status(conn, org, Reader::Crew, Outcome::Error(&not_taken.line), now);
+            match not_taken.why {
+                Some(why) => {
+                    let _ = bundle::remember(conn, org, label, now, Err(why));
+                    let _ = write_reader_status(conn, org, Reader::Crew, Outcome::Error(&not_taken.line), now);
+                }
+                None => {
+                    let _ = write_reader_status(conn, org, Reader::Crew, Outcome::NotConfigured(&not_taken.line), now);
+                }
+            }
             Err(not_taken)
         }
     }
@@ -109,7 +125,7 @@ pub(crate) fn cycle_engine(app: &AppHandle) -> bool {
             let reply = remote::call(&target, &data_dir, &Request::Reading { cursor });
             let mut conn = store.conn();
             let taken = take(&mut conn, store.org_id(), &label, now_ms(), reply);
-            live.set_remote_failing(taken.is_err(), now);
+            live.set_remote_failing(taken.as_ref().err().is_some_and(|n| n.why.is_some()), now);
             match &taken {
                 Ok(a) => log::info!("crew: engine reading {} tasks, {} runs, {} new events in {} ms", a.tasks, a.runs, a.new_events, started.elapsed().as_millis()),
                 Err(_) => log::info!("crew: engine reading failed in {} ms", started.elapsed().as_millis()),
@@ -249,6 +265,19 @@ mod tests {
             assert_eq!(reader(&conn), ("error".into(), Some("this address is not the Hermes engine's".into()), Some(1_000)), "{name}");
             assert_eq!(reach(&conn).0.as_deref(), Some("refused"), "{name}");
         }
+    }
+
+    /// Fails if the engine's "no reading yet" is taken for a reading, an error, or a failed door.
+    #[test]
+    fn a_hermes_companion_with_no_reading_yet_is_not_an_error_and_changes_nothing() {
+        let (_dir, store) = open();
+        let mut conn = store.conn();
+        let err = take(&mut conn, store.org_id(), "lab", 1_000, Ok(json!({"v": 1, "engine": "hermes", "reading": null}))).unwrap_err();
+        assert_eq!((err.line.as_str(), err.why), (NO_READING_YET, None));
+        assert_eq!(conn.query_row::<i64, _, _>("SELECT count(*) FROM engine_tasks", [], |r| r.get(0)).unwrap(), 0);
+        let (state, line, _) = reader(&conn);
+        assert_eq!((state.as_str(), line.as_deref()), ("not_configured", Some(NO_READING_YET)));
+        assert_eq!(conn.query_row::<i64, _, _>("SELECT count(*) FROM vps_reachability", [], |r| r.get(0)).unwrap(), 0, "the door was not failing");
     }
 
     /// Fails if a door that could not be reached is described in ssh's words, or changes a table.

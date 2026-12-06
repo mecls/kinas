@@ -738,6 +738,7 @@ pub(crate) fn cursor_of(conn: &rusqlite::Connection, org: &str) -> Option<crate:
 }
 
 #[cfg(test)]
+#[allow(clippy::type_complexity)] // a row read as a tuple, once, in a test
 mod tests {
     use super::*;
     use serde_json::{json, Value};

@@ -39,7 +39,8 @@ export function testsTag(e: EngineTaskView): { text: string; tone: Tone } | null
     case "failed":
       return { text: `tests ${n(e.tests.passed)} passed · ${n(e.tests.failed)} failed`, tone: "danger" };
     case "not-run":
-      return { text: "tests: not run", tone: "warn" };
+      // The warning is for a worker that says it is done with no test run (PRD rule 4); before that the tests have not been asked for.
+      return after.includes(e.lab_word) ? { text: "tests: not run", tone: "warn" } : { text: "tests: not run yet", tone: "ok" };
     default:
       return after.includes(e.lab_word) ? { text: "tests: unknown", tone: "warn" } : null;
   }

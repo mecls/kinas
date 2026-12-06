@@ -29,7 +29,14 @@ describe("the line for the model (PRD rule 8)", () => {
 describe("tests, in the warning colour when they were not run (PRD rule 4)", () => {
   test("passed and failed counts, from the report", () => expect(testsTag(view({ tests: { state: "passed", passed: 214, failed: 0 } }))).toEqual({ text: "tests 214 passed · 0 failed", tone: "ok" }));
   test("failed shows its counts in the danger tone", () => expect(testsTag(view({ tests: { state: "failed", passed: 10, failed: 2 } }))).toEqual({ text: "tests 10 passed · 2 failed", tone: "danger" }));
-  test("not run is the warning tone, in those words", () => expect(testsTag(view({ tests: { state: "not-run", passed: null, failed: null } }))).toEqual({ text: "tests: not run", tone: "warn" }));
+  test("not run, once the work claims to be over, is the warning tone, in those words", () => {
+    for (const lab_word of ["worker-says-done", "reviewing", "ready", "merged"]) expect(testsTag(view({ lab_word, tests: { state: "not-run", passed: null, failed: null } })), lab_word).toEqual({ text: "tests: not run", tone: "warn" });
+  });
+  test("not run while the work is still going is no warning: the tests have not been asked for yet", () => {
+    for (const lab_word of ["queued", "planning", "working", "waiting-model", "testing", "needs-you", "interrupted", "stuck"]) {
+      expect(testsTag(view({ lab_word, tests: { state: "not-run", passed: null, failed: null } })), lab_word).toEqual({ text: "tests: not run yet", tone: "ok" });
+    }
+  });
   test("unknown before a report is no tag, and unknown after the work says so", () => {
     expect(testsTag(view({ lab_word: "working" }))).toBeNull();
     expect(testsTag(view({ lab_word: "ready" }))).toEqual({ text: "tests: unknown", tone: "warn" });

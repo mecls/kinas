@@ -103,7 +103,7 @@ export function CrewPage({
             {crew.waiting} waiting on you
           </Button>
         )}
-        {page === "running" && (
+        {page === "running" && !crew?.engine && (
           <Button kind="primary" onClick={() => onLaunch?.()}>
             First mate
           </Button>

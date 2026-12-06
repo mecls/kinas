@@ -27,6 +27,11 @@ describe("a worker's card", () => {
     expect(m).toContain('data-tone="warn"');
     expect(m).toContain("tests: not run");
   });
+  test("a task still working with no tests run yet is quiet, not a warning", () => {
+    const m = card(view({ lab_word: "working", tests: { state: "not-run", passed: null, failed: null } }));
+    expect(m).toContain("tests: not run yet");
+    expect(m).not.toContain('data-tone="warn"');
+  });
   test("passed tests show their counts", () => expect(card(view({ tests: { state: "passed", passed: 214, failed: 0 } }))).toContain("tests 214 passed · 0 failed"));
   test("local or cloud is a tag, and a model the lab does not name is the word unknown", () => {
     expect(card(view({ model_kind: "cloud" }))).toContain(">cloud<");

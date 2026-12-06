@@ -1,7 +1,8 @@
 import { browser, expect } from "@wdio/globals";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { setEngineDown } from "../fake-engine/make.ts";
 
 // The Crew page with the Hermes engine, through the real door to a fake engine (PRD rules 3, 4, 8, 9; AC-3, AC-4, AC-14; DESIGN.md
@@ -10,7 +11,9 @@ import { setEngineDown } from "../fake-engine/make.ts";
 // the model, with its place, and that the wait is an estimate; a cloud task says why it went there; nothing on a card sends anything.
 
 const dataDir = process.env.KINAS_DATA_DIR!;
-const fixtures = join(import.meta.dir, "..", "..", "fixtures", "engine");
+/** Screenshots go here: the data folder is removed when the spec passes, so a run that wants to keep them names a folder. */
+const shots = process.env.KINAS_E2E_SHOTS ?? join(dataDir, "shots");
+const fixtures = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "fixtures", "engine");
 const reading = JSON.parse(readFileSync(join(fixtures, "reading.full.synthetic.json"), "utf8")) as { tasks: { id: string; word: string; title: string }[] };
 
 async function waitInPage<T>(read: () => T, ok: (v: T) => boolean, timeoutMsg: string, timeout = 30000): Promise<T> {
@@ -69,9 +72,8 @@ describe("the Crew page with the Hermes engine", () => {
     expect(page.hermes).toContain("running");
     // The planner's finished card is not a task of its own; every other word is on a card.
     const words = new Set(page.cards.map((c) => c.word));
-    for (const w of ["queued", "planning", "working", "testing", "reviewing", "needs decision", "worker says done", "ready", "done", "failed", "interrupted", "stuck"]) {
-      expect(words.has(w), `a card says ${w}`).toBe(true);
-    }
+    const missing = ["queued", "planning", "working", "testing", "reviewing", "needs decision", "worker says done", "ready", "done", "failed", "interrupted", "stuck"].filter((w) => !words.has(w));
+    expect(missing).toEqual([]);
   });
 
   it("says a queued task waits for the model, its place, and that the wait is an estimate (PRD rule 8)", async () => {
@@ -87,6 +89,15 @@ describe("the Crew page with the Hermes engine", () => {
     expect(said?.testsTone).toBe("warn");
     const readyWithoutTests = page.cards.filter((c) => c.word === "ready" && c.tests === "tests: not run");
     expect(readyWithoutTests).toEqual([]);
+    // Tests that have not been asked for yet are no warning: only a worker that says it is done is flagged.
+    const working = page.cards.find((c) => c.word === "working");
+    expect(working?.tests).toBe("tests: not run yet");
+    expect(working?.testsTone).toBe("ok");
+  });
+
+  it("has no First mate button: that launches Firstmate, and this engine is Hermes", async () => {
+    const labels = await browser.execute(() => [...document.querySelectorAll<HTMLButtonElement>(".crew button")].map((b) => b.textContent?.trim() ?? ""));
+    expect(labels.filter((l) => /first mate/i.test(l))).toEqual([]);
   });
 
   it("marks a cloud escalation with its reason, and an unknown reason as unknown (PRD rule 7)", async () => {
@@ -111,13 +122,13 @@ describe("the Crew page with the Hermes engine", () => {
     );
     expect(panel.approveOff).toBe("Approve is off: The tests were not run.");
     expect(panel.advisory).toContain("Hermes has not reviewed yet.");
-    const out = join(dataDir, "shots");
-    mkdirSync(out, { recursive: true });
-    await browser.saveScreenshot(join(out, "engine-crew-panel.png"));
+    mkdirSync(shots, { recursive: true });
+    await browser.saveScreenshot(join(shots, "engine-crew-panel.png"));
   });
 
   it("keeps the last readings when the engine's machine stops answering, and says so (ADR 0004; rule 18)", async () => {
-    await browser.saveScreenshot(join((mkdirSync(join(dataDir, "shots"), { recursive: true }), join(dataDir, "shots")), "engine-crew.png"));
+    mkdirSync(shots, { recursive: true });
+    await browser.saveScreenshot(join(shots, "engine-crew.png"));
     setEngineDown(dataDir, true);
     await refresh();
     const page = await waitInPage(crew, (p) => p.cards.length > 0, "the cards left with the machine");
@@ -129,6 +140,5 @@ describe("the Crew page with the Hermes engine", () => {
   it("leaves the old crew's page alone: with no engine reading, Firstmate's board is not drawn as Hermes", async () => {
     const page = await waitInPage(crew, (p) => p.hermes !== null, "the page");
     expect(page.hermesStatus).toBe("up");
-    copyFileSync(join(dataDir, "shots", "engine-crew.png"), join(dataDir, "shots", "engine-crew-final.png"));
   });
 });

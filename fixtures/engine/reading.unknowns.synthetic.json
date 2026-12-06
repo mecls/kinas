@@ -1,0 +1,82 @@
+{
+  "v": 1,
+  "kind": "kinas-crew",
+  "at": 1796590600000,
+  "companion": {
+    "version": "0.1.0",
+    "since": 1796580000000,
+    "heartbeat_at": 1796590590000
+  },
+  "engine": {
+    "name": "hermes",
+    "version": "unknown",
+    "pinned": false,
+    "status": "degraded",
+    "login_days_left": "unknown",
+    "checks": []
+  },
+  "tasks": [
+    {
+      "id": "t_00000001",
+      "project": "scratch-repo",
+      "title": "Add a licence check",
+      "word": "working",
+      "lane": "pi-local",
+      "kind": "local",
+      "queue_position": null,
+      "wait_estimate_s": null,
+      "started_at": 1796590000000,
+      "ended_at": null,
+      "last_activity_at": 1796590500000,
+      "pr": null,
+      "tests": {
+        "state": "not-run",
+        "passed": "unknown",
+        "failed": "unknown"
+      },
+      "security": {
+        "state": "not-run",
+        "findings": "unknown"
+      },
+      "advisory": "none",
+      "corrections": 0,
+      "escalation": null,
+      "tokens": {
+        "in": "unknown",
+        "out": "unknown",
+        "source": "unknown"
+      }
+    }
+  ],
+  "workers": [],
+  "decisions": [],
+  "events": {
+    "epoch": "e1",
+    "offset": 0,
+    "items": []
+  },
+  "models": [
+    {
+      "id": "local-default",
+      "kind": "local",
+      "default": true,
+      "available": true
+    },
+    {
+      "id": "cloud-strong",
+      "kind": "cloud",
+      "default": false,
+      "available": true
+    }
+  ],
+  "health": {
+    "ram_used_pct": "unknown",
+    "cpu_pct": "unknown",
+    "gpu": "unknown",
+    "model_busy": "unknown"
+  },
+  "allowlist": [
+    "kinas",
+    "scratch-repo"
+  ]
+}

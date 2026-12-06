@@ -1,0 +1,50 @@
+{
+  "v": 1,
+  "branch": "wt/task-0a1b",
+  "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "pr": {
+    "url": "https://github.com/example-owner/scratch-repo/pull/8",
+    "number": 8
+  },
+  "tests": {
+    "state": "passed",
+    "passed": 0,
+    "failed": 0,
+    "command_id": "bun-test"
+  },
+  "security": {
+    "state": "passed",
+    "checks": [
+      "plants",
+      "secrets",
+      "protected-paths"
+    ],
+    "findings": 0
+  },
+  "tested_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "trigger": "initial",
+  "diff": {
+    "files": 3,
+    "added": 41,
+    "removed": 7
+  },
+  "model": "local-default",
+  "kind": "local",
+  "thinking": "off",
+  "harness": {
+    "name": "pi",
+    "version": "0.85.1"
+  },
+  "sandbox": {
+    "kind": "bwrap",
+    "proven_at": 1796589000000
+  },
+  "tokens": {
+    "in": 18000,
+    "out": 2100,
+    "source": "reported"
+  },
+  "worktree": "wt-0a1b",
+  "started_at": 1796590000000,
+  "ended_at": 1796590500000
+}

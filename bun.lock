@@ -90,6 +90,9 @@
         "@kinas/store": "workspace:*",
       },
     },
+    "packages/engine-contract": {
+      "name": "@kinas/engine-contract",
+    },
     "packages/factory": {
       "name": "@kinas/factory",
     },
@@ -239,6 +242,8 @@
     "@kinas/commands": ["@kinas/commands@workspace:packages/commands"],
 
     "@kinas/context": ["@kinas/context@workspace:packages/context"],
+
+    "@kinas/engine-contract": ["@kinas/engine-contract@workspace:packages/engine-contract"],
 
     "@kinas/factory": ["@kinas/factory@workspace:packages/factory"],
 

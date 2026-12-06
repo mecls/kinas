@@ -1,0 +1,622 @@
+{
+  "v": 1,
+  "kind": "kinas-crew",
+  "at": 1796590600000,
+  "companion": {
+    "version": "0.1.0",
+    "since": 1796580000000,
+    "heartbeat_at": 1796590590000
+  },
+  "engine": {
+    "name": "hermes",
+    "version": "0.23.6",
+    "pinned": true,
+    "status": "up",
+    "login_days_left": 22,
+    "checks": [
+      {
+        "id": "gateway",
+        "ok": true,
+        "why": null
+      },
+      {
+        "id": "colibri",
+        "ok": true,
+        "why": null
+      },
+      {
+        "id": "sandbox",
+        "ok": false,
+        "why": "not proven yet"
+      }
+    ]
+  },
+  "tasks": [
+    {
+      "id": "t_00000000",
+      "project": "scratch-repo",
+      "title": "Task number 0: queued",
+      "word": "queued",
+      "lane": "pi-local",
+      "kind": "local",
+      "queue_position": 1,
+      "wait_estimate_s": 900,
+      "started_at": null,
+      "ended_at": null,
+      "last_activity_at": "unknown",
+      "pr": null,
+      "tests": {
+        "state": "not-run",
+        "passed": "unknown",
+        "failed": "unknown"
+      },
+      "security": {
+        "state": "not-run",
+        "findings": "unknown"
+      },
+      "advisory": "none",
+      "corrections": 0,
+      "escalation": null,
+      "tokens": {
+        "in": "unknown",
+        "out": "unknown",
+        "source": "unknown"
+      }
+    },
+    {
+      "id": "t_00000001",
+      "project": "scratch-repo",
+      "title": "Task number 1: planning",
+      "word": "planning",
+      "lane": "cto",
+      "kind": "cloud",
+      "queue_position": null,
+      "wait_estimate_s": null,
+      "started_at": 1796590000000,
+      "ended_at": null,
+      "last_activity_at": 1796590500000,
+      "pr": null,
+      "tests": {
+        "state": "not-run",
+        "passed": "unknown",
+        "failed": "unknown"
+      },
+      "security": {
+        "state": "not-run",
+        "findings": "unknown"
+      },
+      "advisory": "none",
+      "corrections": 0,
+      "escalation": null,
+      "tokens": {
+        "in": "unknown",
+        "out": "unknown",
+        "source": "unknown"
+      }
+    },
+    {
+      "id": "t_00000002",
+      "project": "scratch-repo",
+      "title": "Task number 2: working",
+      "word": "working",
+      "lane": "pi-local",
+      "kind": "local",
+      "queue_position": null,
+      "wait_estimate_s": null,
+      "started_at": 1796590000000,
+      "ended_at": null,
+      "last_activity_at": 1796590500000,
+      "pr": null,
+      "tests": {
+        "state": "not-run",
+        "passed": "unknown",
+        "failed": "unknown"
+      },
+      "security": {
+        "state": "not-run",
+        "findings": "unknown"
+      },
+      "advisory": "none",
+      "corrections": 0,
+      "escalation": null,
+      "tokens": {
+        "in": "unknown",
+        "out": "unknown",
+        "source": "unknown"
+      }
+    },
+    {
+      "id": "t_00000003",
+      "project": "scratch-repo",
+      "title": "Task number 3: waiting-model",
+      "word": "waiting-model",
+      "lane": "pi-local",
+      "kind": "local",
+      "queue_position": null,
+      "wait_estimate_s": null,
+      "started_at": 1796590000000,
+      "ended_at": null,
+      "last_activity_at": 1796590100000,
+      "pr": null,
+      "tests": {
+        "state": "not-run",
+        "passed": "unknown",
+        "failed": "unknown"
+      },
+      "security": {
+        "state": "not-run",
+        "findings": "unknown"
+      },
+      "advisory": "none",
+      "corrections": 0,
+      "escalation": null,
+      "tokens": {
+        "in": "unknown",
+        "out": "unknown",
+        "source": "unknown"
+      }
+    },
+    {
+      "id": "t_00000004",
+      "project": "scratch-repo",
+      "title": "Task number 4: testing",
+      "word": "testing",
+      "lane": "pi-local",
+      "kind": "local",
+      "queue_position": null,
+      "wait_estimate_s": null,
+      "started_at": 1796590000000,
+      "ended_at": null,
+      "last_activity_at": 1796590500000,
+      "pr": null,
+      "tests": {
+        "state": "not-run",
+        "passed": "unknown",
+        "failed": "unknown"
+      },
+      "security": {
+        "state": "not-run",
+        "findings": "unknown"
+      },
+      "advisory": "none",
+      "corrections": 0,
+      "escalation": null,
+      "tokens": {
+        "in": "unknown",
+        "out": "unknown",
+        "source": "unknown"
+      }
+    },
+    {
+      "id": "t_00000005",
+      "project": "scratch-repo",
+      "title": "Task number 5: reviewing",
+      "word": "reviewing",
+      "lane": "pi-local",
+      "kind": "local",
+      "queue_position": null,
+      "wait_estimate_s": null,
+      "started_at": 1796590000000,
+      "ended_at": null,
+      "last_activity_at": 1796590500000,
+      "pr": {
+        "url": "https://github.com/example-owner/scratch-repo/pull/8",
+        "number": 8,
+        "checks_total": 3,
+        "checks_failed": 0
+      },
+      "tests": {
+        "state": "passed",
+        "passed": 12,
+        "failed": 0
+      },
+      "security": {
+        "state": "passed",
+        "findings": 0
+      },
+      "advisory": "pending",
+      "corrections": 0,
+      "escalation": null,
+      "tokens": {
+        "in": "unknown",
+        "out": "unknown",
+        "source": "unknown"
+      }
+    },
+    {
+      "id": "t_00000006",
+      "project": "scratch-repo",
+      "title": "Task number 6: needs-you",
+      "word": "needs-you",
+      "lane": "pi-local",
+      "kind": "local",
+      "queue_position": null,
+      "wait_estimate_s": null,
+      "started_at": 1796590000000,
+      "ended_at": null,
+      "last_activity_at": 1796590500000,
+      "pr": null,
+      "tests": {
+        "state": "not-run",
+        "passed": "unknown",
+        "failed": "unknown"
+      },
+      "security": {
+        "state": "not-run",
+        "findings": "unknown"
+      },
+      "advisory": "none",
+      "corrections": 0,
+      "escalation": null,
+      "tokens": {
+        "in": "unknown",
+        "out": "unknown",
+        "source": "unknown"
+      }
+    },
+    {
+      "id": "t_00000007",
+      "project": "scratch-repo",
+      "title": "Task number 7: ready",
+      "word": "ready",
+      "lane": "pi-local",
+      "kind": "local",
+      "queue_position": null,
+      "wait_estimate_s": null,
+      "started_at": 1796590000000,
+      "ended_at": 1796590550000,
+      "last_activity_at": 1796590500000,
+      "pr": {
+        "url": "https://github.com/example-owner/scratch-repo/pull/9",
+        "number": 9,
+        "checks_total": 3,
+        "checks_failed": 0
+      },
+      "tests": {
+        "state": "passed",
+        "passed": 12,
+        "failed": 0
+      },
+      "security": {
+        "state": "flagged",
+        "findings": 1
+      },
+      "advisory": "consistent",
+      "corrections": 1,
+      "escalation": null,
+      "tokens": {
+        "in": 18000,
+        "out": 2100,
+        "source": "reported"
+      }
+    },
+    {
+      "id": "t_00000008",
+      "project": "scratch-repo",
+      "title": "Task number 8: merged",
+      "word": "merged",
+      "lane": "pi-local",
+      "kind": "local",
+      "queue_position": null,
+      "wait_estimate_s": null,
+      "started_at": 1796590000000,
+      "ended_at": 1796590550000,
+      "last_activity_at": 1796590500000,
+      "pr": null,
+      "tests": {
+        "state": "passed",
+        "passed": 12,
+        "failed": 0
+      },
+      "security": {
+        "state": "not-run",
+        "findings": "unknown"
+      },
+      "advisory": "none",
+      "corrections": 0,
+      "escalation": null,
+      "tokens": {
+        "in": "unknown",
+        "out": "unknown",
+        "source": "unknown"
+      }
+    },
+    {
+      "id": "t_00000009",
+      "project": "scratch-repo",
+      "title": "Task number 9: closed",
+      "word": "closed",
+      "lane": "pi-local",
+      "kind": "local",
+      "queue_position": null,
+      "wait_estimate_s": null,
+      "started_at": 1796590000000,
+      "ended_at": 1796590550000,
+      "last_activity_at": 1796590500000,
+      "pr": null,
+      "tests": {
+        "state": "not-run",
+        "passed": "unknown",
+        "failed": "unknown"
+      },
+      "security": {
+        "state": "not-run",
+        "findings": "unknown"
+      },
+      "advisory": "none",
+      "corrections": 0,
+      "escalation": null,
+      "tokens": {
+        "in": "unknown",
+        "out": "unknown",
+        "source": "unknown"
+      }
+    },
+    {
+      "id": "t_0000000a",
+      "project": "scratch-repo",
+      "title": "Task number 10: failed",
+      "word": "failed",
+      "lane": "pi-local",
+      "kind": "local",
+      "queue_position": null,
+      "wait_estimate_s": null,
+      "started_at": 1796590000000,
+      "ended_at": null,
+      "last_activity_at": 1796590500000,
+      "pr": null,
+      "tests": {
+        "state": "failed",
+        "passed": 10,
+        "failed": 2
+      },
+      "security": {
+        "state": "not-run",
+        "findings": "unknown"
+      },
+      "advisory": "none",
+      "corrections": 2,
+      "escalation": null,
+      "tokens": {
+        "in": "unknown",
+        "out": "unknown",
+        "source": "unknown"
+      }
+    },
+    {
+      "id": "t_0000000b",
+      "project": "scratch-repo",
+      "title": "Task number 11: interrupted",
+      "word": "interrupted",
+      "lane": "pi-local",
+      "kind": "local",
+      "queue_position": null,
+      "wait_estimate_s": null,
+      "started_at": 1796590000000,
+      "ended_at": null,
+      "last_activity_at": 1796590500000,
+      "pr": null,
+      "tests": {
+        "state": "not-run",
+        "passed": "unknown",
+        "failed": "unknown"
+      },
+      "security": {
+        "state": "not-run",
+        "findings": "unknown"
+      },
+      "advisory": "none",
+      "corrections": 0,
+      "escalation": null,
+      "tokens": {
+        "in": "unknown",
+        "out": "unknown",
+        "source": "unknown"
+      }
+    },
+    {
+      "id": "t_0000000c",
+      "project": "scratch-repo",
+      "title": "Task number 12: stuck",
+      "word": "stuck",
+      "lane": "pi-local",
+      "kind": "local",
+      "queue_position": null,
+      "wait_estimate_s": null,
+      "started_at": 1796590000000,
+      "ended_at": null,
+      "last_activity_at": 1796585000000,
+      "pr": null,
+      "tests": {
+        "state": "not-run",
+        "passed": "unknown",
+        "failed": "unknown"
+      },
+      "security": {
+        "state": "not-run",
+        "findings": "unknown"
+      },
+      "advisory": "none",
+      "corrections": 0,
+      "escalation": null,
+      "tokens": {
+        "in": "unknown",
+        "out": "unknown",
+        "source": "unknown"
+      }
+    },
+    {
+      "id": "t_000000f0",
+      "project": "scratch-repo",
+      "title": "A hard task, sent to the cloud",
+      "word": "ready",
+      "lane": "pi-cloud",
+      "kind": "cloud",
+      "queue_position": null,
+      "wait_estimate_s": null,
+      "started_at": 1796590000000,
+      "ended_at": null,
+      "last_activity_at": 1796590500000,
+      "pr": {
+        "url": "https://github.com/example-owner/kinas/pull/12",
+        "number": 12,
+        "checks_total": 5,
+        "checks_failed": 0
+      },
+      "tests": {
+        "state": "passed",
+        "passed": 4,
+        "failed": 0
+      },
+      "security": {
+        "state": "passed",
+        "findings": 0
+      },
+      "advisory": "concerns",
+      "corrections": 2,
+      "escalation": {
+        "reason": "corrections-limit",
+        "at": 1796589000000
+      },
+      "tokens": {
+        "in": 40000,
+        "out": 5200,
+        "source": "estimated"
+      }
+    },
+    {
+      "id": "t_000000f1",
+      "project": "scratch-repo",
+      "title": "Worker says done, no tests run",
+      "word": "worker-says-done",
+      "lane": "pi-local",
+      "kind": "local",
+      "queue_position": null,
+      "wait_estimate_s": null,
+      "started_at": 1796590000000,
+      "ended_at": null,
+      "last_activity_at": 1796590500000,
+      "pr": {
+        "url": "https://github.com/example-owner/scratch-repo/pull/10",
+        "number": 10,
+        "checks_total": 0,
+        "checks_failed": 0
+      },
+      "tests": {
+        "state": "not-run",
+        "passed": "unknown",
+        "failed": "unknown"
+      },
+      "security": {
+        "state": "not-run",
+        "findings": "unknown"
+      },
+      "advisory": "none",
+      "corrections": 0,
+      "escalation": {
+        "reason": "unknown",
+        "at": 1796589500000
+      },
+      "tokens": {
+        "in": "unknown",
+        "out": "unknown",
+        "source": "unknown"
+      }
+    }
+  ],
+  "workers": [
+    {
+      "run_id": 3,
+      "task": "t_00000002",
+      "model": "local-default",
+      "kind": "local",
+      "harness": "pi 0.85.1",
+      "sandbox": "bwrap",
+      "status": "working",
+      "worktree": "wt-0a1b",
+      "activity": "editing a test file",
+      "started_at": 1796590000000,
+      "ended_at": null
+    },
+    {
+      "run_id": 4,
+      "task": "t_00000003",
+      "model": "unknown",
+      "kind": "local",
+      "harness": "unknown",
+      "sandbox": "unknown",
+      "status": "claimed",
+      "worktree": "unknown",
+      "activity": "unknown",
+      "started_at": 1796590100000,
+      "ended_at": null
+    }
+  ],
+  "decisions": [
+    {
+      "task": "t_00000006",
+      "key": "57",
+      "kind": "question",
+      "summary": "Should the licence check also cover the docs folder?",
+      "opened_at": 1796590300000
+    },
+    {
+      "task": "t_000000f0",
+      "key": "ready",
+      "kind": "ready-to-merge",
+      "summary": "A pull request is ready to merge",
+      "opened_at": 1796590400000
+    }
+  ],
+  "events": {
+    "epoch": "e1",
+    "offset": 3,
+    "items": [
+      {
+        "task": "t_00000002",
+        "project": "scratch-repo",
+        "word": "submitted",
+        "at": 1796589900000,
+        "value": null
+      },
+      {
+        "task": "t_00000002",
+        "project": "scratch-repo",
+        "word": "tests-passed",
+        "at": 1796590200000,
+        "value": 12
+      },
+      {
+        "task": "t_000000f0",
+        "project": "kinas",
+        "word": "escalated",
+        "at": 1796589000000,
+        "value": null
+      }
+    ]
+  },
+  "models": [
+    {
+      "id": "local-default",
+      "kind": "local",
+      "default": true,
+      "available": true
+    },
+    {
+      "id": "cloud-strong",
+      "kind": "cloud",
+      "default": false,
+      "available": true
+    }
+  ],
+  "health": {
+    "ram_used_pct": 41,
+    "cpu_pct": 12,
+    "gpu": "Example GPU",
+    "model_busy": false
+  },
+  "allowlist": [
+    "kinas",
+    "scratch-repo"
+  ]
+}

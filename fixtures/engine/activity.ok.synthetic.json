@@ -1,0 +1,17 @@
+[
+  {
+    "at": 1796590001000,
+    "kind": "prompt",
+    "text": "brief sent"
+  },
+  {
+    "at": 1796590100000,
+    "kind": "tool",
+    "text": "read a file"
+  },
+  {
+    "at": 1796590300000,
+    "kind": "test",
+    "text": "12 passed, 0 failed"
+  }
+]

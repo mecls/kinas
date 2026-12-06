@@ -1,0 +1,98 @@
+{
+  "v": 1,
+  "kind": "kinas-crew",
+  "at": 1796590600000,
+  "companion": {
+    "version": "0.1.0",
+    "since": 1796580000000,
+    "heartbeat_at": 1796590590000
+  },
+  "engine": {
+    "name": "hermes",
+    "version": "0.23.6",
+    "pinned": true,
+    "status": "up",
+    "login_days_left": 22,
+    "checks": [
+      {
+        "id": "gateway",
+        "ok": true,
+        "why": null
+      },
+      {
+        "id": "colibri",
+        "ok": true,
+        "why": null
+      },
+      {
+        "id": "sandbox",
+        "ok": false,
+        "why": "not proven yet"
+      }
+    ]
+  },
+  "tasks": [
+    {
+      "id": "t_00000001",
+      "project": "scratch-repo",
+      "title": "Add a licence check",
+      "word": "queued",
+      "lane": "pi-local",
+      "kind": "local",
+      "queue_position": 1,
+      "wait_estimate_s": null,
+      "started_at": null,
+      "ended_at": null,
+      "last_activity_at": "unknown",
+      "pr": null,
+      "tests": {
+        "state": "not-run",
+        "passed": "unknown",
+        "failed": "unknown"
+      },
+      "security": {
+        "state": "not-run",
+        "findings": "unknown"
+      },
+      "advisory": "none",
+      "corrections": 0,
+      "escalation": null,
+      "tokens": {
+        "in": "unknown",
+        "out": "unknown",
+        "source": "unknown"
+      }
+    }
+  ],
+  "workers": [],
+  "decisions": [],
+  "events": {
+    "epoch": "e1",
+    "offset": 0,
+    "items": []
+  },
+  "models": [
+    {
+      "id": "local-default",
+      "kind": "local",
+      "default": true,
+      "available": true
+    },
+    {
+      "id": "cloud-strong",
+      "kind": "cloud",
+      "default": false,
+      "available": true
+    }
+  ],
+  "health": {
+    "ram_used_pct": 41,
+    "cpu_pct": 12,
+    "gpu": "Example GPU",
+    "model_busy": false
+  },
+  "allowlist": [
+    "kinas",
+    "scratch-repo"
+  ]
+}

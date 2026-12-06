@@ -1,0 +1,72 @@
+[
+  {
+    "file": "activity.ok.synthetic.json",
+    "kind": "activity",
+    "ok": true
+  },
+  {
+    "file": "reading.full.synthetic.json",
+    "kind": "reading",
+    "ok": true
+  },
+  {
+    "file": "reading.minimal.synthetic.json",
+    "kind": "reading",
+    "ok": true
+  },
+  {
+    "file": "reading.unknowns.synthetic.json",
+    "kind": "reading",
+    "ok": true
+  },
+  {
+    "file": "refused.bad-id.synthetic.json",
+    "kind": "reading",
+    "ok": false
+  },
+  {
+    "file": "refused.blank-field.synthetic.json",
+    "kind": "reading",
+    "ok": false
+  },
+  {
+    "file": "refused.extra-field.synthetic.json",
+    "kind": "reading",
+    "ok": false
+  },
+  {
+    "file": "refused.other-version.synthetic.json",
+    "kind": "reading",
+    "ok": false
+  },
+  {
+    "file": "refused.ready-without-tests.synthetic.json",
+    "kind": "reading",
+    "ok": false
+  },
+  {
+    "file": "refused.unknown-word.synthetic.json",
+    "kind": "reading",
+    "ok": false
+  },
+  {
+    "file": "runner-metadata.ok.head-differs.synthetic.json",
+    "kind": "runner-metadata",
+    "ok": true
+  },
+  {
+    "file": "runner-metadata.ok.synthetic.json",
+    "kind": "runner-metadata",
+    "ok": true
+  },
+  {
+    "file": "runner-metadata.refused.passed-no-counts.synthetic.json",
+    "kind": "runner-metadata",
+    "ok": false
+  },
+  {
+    "file": "runner-metadata.refused.passed-zero.synthetic.json",
+    "kind": "runner-metadata",
+    "ok": false
+  }
+]

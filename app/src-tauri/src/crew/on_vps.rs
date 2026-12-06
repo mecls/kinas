@@ -9,17 +9,27 @@
 use super::launch::Launched;
 use super::CrewError;
 use crate::herdr::View;
-use crate::place::{place, Place};
+use super::engine_read::{engine_of, Engine};
+use crate::place::{engine_place, place, Place};
 use crate::readers::runtime::ReaderControl;
 use crate::remote::{self, Request, Unreachable};
 use crate::store::Store;
 use tauri::{AppHandle, Manager};
 
-/// The VPS's target and label, when the agents run there.
+/// The VPS's target and label, when the agents run there. While the engine is Hermes it is the engine's own address
+/// (ADR 0041), and none when none is set: every caller then says there is no address, and none reaches the other engine.
 pub(crate) fn vps(app: &AppHandle) -> Option<(String, String)> {
     let store = app.state::<Store>();
     let conn = store.conn();
-    match place(&conn, store.org_id()) {
+    vps_in(&conn, store.org_id())
+}
+
+/// `vps` over a connection: the one place the target is chosen.
+pub(crate) fn vps_in(conn: &rusqlite::Connection, org: &str) -> Option<(String, String)> {
+    if engine_of(conn, org) == Engine::Hermes {
+        return engine_place(conn, org);
+    }
+    match place(conn, org) {
         Place::Vps { target, label } => Some((target, label)),
         Place::Mac => None,
     }
@@ -141,6 +151,35 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::path::Path;
+
+    /// Fails if the engine's address is used while the engine is Firstmate, or the VPS's while it is Hermes.
+    #[test]
+    fn the_target_is_the_engines_only_for_hermes() {
+        use crate::crew::engine_read::set_engine;
+        use crate::place::{save, save_engine};
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let conn = store.conn();
+        let org = store.org_id();
+        let vps = Place::Vps { target: "captain@203.0.113.24".into(), label: "vps-1".into() };
+        save(&conn, org, &vps).unwrap();
+        save_engine(&conn, org, "engine@203.0.113.25", "lab").unwrap();
+        let firstmate = Some(("captain@203.0.113.24".to_string(), "vps-1".to_string()));
+        assert_eq!(vps_in(&conn, org), firstmate, "no engine row reads as Firstmate");
+        set_engine(&conn, org, Engine::Firstmate).unwrap();
+        assert_eq!(vps_in(&conn, org), firstmate);
+        set_engine(&conn, org, Engine::Hermes).unwrap();
+        assert_eq!(vps_in(&conn, org), Some(("engine@203.0.113.25".to_string(), "lab".to_string())));
+        // Hermes with the agents set to this Mac still has the engine's address: the engine is never on this Mac.
+        crate::place::save(&conn, org, &Place::Mac).unwrap();
+        assert_eq!(vps_in(&conn, org), Some(("engine@203.0.113.25".to_string(), "lab".to_string())));
+        // Hermes with no engine address says none, and never falls back to the other machine.
+        conn.execute("DELETE FROM settings WHERE key = 'engine_target'", []).unwrap();
+        save(&conn, org, &vps).unwrap();
+        assert_eq!(vps_in(&conn, org), None);
+        set_engine(&conn, org, Engine::Firstmate).unwrap();
+        assert_eq!(vps_in(&conn, org), firstmate, "switching back restores the old target untouched");
+    }
 
     #[test]
     fn a_reply_is_one_word_done_or_one_code_cannot() {

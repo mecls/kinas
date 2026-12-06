@@ -12,6 +12,10 @@ use tauri::{AppHandle, Manager};
 pub(crate) const PLACE_KEY: &str = "place";
 pub(crate) const TARGET_KEY: &str = "vps_target";
 pub(crate) const LABEL_KEY: &str = "vps_label";
+/// The Hermes engine's own target and label (ADR 0041): a second ssh identity and alias, chosen by `engine_state.engine`.
+/// The same validators hold them; the door's argv is the same for both.
+pub(crate) const ENGINE_TARGET_KEY: &str = "engine_target";
+pub(crate) const ENGINE_LABEL_KEY: &str = "engine_label";
 /// Emitted when Settings saves a different place: the Work page's pane starts again on it.
 pub(crate) const PLACE_CHANGED: &str = "place_changed";
 
@@ -36,6 +40,26 @@ pub(crate) fn place(conn: &Connection, org: &str) -> Place {
         },
         _ => Place::Mac,
     }
+}
+
+/// The engine's target and label as stored, when both are there and both are valid; anything missing or malformed reads as
+/// none, so a damaged row never points Kinas at a machine nobody chose.
+pub(crate) fn engine_place(conn: &Connection, org: &str) -> Option<(String, String)> {
+    let text = |key: &str| get_setting(conn, org, key).and_then(|v| v.as_str().map(str::to_string));
+    match (text(ENGINE_TARGET_KEY), text(ENGINE_LABEL_KEY)) {
+        (Some(target), Some(label)) if valid_target(&target).is_ok() && valid_label(&label).is_ok() => Some((target, label)),
+        _ => None,
+    }
+}
+
+/// Saves the engine's address after the same validation as the VPS's. Nothing is written unless both are valid. Used by the
+/// tests today and by the cut-over's Settings later.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn save_engine(conn: &Connection, org: &str, target: &str, label: &str) -> Result<(), &'static str> {
+    valid_target(target)?;
+    valid_label(label)?;
+    put_setting(conn, org, ENGINE_TARGET_KEY, &serde_json::json!(target)).map_err(|_| "Could not save the setting.")?;
+    put_setting(conn, org, ENGINE_LABEL_KEY, &serde_json::json!(label)).map_err(|_| "Could not save the setting.")
 }
 
 pub(crate) fn save(conn: &Connection, org: &str, place: &Place) -> Result<(), &'static str> {
@@ -181,5 +205,26 @@ mod tests {
         assert_eq!(place(&conn, org), Place::Mac, "a damaged target reads as this Mac");
         save(&conn, org, &Place::Mac).unwrap();
         assert_eq!(place(&conn, org), Place::Mac);
+    }
+
+    /// Fails if the engine's address skips the validators, or shares the VPS's keys (the Firstmate setting must not move).
+    #[test]
+    fn the_engine_has_its_own_target_and_label_under_the_same_validators() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let conn = store.conn();
+        let org = store.org_id();
+        assert_eq!(engine_place(&conn, org), None);
+        let vps = Place::Vps { target: "captain@203.0.113.24".into(), label: "vps-1".into() };
+        save(&conn, org, &vps).unwrap();
+        assert_eq!(engine_place(&conn, org), None, "the VPS's address is not the engine's");
+        save_engine(&conn, org, "engine@203.0.113.25", "lab").unwrap();
+        assert_eq!(engine_place(&conn, org), Some(("engine@203.0.113.25".into(), "lab".into())));
+        assert_eq!(place(&conn, org), vps, "saving the engine's address left the VPS's alone");
+        assert_eq!(save_engine(&conn, org, "-oProxyCommand=x", "lab"), Err(TARGET_HELP));
+        assert_eq!(save_engine(&conn, org, "engine@h", "Lab"), Err(LABEL_HELP));
+        assert_eq!(engine_place(&conn, org), Some(("engine@203.0.113.25".into(), "lab".into())), "a refused save changes nothing");
+        put_setting(&conn, org, ENGINE_TARGET_KEY, &serde_json::json!("a b")).unwrap();
+        assert_eq!(engine_place(&conn, org), None, "a damaged target reads as none");
     }
 }

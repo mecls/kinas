@@ -31,6 +31,14 @@ export interface EngineReadDeps {
   cache?: Map<string, { key: string; detail: KanbanDetail }>;
 }
 
+/** The events after the Mac's cursor: all of them when it names another epoch (this companion restarted), and the offset always the end. */
+export function eventsAfter(chunk: CrewReading["events"], cursor: { epoch: string; offset: number } | null): CrewReading["events"] {
+  const total = chunk.offset;
+  const from = cursor !== null && cursor.epoch === chunk.epoch ? Math.min(cursor.offset, chunk.items.length) : 0;
+  // `offset` counts every event the companion keeps; `items` holds them all when the reading is stored, so a position in one is a position in the other.
+  return { epoch: chunk.epoch, offset: total, items: chunk.items.slice(from) };
+}
+
 export type BuildResult = { ok: true; reading: CrewReading } | { ok: false; why: string };
 
 const LANE_OF: Record<string, Lane> = { cto: "cto", "pi-local": "pi-local", "pi-cloud": "pi-cloud" };
@@ -153,11 +161,10 @@ export async function buildReading(d: EngineReadDeps): Promise<BuildResult> {
   events.sort((a, b) => a.at - b.at || (a.task < b.task ? -1 : a.task > b.task ? 1 : 0) || a.rank - b.rank || (a.word < b.word ? -1 : a.word > b.word ? 1 : 0));
   const epoch = `e${d.companion.since}`;
   const all = events.slice(-MAX_EVENTS).map(({ rank: _rank, ...e }) => e);
-  const from = d.cursor !== null && d.cursor.epoch === epoch ? Math.min(d.cursor.offset, all.length) : 0;
 
   const reading: CrewReading = {
     v: 1, kind: "kinas-crew", at: now, companion: d.companion, engine: { name: "hermes", ...d.engine }, tasks, workers, decisions,
-    events: { epoch, offset: all.length, items: all.slice(from) }, models: d.models, health: d.health(), allowlist: d.allowlist,
+    events: eventsAfter({ epoch, offset: all.length, items: all }, d.cursor), models: d.models, health: d.health(), allowlist: d.allowlist,
   };
   // The companion judges its own output: a shape the Mac would refuse is refused here, and the engine reads as degraded.
   const checked = parseReading(JSON.stringify(reading));

@@ -11,6 +11,7 @@
 import { readFile } from "node:fs/promises";
 import { focusWorkspace, launchFirstMate, openWorkspace, viewNow } from "./actions.ts";
 import { answersForBundle, deliver } from "./answer.ts";
+import { detectEngine } from "./engine.ts";
 import { chunkSince } from "./factory.ts";
 import { recordSpans } from "./focus.ts";
 import type { Cloud } from "./cloud.ts";
@@ -19,6 +20,8 @@ import type { Herdr } from "./herdr.ts";
 import { install } from "./install.ts";
 import { pairStart, phonesOf } from "./pair.ts";
 import type { Paths } from "./paths.ts";
+import { eventsAfter } from "./reading.ts";
+import { parseReading } from "@kinas/engine-contract";
 import { ledgerSince } from "./run.ts";
 import { checks, folders, type SetupDeps } from "./setup.ts";
 import { validate, type Cursor, type Request } from "./validate.ts";
@@ -81,6 +84,8 @@ async function answer(request: Request, deps: RpcDeps): Promise<RpcResult> {
         reply: {
           v: RPC_VERSION,
           companion: { version: deps.version },
+          // ADR 0041: which engine this companion is, by what is installed here; the Mac refuses an address that is not the one it asked for.
+          engine: detectEngine(deps.paths),
           herdr: herdr === null ? null : { version: herdr },
           // Slice 4: the rows, the client folders already in the projects folders (names only), and the login's name for the
           // linger command the captain runs.
@@ -93,6 +98,8 @@ async function answer(request: Request, deps: RpcDeps): Promise<RpcResult> {
     }
     case "bundle":
       return bundle(deps, request.cursor);
+    case "reading":
+      return reading(deps, request.cursor);
     case "refresh":
       try {
         await deps.readNow();
@@ -178,4 +185,19 @@ async function bundle(deps: RpcDeps, cursor: Cursor | null): Promise<RpcResult> 
   } catch {
     return { reply: { v: RPC_VERSION, error: "bad-reading" }, exit: 1 };
   }
+}
+
+/** The Hermes engine's reading (ADR 0035), only from a companion that is one. The file is the engine loop's last reading; the cursor is the Mac's. */
+async function reading(deps: RpcDeps, cursor: Cursor | null): Promise<RpcResult> {
+  const engine = detectEngine(deps.paths);
+  if (engine !== "hermes") return { reply: { v: RPC_VERSION, error: "refused", why: `this machine is not the Hermes engine (${engine})` }, exit: 2 };
+  let text: string;
+  try {
+    text = await readFile(deps.paths.engineReading, "utf8");
+  } catch {
+    return { reply: { v: RPC_VERSION, engine: "hermes", reading: null }, exit: 0 };
+  }
+  const parsed = parseReading(text);
+  if ("refused" in parsed) return { reply: { v: RPC_VERSION, error: "bad-reading" }, exit: 1 };
+  return { reply: { v: RPC_VERSION, engine: "hermes", reading: { ...parsed, events: eventsAfter(parsed.events, cursor === null ? null : { epoch: cursor.epoch, offset: cursor.offset }) } }, exit: 0 };
 }

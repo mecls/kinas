@@ -13,6 +13,9 @@ import { herdrAt, herdrEnv, type Herdr } from "./herdr.ts";
 import { githubReleases, rootReleases } from "./install.ts";
 import { companionPath, companionPaths, nodeDir, type Paths } from "./paths.ts";
 import { MAX_REQUEST_BYTES, rpc, versionIn } from "./rpc.ts";
+import { detectEngine } from "./engine.ts";
+import { engineLoop } from "./engine-run.ts";
+import { kanbanRunner } from "./kanban.ts";
 import { lastReading, loop, readOnce, type Deps } from "./run.ts";
 import type { SetupDeps } from "./setup.ts";
 import { workerToken, type TokenDeps } from "./tokens.ts";
@@ -146,7 +149,19 @@ async function versionOf(path: string): Promise<string | null> {
 export async function companion(args: string[]): Promise<number> {
   const [sub, ...rest] = args;
   if (sub === "run" && rest.length === 0) {
-    return loop(runDeps(companionPaths()));
+    const paths = companionPaths();
+    // ADR 0041: a companion is one engine by what is installed here. The Hermes one runs its own loop; every other machine runs the loop it always ran.
+    const engine = detectEngine(paths);
+    if (engine === "ambiguous") {
+      process.stderr.write("kinas: this machine has both the Hermes launcher and Firstmate's home; the companion runs neither until one is removed\n");
+      return 75;
+    }
+    if (engine === "hermes") {
+      const home = homedir();
+      const log = (line: string) => process.stderr.write(`${line}\n`);
+      return engineLoop({ paths, version: COMPANION_VERSION, clock: Date.now, log, kanban: kanbanRunner({ bin: paths.hermes, hermesHome: paths.hermesHome, path: companionPath(home, executable) }, home) });
+    }
+    return loop(runDeps(paths));
   }
   if (sub === "rpc" && rest.length === 0) {
     const paths = companionPaths();

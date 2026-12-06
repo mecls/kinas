@@ -15,6 +15,8 @@ export interface Cursor {
 export type Request =
   | { verb: "hello" }
   | { verb: "bundle"; cursor: Cursor | null }
+  // The Hermes engine (ADR 0041): the neutral reading. A Firstmate companion has no such verb and refuses it as unknown.
+  | { verb: "reading"; cursor: Cursor | null }
   | { verb: "refresh" }
   | { verb: "view" }
   | { verb: "launch-first-mate" }
@@ -101,11 +103,12 @@ export function validate(input: unknown): Validated {
       const extra = onlyKeys(input, ["verb"]);
       return extra ? { refused: extra } : { verb: input.verb };
     }
-    case "bundle": {
+    case "bundle":
+    case "reading": {
       const extra = onlyKeys(input, ["verb", "cursor"]);
       if (extra) return { refused: extra };
       const cursor = cursorOf(input.cursor);
-      return typeof cursor === "string" ? { refused: cursor } : { verb: "bundle", cursor };
+      return typeof cursor === "string" ? { refused: cursor } : { verb: input.verb, cursor };
     }
     case "focus-report": {
       const extra = onlyKeys(input, ["verb", "spans"]);

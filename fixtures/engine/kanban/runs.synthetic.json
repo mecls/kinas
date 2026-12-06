@@ -1,0 +1,35 @@
+[
+  {
+    "id": 1,
+    "profile": "pi-local",
+    "status": "blocked",
+    "outcome": "blocked",
+    "started_at": 1796588257,
+    "ended_at": 1796588258,
+    "summary": "Should the check cover docs?",
+    "error": null,
+    "metadata": null,
+    "worker_pid": null,
+    "step_key": null
+  },
+  {
+    "id": 2,
+    "profile": "pi-local",
+    "status": "review",
+    "outcome": "review_requested",
+    "started_at": 1796588260,
+    "ended_at": 1796588261,
+    "summary": "implemented",
+    "error": null,
+    "metadata": {
+      "v": 1,
+      "tests": {
+        "state": "passed",
+        "passed": 12,
+        "failed": 0
+      }
+    },
+    "worker_pid": null,
+    "step_key": null
+  }
+]

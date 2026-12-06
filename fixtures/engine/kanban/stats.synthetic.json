@@ -1,0 +1,17 @@
+{
+  "by_status": {
+    "ready": 2,
+    "review": 1
+  },
+  "by_assignee": {
+    "cto": {
+      "ready": 1
+    },
+    "pi-local": {
+      "ready": 1,
+      "review": 1
+    }
+  },
+  "oldest_ready_age_seconds": 9,
+  "now": 1796588264
+}

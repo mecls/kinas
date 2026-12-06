@@ -1,0 +1,187 @@
+{
+  "task": {
+    "id": "t_b2000002",
+    "title": "impl: licence check",
+    "body": "brief",
+    "assignee": "pi-local",
+    "status": "review",
+    "priority": 0,
+    "tenant": null,
+    "workspace_kind": "worktree",
+    "workspace_path": "/work/example/scratch-repo/.worktrees/x",
+    "branch_name": "wt/x",
+    "project_id": null,
+    "created_by": "user",
+    "created_at": 1796588255,
+    "started_at": 1796588257,
+    "completed_at": null,
+    "result": null,
+    "skills": [],
+    "max_runtime_seconds": 14400,
+    "max_retries": null,
+    "model_override": null,
+    "provider_override": null,
+    "session_id": null,
+    "workflow_template_id": null,
+    "current_step_key": null,
+    "completion_contract": "local-only",
+    "last_failure_error": null
+  },
+  "latest_summary": "implemented",
+  "parents": [],
+  "children": [],
+  "comments": [
+    {
+      "author": "default",
+      "body": "BLOCKED: Should the check cover docs?",
+      "created_at": 1796588258
+    },
+    {
+      "author": "default",
+      "body": "yes, cover docs",
+      "created_at": 1796588259
+    },
+    {
+      "author": "default",
+      "body": "UNBLOCK: answered",
+      "created_at": 1796588259
+    }
+  ],
+  "events": [
+    {
+      "kind": "created",
+      "payload": {
+        "assignee": "pi-local",
+        "status": "ready",
+        "parents": [],
+        "creator_task_id": null,
+        "tenant": null,
+        "workspace_kind": "worktree",
+        "workspace_path": "/work/example/scratch-repo/.worktrees/x",
+        "branch_name": "wt/x",
+        "project_id": null,
+        "skills": null,
+        "goal_mode": null,
+        "model_override": null,
+        "provider_override": null
+      },
+      "created_at": 1796588255,
+      "run_id": null
+    },
+    {
+      "kind": "claimed",
+      "payload": {
+        "lock": "example-host:84958",
+        "expires": 1796589157,
+        "run_id": 1
+      },
+      "created_at": 1796588257,
+      "run_id": 1
+    },
+    {
+      "kind": "heartbeat",
+      "payload": null,
+      "created_at": 1796588258,
+      "run_id": 1
+    },
+    {
+      "kind": "commented",
+      "payload": {
+        "author": "default",
+        "len": 37
+      },
+      "created_at": 1796588258,
+      "run_id": null
+    },
+    {
+      "kind": "blocked",
+      "payload": {
+        "reason": "Should the check cover docs?",
+        "kind": "needs_input",
+        "recurrences": 1,
+        "source_status": "ready"
+      },
+      "created_at": 1796588258,
+      "run_id": 1
+    },
+    {
+      "kind": "commented",
+      "payload": {
+        "author": "default",
+        "len": 15
+      },
+      "created_at": 1796588259,
+      "run_id": null
+    },
+    {
+      "kind": "commented",
+      "payload": {
+        "author": "default",
+        "len": 17
+      },
+      "created_at": 1796588259,
+      "run_id": null
+    },
+    {
+      "kind": "unblocked",
+      "payload": null,
+      "created_at": 1796588259,
+      "run_id": null
+    },
+    {
+      "kind": "claimed",
+      "payload": {
+        "lock": "example-host:85070",
+        "expires": 1796589160,
+        "run_id": 2
+      },
+      "created_at": 1796588260,
+      "run_id": 2
+    },
+    {
+      "kind": "review_requested",
+      "payload": {
+        "summary": "implemented",
+        "implementer": "pi-local",
+        "reviewer": null
+      },
+      "created_at": 1796588261,
+      "run_id": 2
+    }
+  ],
+  "runs": [
+    {
+      "id": 1,
+      "profile": "pi-local",
+      "step_key": null,
+      "status": "blocked",
+      "outcome": "blocked",
+      "summary": "Should the check cover docs?",
+      "error": null,
+      "metadata": null,
+      "worker_pid": null,
+      "started_at": 1796588257,
+      "ended_at": 1796588258
+    },
+    {
+      "id": 2,
+      "profile": "pi-local",
+      "step_key": null,
+      "status": "review",
+      "outcome": "review_requested",
+      "summary": "implemented",
+      "error": null,
+      "metadata": {
+        "v": 1,
+        "tests": {
+          "state": "passed",
+          "passed": 12,
+          "failed": 0
+        }
+      },
+      "worker_pid": null,
+      "started_at": 1796588260,
+      "ended_at": 1796588261
+    }
+  ]
+}

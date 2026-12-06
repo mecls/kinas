@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "@kinas/commands": "workspace:*",
+    "@kinas/engine-contract": "workspace:*",
     "@kinas/factory": "workspace:*",
     "@kinas/store": "workspace:*",
     "@tauri-apps/api": "2.11.1",

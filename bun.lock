@@ -21,6 +21,7 @@
       "name": "@kinas/app",
       "dependencies": {
         "@kinas/commands": "workspace:*",
+        "@kinas/engine-contract": "workspace:*",
         "@kinas/factory": "workspace:*",
         "@kinas/store": "workspace:*",
         "@tauri-apps/api": "2.11.1",
@@ -51,6 +52,7 @@
         "@clack/prompts": "1.8.1",
         "@kinas/commands": "workspace:*",
         "@kinas/context": "workspace:*",
+        "@kinas/engine-contract": "workspace:*",
         "@kinas/factory": "workspace:*",
         "@kinas/store": "workspace:*",
         "ink": "7.1.1",

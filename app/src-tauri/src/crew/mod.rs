@@ -91,6 +91,13 @@ pub async fn crew_snapshot(app: AppHandle) -> Result<CrewSnapshot, CrewError> {
         let home = crew_home(&app);
         let live = app.state::<CrewLive>();
         let store = app.state::<Store>();
+        // The Hermes engine has its own tables and its own read (ADR 0035); the Firstmate path below is not touched.
+        {
+            let conn = store.conn();
+            if engine_read::engine_of(&conn, store.org_id()) == engine_read::Engine::Hermes {
+                return engine_read::snapshot_view_engine(&conn, store.org_id(), now_ms(), None).map_err(|e| CrewError::internal(format!("could not read the crew: {e}")));
+            }
+        }
         let on_vps = matches!(crate::place::place(&store.conn(), store.org_id()), crate::place::Place::Vps { .. });
         // The file check and the collector's memory, before the guard.
         let remote = Remote { installed: live.remote_installed(), running: live.live().first_mate_there(), lanes_on: live.remote_lanes_on() };
@@ -179,6 +186,9 @@ pub async fn crew_task(app: AppHandle, id: String) -> Result<Option<read::CrewTa
         let detail = {
             let store = app.state::<Store>();
             let conn = store.conn();
+            if engine_read::engine_of(&conn, store.org_id()) == engine_read::Engine::Hermes {
+                return engine_read::task_view_engine(&conn, store.org_id(), &id).map_err(|e| CrewError::internal(format!("could not read the task: {e}")));
+            }
             read::task_view(&conn, store.org_id(), &id, now_ms()).map_err(|e| CrewError::internal(format!("could not read the task: {e}")))?
         };
         let Some(mut detail) = detail else { return Ok(None) };

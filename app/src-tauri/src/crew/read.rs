@@ -99,6 +99,9 @@ pub struct TaskRow {
     pub worktree: Option<Touches>,
     /// ADR 0029: a local-only task whose clone's local default branch on the Linux machine moved since its launch.
     pub local_moved: Option<LocalMoved>,
+    /// The Hermes engine's own facts for this task (ADR 0035): None for a Firstmate-era row, and then absent from the JSON.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub engine: Option<crate::crew::engine_read::EngineTaskView>,
 }
 
 #[derive(Debug, Serialize)]
@@ -165,7 +168,7 @@ pub(crate) fn snapshot_view(conn: &Connection, org: &str, now: i64, installed: b
     })
 }
 
-fn reader(conn: &Connection, org: &str) -> rusqlite::Result<ReaderView> {
+pub(crate) fn reader(conn: &Connection, org: &str) -> rusqlite::Result<ReaderView> {
     let found = conn
         .query_row(
             "SELECT state, last_attempt_at, last_success_at, last_error, stale_after_ms, dead_after_ms FROM reader_status WHERE org_id = ?1 AND reader = 'crew'",
@@ -248,6 +251,7 @@ fn task_row(r: &rusqlite::Row) -> rusqlite::Result<TaskRow> {
         ),
         worktree: touches_of(r.get::<_, Option<String>>(14 + STORED_LEN)?.as_deref()).filter(|t| !t.clear()),
         local_moved: local_moved_of(r.get::<_, Option<String>>(15 + STORED_LEN)?.as_deref()),
+        engine: None,
     })
 }
 
@@ -311,6 +315,9 @@ pub struct CrewTaskDetail {
     /// What the command needs and the webview does not see.
     #[serde(skip)]
     pub paths: DetailPaths,
+    /// The Hermes engine's view of the task and its runs; None for a Firstmate-era task, and then absent from the JSON.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub engine: Option<crate::crew::engine_read::EngineDetail>,
 }
 
 /// The stored paths behind the detail's links, resolved by the command outside the guard.
@@ -366,6 +373,7 @@ pub(crate) fn task_view(conn: &Connection, org: &str, id: &str, now: i64) -> rus
         events,
         decisions: decisions(conn, org, Some(id))?,
         paths: DetailPaths { report, worktree, pr_url },
+        engine: None,
     }))
 }
 
@@ -403,6 +411,10 @@ fn state_line(state: &str, source: Option<&str>, detail: Option<&str>) -> String
 /// The one waiting count (§6.12): open decision rows, copied or not. The Crew page, the sidebar, the Inbox and the menu
 /// bar all show this number, and nothing else computes it.
 pub(crate) fn waiting(conn: &Connection, org: &str) -> rusqlite::Result<u32> {
+    // While the engine is Hermes the count is the engine's open decisions; the menu bar and the sidebar read this one number.
+    if crate::crew::engine_read::engine_of(conn, org) == crate::crew::engine_read::Engine::Hermes {
+        return crate::crew::engine_read::waiting(conn, org);
+    }
     conn.query_row("SELECT count(*) FROM crew_decisions WHERE org_id = ?1 AND closed_at IS NULL", params![org], |r| r.get(0))
 }
 
@@ -460,6 +472,9 @@ pub(crate) fn held_pr_number(url: &str) -> Option<u32> {
 
 /// The PR URL a task's held item names, as the mirror stored it; `crew_open_pr` opens it, the webview never sees it.
 pub(crate) fn held_pr_url(conn: &Connection, org: &str, id: &str) -> rusqlite::Result<Option<String>> {
+    if crate::crew::engine_read::engine_of(conn, org) == crate::crew::engine_read::Engine::Hermes {
+        return crate::crew::engine_read::pr_url_of(conn, org, id);
+    }
     Ok(conn
         .query_row("SELECT held_pr_url FROM crew_tasks WHERE org_id = ?1 AND id = ?2", params![org, id], |r| r.get::<_, Option<String>>(0))
         .optional()?

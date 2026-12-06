@@ -1,0 +1,112 @@
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { FakeVps } from "../fake-vps/make.ts";
+
+// A fake Hermes engine for the Crew specs of the new engine (tasks/hermes-pi-redirect, build spec §12 slice 1; ADR 0041): a
+// second stub `ssh` that answers a second target, and the machine behind it — a home holding `.local/bin/kinas` (the CLI this
+// run built) and a companion root with a fake `bin/hermes`, so `detectEngine` says `hermes` exactly as it does on the lab. The
+// fake `hermes` prints the recorded v0.23.6 JSON (fixtures/engine/kanban/) and nothing else; the companion's own loop or its
+// stored reading does the rest. Nothing leaves this Mac, no Hermes runs, and no model is called.
+//
+// The stub is one program for both fake machines (the spec's KINAS_E2E_SSH): it reads the target out of the door's argv and runs the
+// engine stub for the engine's target and the VPS stub (fake-vps/make.ts, unchanged) for every other, so the two identities of
+// ADR 0041 are two targets of one stub, and the `claude` one behaves exactly as before.
+
+const repo = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+const fixtures = join(repo, "fixtures", "engine");
+
+/** The one target the engine's stub answers; made-up names, like the VPS's. */
+export const ENGINE_TARGET = "engine@engine-e2e";
+export const ENGINE_LABEL = "engine-e2e";
+
+export interface FakeEngine {
+  /** The combined stub ssh: KINAS_E2E_SSH. */
+  ssh: string;
+  /** The Hermes companion's root (KINAS_COMPANION_ROOT): state/engine-reading.json, bin/hermes. */
+  root: string;
+  /** Every argv the engine's stub was run with, one line each. */
+  calls: string;
+  /** `KINAS_E2E_ENGINE`: what selects the Hermes engine at start (debug builds only). */
+  env: string;
+}
+
+function script(path: string, body: string) {
+  writeFileSync(path, `#!/bin/sh\n${body}\n`);
+  chmodSync(path, 0o755);
+}
+
+/** Which reading the fake machine holds: the full fixture (every word), the minimal one, or none (the companion has not read yet). */
+export type Held = "full" | "minimal" | "none";
+
+export function makeFakeEngine(dataDir: string, vps: FakeVps | null, opts: { reading?: Held } = {}): FakeEngine {
+  const dir = join(dataDir, "fake-engine");
+  const home = join(dir, "home");
+  const root = join(dir, "companion");
+  const calls = join(dir, "calls.log");
+  const cli = join(repo, "app/src-tauri/binaries/kinas-cli-aarch64-apple-darwin");
+  if (!existsSync(cli)) throw new Error(`the fake engine needs the built CLI at ${cli} (bun run build:cli)`);
+
+  mkdirSync(join(home, ".local", "bin"), { recursive: true });
+  symlinkSync(cli, join(home, ".local", "bin", "kinas"));
+  mkdirSync(join(root, "state"), { recursive: true });
+  mkdirSync(join(root, "bin"), { recursive: true });
+
+  // The recorded Kanban answers the fake Hermes prints, by the exact argument list the companion uses.
+  const world = join(dir, "world");
+  mkdirSync(world, { recursive: true });
+  for (const f of readdirSync(join(fixtures, "kanban"))) copyFileSync(join(fixtures, "kanban", f), join(world, f));
+  script(
+    join(root, "bin", "hermes"),
+    [
+      `W='${world}'`,
+      `case "$*" in`,
+      `  "--version") cat "$W/version.synthetic.txt";;`,
+      `  "kanban list --json") cat "$W/list.synthetic.json";;`,
+      `  "kanban stats --json") cat "$W/stats.synthetic.json";;`,
+      `  "kanban diagnostics --json") cat "$W/diagnostics.synthetic.json";;`,
+      `  "kanban show t_a1000001 --json") cat "$W/show.cto.synthetic.json";;`,
+      `  "kanban show t_b2000002 --json") cat "$W/show.review.synthetic.json";;`,
+      `  "kanban show t_c3000003 --json") cat "$W/show.ready.synthetic.json";;`,
+      `  *) echo "the fake Hermes answers only the recorded calls" >&2; exit 2;;`,
+      `esac`,
+    ].join("\n"),
+  );
+  const held = opts.reading ?? "full";
+  if (held === "full") copyFileSync(join(fixtures, "reading.full.synthetic.json"), join(root, "state", "engine-reading.json"));
+  if (held === "minimal") copyFileSync(join(fixtures, "reading.minimal.synthetic.json"), join(root, "state", "engine-reading.json"));
+
+  const inner = join(dir, "ssh-engine");
+  script(
+    inner,
+    [
+      `echo "ssh $*" >> '${calls}'`,
+      `while [ $# -gt 0 ] && [ "$1" != "--" ]; do shift; done`,
+      `[ "$1" = "--" ] || { echo "ssh: the door's argv has no --" >&2; exit 255; }`,
+      `shift; target=$1; shift`,
+      `[ "$target" = '${ENGINE_TARGET}' ] || { echo "ssh: Could not resolve hostname $target: nodename nor servname provided" >&2; exit 255; }`,
+      `[ -e '${join(dir, "down")}' ] && { echo "ssh: connect to host engine-e2e port 22: Operation timed out" >&2; exit 255; }`,
+      `cd '${home}' || exit 255`,
+      `HOME='${home}' KINAS_COMPANION_ROOT='${root}' exec "$@"`,
+    ].join("\n"),
+  );
+
+  const ssh = join(dir, "ssh");
+  script(
+    ssh,
+    [
+      `t=''; prev=''`,
+      `for a in "$@"; do if [ "$prev" = "--" ]; then t=$a; break; fi; prev=$a; done`,
+      `if [ "$t" = '${ENGINE_TARGET}' ]; then exec '${inner}' "$@"; fi`,
+      vps === null ? `echo "ssh: Could not resolve hostname $t: nodename nor servname provided" >&2; exit 255` : `exec '${vps.ssh}' "$@"`,
+    ].join("\n"),
+  );
+  return { ssh, root, calls, env: `hermes|${ENGINE_TARGET}|${ENGINE_LABEL}` };
+}
+
+/** The fake engine's machine stops answering (`true`) or answers again (`false`) on the stub's next call. */
+export function setEngineDown(dataDir: string, down: boolean): void {
+  const flag = join(dataDir, "fake-engine", "down");
+  if (down) writeFileSync(flag, "");
+  else rmSync(flag, { force: true });
+}

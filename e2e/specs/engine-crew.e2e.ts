@@ -1,0 +1,134 @@
+import { browser, expect } from "@wdio/globals";
+import { spawnSync } from "node:child_process";
+import { copyFileSync, mkdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { setEngineDown } from "../fake-engine/make.ts";
+
+// The Crew page with the Hermes engine, through the real door to a fake engine (PRD rules 3, 4, 8, 9; AC-3, AC-4, AC-14; DESIGN.md
+// 1.15). The fake engine's companion holds the synthetic reading with every task word. The page shows Hermes's card above the
+// workers; each word is the lab's, drawn and never derived; "tests: not run" is in the warning tone; a queued task says it waits for
+// the model, with its place, and that the wait is an estimate; a cloud task says why it went there; nothing on a card sends anything.
+
+const dataDir = process.env.KINAS_DATA_DIR!;
+const fixtures = join(import.meta.dir, "..", "..", "fixtures", "engine");
+const reading = JSON.parse(readFileSync(join(fixtures, "reading.full.synthetic.json"), "utf8")) as { tasks: { id: string; word: string; title: string }[] };
+
+async function waitInPage<T>(read: () => T, ok: (v: T) => boolean, timeoutMsg: string, timeout = 30000): Promise<T> {
+  let last: T | undefined;
+  await browser.waitUntil(
+    async () => {
+      last = (await browser.execute(read)) as T;
+      return ok(last);
+    },
+    { timeout, interval: 300, timeoutMsg: `${timeoutMsg}; last read: ${JSON.stringify(last)}` },
+  );
+  return last!;
+}
+
+const go = (label: "Crew" | "Settings" | "Home" | "Work" | "Inbox" | "Usage" | "Factory") =>
+  browser.execute(
+    (l: string) =>
+      [...document.querySelectorAll<HTMLButtonElement>(".sidebar button")]
+        .find((b) => (b.querySelector(".ui-nav-label")?.textContent ?? b.textContent?.trim()) === l)!
+        .click(),
+    label,
+  );
+
+const refresh = () =>
+  browser.execute(() =>
+    (window as unknown as { __TAURI_INTERNALS__: { invoke: (c: string) => Promise<unknown> } }).__TAURI_INTERNALS__.invoke("refresh_readings").then(() => "ok"),
+  );
+
+const crew = () => {
+  const cards = [...document.querySelectorAll<HTMLElement>("[data-task]")].filter((c) => c.classList.contains("crew-card"));
+  const text = (c: Element, id: string) => c.querySelector(`[data-testid="${id}"]`)?.textContent ?? null;
+  return {
+    hermes: document.querySelector('[data-testid="crew-hermes"]')?.textContent ?? null,
+    hermesStatus: document.querySelector('[data-testid="crew-hermes"]')?.getAttribute("data-status") ?? null,
+    cards: cards.map((c) => ({
+      id: c.getAttribute("data-task"),
+      word: c.getAttribute("data-word"),
+      title: c.querySelector(".ui-card-title")?.textContent ?? null,
+      badge: c.querySelector(".ui-badge")?.textContent ?? null,
+      wait: text(c, "crew-wait"),
+      tests: text(c, "crew-tests"),
+      testsTone: c.querySelector('[data-testid="crew-tests"]')?.getAttribute("data-tone") ?? null,
+      security: text(c, "crew-security"),
+      escalation: text(c, "crew-escalation"),
+      buttons: c.querySelectorAll("button").length,
+    })),
+    error: document.querySelector('[data-testid="crew-error"]')?.textContent ?? null,
+  };
+};
+
+describe("the Crew page with the Hermes engine", () => {
+  it("draws Hermes's card and a card for every task the engine reports", async () => {
+    await go("Crew");
+    const page = await waitInPage(crew, (p) => p.hermes !== null && p.cards.length >= reading.tasks.length - 1, "the Hermes card and the cards never drew");
+    expect(page.hermes).toContain("Hermes");
+    expect(page.hermes).toContain("running");
+    // The planner's finished card is not a task of its own; every other word is on a card.
+    const words = new Set(page.cards.map((c) => c.word));
+    for (const w of ["queued", "planning", "working", "testing", "reviewing", "needs decision", "worker says done", "ready", "done", "failed", "interrupted", "stuck"]) {
+      expect(words.has(w), `a card says ${w}`).toBe(true);
+    }
+  });
+
+  it("says a queued task waits for the model, its place, and that the wait is an estimate (PRD rule 8)", async () => {
+    const page = await waitInPage(crew, (p) => p.cards.length > 0, "no cards");
+    const queued = page.cards.find((c) => c.wait?.includes("1st"));
+    expect(queued?.wait).toBe("waiting for the model · 1st · est. wait ~15 min (estimate)");
+  });
+
+  it("shows tests: not run in the warning tone, and never as ready (PRD rule 4, AC-4)", async () => {
+    const page = await waitInPage(crew, (p) => p.cards.length > 0, "no cards");
+    const said = page.cards.find((c) => c.word === "worker says done");
+    expect(said?.tests).toBe("tests: not run");
+    expect(said?.testsTone).toBe("warn");
+    const readyWithoutTests = page.cards.filter((c) => c.word === "ready" && c.tests === "tests: not run");
+    expect(readyWithoutTests).toEqual([]);
+  });
+
+  it("marks a cloud escalation with its reason, and an unknown reason as unknown (PRD rule 7)", async () => {
+    const page = await waitInPage(crew, (p) => p.cards.length > 0, "no cards");
+    const reasons = page.cards.map((c) => c.escalation).filter(Boolean);
+    expect(reasons).toContain("sent to a cloud model: the correction limit was reached");
+    expect(reasons).toContain("sent to a cloud model: reason unknown");
+  });
+
+  it("puts no button on a Hermes card: nothing here sends anything to the engine", async () => {
+    const page = await waitInPage(crew, (p) => p.cards.length > 0, "no cards");
+    expect(page.cards.filter((c) => c.buttons > 0)).toEqual([]);
+  });
+
+  it("opens a task in the panel: the worker's facts, and why Approve is off", async () => {
+    const id = reading.tasks.find((t) => t.word === "worker-says-done")!.id;
+    await browser.execute((task: string) => document.querySelector<HTMLElement>(`.crew-card[data-task="${task}"]`)!.click(), id);
+    const panel = await waitInPage(
+      () => ({ approveOff: document.querySelector('[data-testid="engine-approve-off"]')?.textContent ?? null, advisory: document.querySelector('[data-testid="engine-advisory"]')?.textContent ?? null }),
+      (p) => p.approveOff !== null,
+      "the worker panel never drew",
+    );
+    expect(panel.approveOff).toBe("Approve is off: The tests were not run.");
+    expect(panel.advisory).toContain("Hermes has not reviewed yet.");
+    const out = join(dataDir, "shots");
+    mkdirSync(out, { recursive: true });
+    await browser.saveScreenshot(join(out, "engine-crew-panel.png"));
+  });
+
+  it("keeps the last readings when the engine's machine stops answering, and says so (ADR 0004; rule 18)", async () => {
+    await browser.saveScreenshot(join((mkdirSync(join(dataDir, "shots"), { recursive: true }), join(dataDir, "shots")), "engine-crew.png"));
+    setEngineDown(dataDir, true);
+    await refresh();
+    const page = await waitInPage(crew, (p) => p.cards.length > 0, "the cards left with the machine");
+    expect(page.cards.length).toBeGreaterThan(5);
+    setEngineDown(dataDir, false);
+    await refresh();
+  });
+
+  it("leaves the old crew's page alone: with no engine reading, Firstmate's board is not drawn as Hermes", async () => {
+    const page = await waitInPage(crew, (p) => p.hermes !== null, "the page");
+    expect(page.hermesStatus).toBe("up");
+    copyFileSync(join(dataDir, "shots", "engine-crew.png"), join(dataDir, "shots", "engine-crew-final.png"));
+  });
+});

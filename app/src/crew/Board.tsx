@@ -3,6 +3,7 @@ import type { CrewTask } from "../api.ts";
 import type { SeatedFolder } from "../shell/folders.ts";
 import { Button, Card, Lane, StatusBadge } from "../ui/index.ts";
 import { BADGE_OF, lanesOf, localMovedLine, metaLine, prLine, reviewLine, worktreeLine } from "./board.ts";
+import { EngineCardLines } from "./EngineParts.tsx";
 
 // The Crew board (build spec §4 Crew page; mockup board.html): composition only. The rules are board.ts's; the lanes,
 // cards and badges are the library's; crew.css says where they sit.
@@ -47,6 +48,7 @@ function TaskCard({
         <StatusBadge state={BADGE_OF[task.word]} />
         <span className="crew-meta">{metaLine(task, now)}</span>
       </div>
+      <EngineCardLines task={task} />
       {pr && <div className="crew-pr">{pr}</div>}
       {review && (
         <div className="crew-review" data-testid="crew-review">

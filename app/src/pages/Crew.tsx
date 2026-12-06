@@ -3,6 +3,7 @@ import { getCrewSettings, type CrewSettings, type CrewSnapshot } from "../api.ts
 import { fleetAsOf, fleetShown } from "../crew/board.ts";
 import { lanesCaption } from "../crew/lanes.ts";
 import { Board } from "../crew/Board.tsx";
+import { HermesCard } from "../crew/EngineParts.tsx";
 import { ToolTable } from "../crew/ToolTable.tsx";
 import { useCleared } from "../crew/useCleared.ts";
 import type { SeatedFolder } from "../shell/folders.ts";
@@ -146,7 +147,7 @@ export function CrewPage({
       {page === "installed" && settings && <StartFirstMate settings={settings} blocked={blocked} />}
       {crew && fleet && (
         <Section>
-          <SectionHeader title="Fleet" caption={fleetCaption(crew)} source="Firstmate's fleet snapshot" />
+          <SectionHeader title={crew.engine ? "Workers" : "Fleet"} caption={fleetCaption(crew)} source={crew.engine ? "the Hermes engine's reading" : "Firstmate's fleet snapshot"} />
           {crew.reader.state === "error" && crew.reader.last_error && (
             <p className="crew-error" data-testid="crew-error">
               Crew: {crew.reader.last_error} · showing the last reading
@@ -162,8 +163,9 @@ export function CrewPage({
                   {line}
                 </p>
               ))}
+          {crew.engine && <HermesCard engine={crew.engine} tasks={tasks} />}
           {tasks.length === 0 ? (
-            <EmptyState>No tasks — ask in the first mate's pane</EmptyState>
+            <EmptyState>{crew.engine ? "No tasks yet" : "No tasks — ask in the first mate's pane"}</EmptyState>
           ) : (
             <Board tasks={tasks} folders={folders} now={crew.now} selected={selected} onSelect={onSelect} onOpenPane={onOpenPane} />
           )}

@@ -7,6 +7,7 @@ import { inboxKey } from "../ui/inboxKeys.ts";
 import { BADGE_OF, lanesOf, localMovedLine, reviewLine, shortCommit, worktreeLine } from "./board.ts";
 import { bareHead, checksOf, detailFailure, detailFor, prDetail, settingsLine, timelineOf, worktreeWord } from "./detail.ts";
 import { ageText, answeredText, copiedText, replyText } from "./inbox.ts";
+import { EnginePanelBody } from "./EngineParts.tsx";
 
 // The right panel's second occupant (build spec §4 Task detail; mockup task-detail.html): what Firstmate reports about
 // one task, read from Rust with `crew_task`, beside the reader in the aside and switched by `hidden` — the reader stays
@@ -116,6 +117,7 @@ export function TaskDetail({
       {shown && !missing && gone && <p className="crew-quiet crew-detail-note" data-testid="crew-detail-gone">No longer in the fleet snapshot</p>}
       {shown && !missing && !gone && (
         <PanelBody>
+          {shown.engine && <EnginePanelBody engine={shown.engine} />}
           <h4>State</h4>
           {shown.state_line && (
             <p>

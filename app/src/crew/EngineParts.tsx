@@ -1,0 +1,121 @@
+import type { CrewTask, EngineHeaderView, EngineTaskView } from "../api.ts";
+import { StatusBadge, Tag } from "../ui/index.ts";
+import { approveOff, correctionsText, escalationText, hermesLine, kindTag, securityTag, testsTag, tokensText, waitText, type Tone } from "./engine.ts";
+
+// The Hermes engine's parts on the Crew page (DESIGN.md 1.15): the details a worker's card shows, Hermes's own card above
+// the lanes, and the worker panel's body. Composition only: the words are engine.ts's and the lab's. Read-only in this slice:
+// no button here sends anything to the engine.
+
+const unknown = (v: string | null) => v ?? "unknown";
+
+function ToneLine({ tag, testid }: { tag: { text: string; tone: Tone } | null; testid: string }) {
+  if (tag === null) return null;
+  return (
+    <div className="crew-engine-line" data-tone={tag.tone} data-testid={testid}>
+      {tag.text}
+    </div>
+  );
+}
+
+/** What a Hermes worker's card adds under its badge line: the model and where it runs, the wait, the tests, the security flag, the escalation. */
+export function EngineCardLines({ task }: { task: CrewTask }) {
+  const e = task.engine;
+  if (!e) return null;
+  const wait = waitText(e);
+  const escalated = escalationText(e);
+  const fix = correctionsText(e.corrections);
+  return (
+    <>
+      <div className="crew-row">
+        <Tag>{kindTag(e)}</Tag>
+        <span className="crew-meta" data-testid="crew-model">
+          {unknown(e.model)}
+        </span>
+      </div>
+      {wait && (
+        <div className="crew-engine-line" data-testid="crew-wait">
+          {wait}
+        </div>
+      )}
+      <ToneLine tag={testsTag(e)} testid="crew-tests" />
+      <ToneLine tag={securityTag(e)} testid="crew-security" />
+      {escalated && (
+        <div className="crew-engine-line" data-testid="crew-escalation">
+          {escalated}
+        </div>
+      )}
+      {fix && <div className="crew-meta">{fix}</div>}
+    </>
+  );
+}
+
+/** Hermes's card, above the lanes: its status, what it is doing, and a quiet line when its sign-in has few days left. */
+export function HermesCard({ engine, tasks }: { engine: EngineHeaderView; tasks: readonly CrewTask[] }) {
+  const line = hermesLine(engine, tasks);
+  return (
+    <section className="crew-hermes" data-testid="crew-hermes" data-status={engine.status}>
+      <div className="crew-row">
+        <span className="crew-hermes-name">Hermes</span>
+        <StatusBadge state={line.badge} />
+        <span className="crew-meta" data-testid="crew-hermes-counts">
+          {line.counts}
+        </span>
+      </div>
+      {line.problem && (
+        <div className="crew-engine-line" data-tone="warn" data-testid="crew-hermes-problem">
+          {line.problem}
+        </div>
+      )}
+      {line.signIn && (
+        <div className="crew-engine-line" data-tone={line.signIn.tone} data-testid="crew-hermes-signin">
+          {line.signIn.text}
+        </div>
+      )}
+    </section>
+  );
+}
+
+const ADVISORY: Record<string, string> = {
+  none: "Hermes has not reviewed yet.",
+  pending: "Hermes's advisory review is running.",
+  consistent: "Hermes (advisory): consistent: the report matches the request.",
+  concerns: "Hermes (advisory): has concerns about the report.",
+};
+
+/** The worker panel's body (PRD §4 Worker detail): the facts in the order the mockup draws them. */
+export function EnginePanelBody({ engine }: { engine: EngineTaskView }) {
+  const off = approveOff(engine);
+  const tests = testsTag(engine);
+  const sec = securityTag(engine);
+  const esc = escalationText(engine);
+  return (
+    <div data-testid="engine-panel">
+      <h4>Worker</h4>
+      <p className="ui-ink2" data-testid="engine-worker">
+        {unknown(engine.model)} · {kindTag(engine)} · {unknown(engine.harness)} · {engine.sandbox === null ? "sandbox unknown" : `sandbox ${engine.sandbox}`}
+      </p>
+      <p className="ui-ink2">{unknown(engine.activity)}</p>
+      {waitText(engine) && <p className="crew-engine-line">{waitText(engine)}</p>}
+      <h4>Tests</h4>
+      <p className="crew-engine-line" data-tone={tests?.tone ?? "warn"} data-testid="engine-tests">
+        {tests?.text ?? "tests: unknown"}
+      </p>
+      <h4>Security checks</h4>
+      <p className="crew-engine-line" data-tone={sec?.tone ?? "ok"} data-testid="engine-security">
+        {sec?.text ?? (engine.security.state === "passed" ? "security: passed" : "security: unknown")}
+      </p>
+      <h4>Review</h4>
+      <p className="ui-ink2" data-testid="engine-advisory">
+        {ADVISORY[engine.advisory] ?? ADVISORY.none}
+      </p>
+      <p className="ui-ink2">
+        {[correctionsText(engine.corrections) ?? "no corrections", esc, tokensText(engine)].filter(Boolean).join(" · ")}
+      </p>
+      {off && (
+        <p className="crew-engine-line" data-tone="warn" data-testid="engine-approve-off">
+          Approve is off: {off}
+        </p>
+      )}
+    </div>
+  );
+}

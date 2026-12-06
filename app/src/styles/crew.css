@@ -175,3 +175,34 @@
 .crew-held {
   color: var(--warn);
 }
+
+/* 1.15, the Hermes engine: a line a card or the panel adds, and Hermes's own card above the lanes. Tokens only. */
+.crew-engine-line {
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+  color: var(--ink-2);
+}
+.crew-engine-line[data-tone="warn"] {
+  color: var(--warn);
+}
+.crew-engine-line[data-tone="danger"] {
+  color: var(--danger);
+}
+.crew-engine-line[data-tone="ok"] {
+  color: var(--ink-2);
+}
+.crew-hermes {
+  display: grid;
+  gap: var(--space-1h);
+  margin-bottom: var(--space-4);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+}
+.crew-hermes[data-status="down"] {
+  border-color: var(--danger);
+}
+.crew-hermes-name {
+  font-weight: 500;
+}

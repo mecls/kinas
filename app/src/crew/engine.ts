@@ -105,7 +105,7 @@ export function hermesLine(h: EngineHeaderView, tasks: readonly CrewTask[]): {
   const needYou = open.filter((t) => t.word === "needs decision").length;
   const counts = open.length === 0 ? "no tasks" : [`${open.length} ${open.length === 1 ? "task" : "tasks"}`, modelWaits > 0 ? `${modelWaits} waiting on the model` : null, needYou > 0 ? `${needYou} waiting on you` : null].filter(Boolean).join(" · ");
   const failing = h.checks.find((c) => !c.ok);
-  const problem = !h.pinned ? `Hermes ${h.version ?? "unknown"} is not the release this Kinas reads` : (failing?.why ?? null);
+  const problem = !h.pinned ? `Hermes ${h.version ?? "unknown"} is not the release this Kinas reads` : failing ? `${failing.id}: ${failing.why ?? "not ok"}` : null;
   const d = h.login_days_left;
   const signIn =
     d === null || d > WARN_DAYS

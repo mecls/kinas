@@ -109,7 +109,7 @@ describe("Hermes's card", () => {
     expect(hermesLine(header({ status: "down" }), []).badge).toBe("not-running");
     const d = hermesLine(header({ status: "degraded", checks: [{ id: "kanban", ok: false, why: "a card could not be read" }] }), []);
     expect(d.badge).toBe("degraded");
-    expect(d.problem).toBe("a card could not be read");
+    expect(d.problem).toBe("kanban: a card could not be read");
   });
   test("the sign-in warns from seven days before, and never says a number it does not know", () => {
     expect(WARN_DAYS).toBe(7);
@@ -118,6 +118,11 @@ describe("Hermes's card", () => {
     expect(hermesLine(header({ login_days_left: 1 }), []).signIn?.text).toBe("Hermes's sign-in expires in 1 day: sign in again");
     expect(hermesLine(header({ login_days_left: 0 }), []).signIn).toEqual({ text: "Hermes's sign-in has expired: sign in again", tone: "danger" });
     expect(hermesLine(header({ login_days_left: null }), []).signIn).toBeNull();
+  });
+  test("a failing check names which check, and one with no reason still says it is not ok", () => {
+    expect(hermesLine(header({ checks: [{ id: "sandbox", ok: false, why: "not proven yet" }] }), []).problem).toBe("sandbox: not proven yet");
+    expect(hermesLine(header({ checks: [{ id: "colibri", ok: false, why: null }] }), []).problem).toBe("colibri: not ok");
+    expect(hermesLine(header({ checks: [{ id: "gateway", ok: true, why: null }] }), []).problem).toBeNull();
   });
   test("a release that is not the pinned one is shown", () => expect(hermesLine(header({ pinned: false, version: "0.24.0" }), []).problem).toBe("Hermes 0.24.0 is not the release this Kinas reads"));
 });

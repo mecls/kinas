@@ -75,3 +75,5 @@ to write ADRs 0034-0040 now. Nothing has been pushed, committed or installed for
 folder's tracked files (`prd.md`, `status.md`, `mockups/`) are uncommitted.
 
 **Next: Slice 1 (the tracer bullet, `build-spec.md` §12), no lab needed.** Before it: the captain's resend of the cut-off part of the 2026-12-06 decision (rest of the GitHub App section and the cloud-isolation choice, A or B in `lab-setup.md`); neither blocks Slice 1.
+
+**Decided 2026-12-06 (captain):** cloud store **option A** (the engine's companion stays off the production cloud until the cut-over is approved; phone features proved against a fake or a separate development deployment); the engine user's GitHub App key is its own, generated at Slice 6; the old account's speed-test files are removed only at its retirement (checklist in private `lab-setup.md`). Slice 1 scope is unchanged.

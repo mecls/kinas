@@ -1,7 +1,7 @@
 // The closed word lists of the engine contract (ADR 0035). A list here, never a free string, is what keeps the cloud
 // summary free of text from code (PRD rule 12): a value outside its list is refused by the parser, not passed through.
 
-export const TASK_WORDS = ["queued", "planning", "working", "waiting-model", "testing", "reviewing", "needs-you", "worker-says-done", "ready", "merged", "closed", "failed", "interrupted", "stuck"] as const;
+export const TASK_WORDS = ["queued", "planning", "working", "waiting-model", "testing", "reviewing", "needs-you", "worker-says-done", "ready", "merged", "closed", "failed", "interrupted", "stuck", "unknown"] as const;
 export type TaskWord = (typeof TASK_WORDS)[number];
 
 export const TESTS_STATES = ["passed", "failed", "not-run", "unknown"] as const;

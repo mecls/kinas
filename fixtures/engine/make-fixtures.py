@@ -70,6 +70,7 @@ shapes = [
     ("failed", {"tests": {"state": "failed", "passed": 10, "failed": 2}, "corrections": 2}),
     ("interrupted", {}),
     ("stuck", {"last_activity_at": 1796585000000}),
+    ("unknown", {"last_activity_at": UNKNOWN, "started_at": None}),
 ]
 tasks = [task(id=f"t_{i:08x}", word=wd, title=f"Task number {i}: {wd}", **over) for i, (wd, over) in enumerate(shapes)]
 tasks.append(task(

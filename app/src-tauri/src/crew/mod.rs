@@ -318,6 +318,14 @@ static RESENDS: std::sync::LazyLock<answer::Resends> = std::sync::LazyLock::new(
 #[tauri::command]
 pub async fn crew_answer(app: AppHandle, task: String, key: String, kind: answer::AnswerKind, text: String) -> Result<AnswerResult, CrewError> {
     tauri::async_runtime::spawn_blocking(move || {
+        // The Firstmate era's answer would write `crew_answers` and speak a verb the engine's companion does not have: the
+        // engine's own `decide` arrives with its slice, and until then nothing is sent and nothing is written.
+        {
+            let store = app.state::<Store>();
+            if engine_read::engine_of(&store.conn(), store.org_id()) == engine_read::Engine::Hermes {
+                return Err(CrewError { code: "engine_not_ready", message: "Answering the Hermes engine isn't built yet".into() });
+            }
+        }
         if let Some((target, label)) = on_vps::vps(&app) {
             let started = std::time::Instant::now();
             let data_dir = app.state::<ReaderControl>().data_dir().to_path_buf();

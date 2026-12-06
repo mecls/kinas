@@ -493,7 +493,11 @@ fn one_line(s: &str) -> String {
 /// One reading, or the one line saying why it is refused. Another version is refused before the shape is looked at, with
 /// one line, and the last good reading stays (ADR 0004).
 pub(crate) fn parse(text: &str) -> Result<NeutralReading, Refused> {
-    let value: serde_json::Value = serde_json::from_str(text).map_err(|_| "the reading is not JSON".to_string())?;
+    parse_value(serde_json::from_str(text).map_err(|_| "the reading is not JSON".to_string())?)
+}
+
+/// `parse` over a document already read, as the envelope's `reading` arrives.
+pub(crate) fn parse_value(value: serde_json::Value) -> Result<NeutralReading, Refused> {
     if let Some(v) = value.as_object().and_then(|o| o.get("v")) {
         let is_ours = v.as_f64() == Some(READING_VERSION as f64);
         if !is_ours {

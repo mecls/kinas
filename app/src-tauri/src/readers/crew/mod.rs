@@ -5,6 +5,7 @@
 
 pub mod bundle;
 pub mod capacity;
+pub(crate) mod engine;
 pub mod gh;
 mod guard;
 pub mod ledger;
@@ -361,6 +362,10 @@ fn first_answer(app: &AppHandle, started_at: i64, seen: &mut bool, view: Option<
 /// One cycle: the snapshot, the parse, Herdr's view, the write, the log line, `crew_changed`. Returns whether the
 /// snapshot succeeded.
 fn cycle(app: &AppHandle, home: &Path, started_at: i64, first_answer_seen: &mut bool, memo: &mut Memo) -> bool {
+    // The Hermes engine (ADR 0035): its own reading, its own tables; nothing below runs while it is the engine.
+    if engine::is_hermes(app) {
+        return engine::cycle_engine(app);
+    }
     // With the agents on a VPS (ADR 0024), the crew is read there, through the one door, and nothing here runs.
     let place = {
         let store = app.state::<Store>();

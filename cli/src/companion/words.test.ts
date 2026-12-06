@@ -10,7 +10,7 @@ const NOW = 1_796_600_000_000;
 const MIN = 60_000;
 
 const card = (over: Partial<KanbanCard> = {}): KanbanCard => ({
-  id: "t_0a1b2c3d", title: "A task", body: "", assignee: "pi-local", status: "ready", priority: 0, created_at: NOW - 60 * MIN, started_at: null, completed_at: null,
+  id: "t_0a1b2c3d", title: "A task", body: "", assignee: "pi-local", tenant: "scratch-repo", status: "ready", priority: 0, created_at: NOW - 60 * MIN, started_at: null, completed_at: null,
   workspace_kind: "worktree", branch_name: null, max_runtime_seconds: null, model_override: null, provider_override: null, completion_contract: "local-only", last_failure_error: null, ...over,
 });
 const run = (over: Partial<KanbanRun> = {}): KanbanRun => ({ id: 1, profile: "pi-local", status: "running", outcome: null, started_at: NOW - 30 * MIN, ended_at: null, summary: null, error: null, metadata: null, worker_pid: null, ...over });

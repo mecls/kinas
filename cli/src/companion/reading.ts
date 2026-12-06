@@ -1,0 +1,167 @@
+// The Hermes engine's reading (ADR 0035): Kanban's own JSON, the runner's status files and the lab's health, joined into one
+// `kinas-crew.v1` object and parsed by the contract before it is served, so a Hermes release that changes a field is caught
+// here, on the lab, and the Mac never sees it. Every free-text field passes `scrub`. A task's word comes from `taskWord` and
+// nowhere else. What cannot be told is the word `unknown`.
+
+import {
+  parseReading, parseRunnerMetadata, type CrewReading, type DecisionOut, type EngineCheck, type EngineInfo, type EventOut, type EventWord, type Known, type Lane, type ModelOut,
+  type RunnerMetadata, type RunnerStatus, type TaskOut, type WorkerOut,
+} from "@kinas/engine-contract";
+import { latestBlock, normalizeCard, normalizeShow, type Block, type Kanban, type KanbanCard, type KanbanDetail } from "./kanban.ts";
+import { queuePosition, waitEstimate } from "./queue.ts";
+import { isShown, taskWord } from "./words.ts";
+
+export interface EngineReadDeps {
+  kanban: Kanban;
+  now: () => number;
+  companion: { version: string; since: number; heartbeat_at: number };
+  /** The runner's status for a lane, or null when there is none. */
+  runner: (lane: Lane) => RunnerStatus | null;
+  modelBusy: () => Known<boolean>;
+  health: () => CrewReading["health"];
+  engine: Omit<EngineInfo, "name">;
+  models: ModelOut[];
+  allowlist: string[];
+  /** Seconds the last few local tasks took, for the wait estimate. */
+  recentTaskSeconds: number[];
+  scrub: (text: string) => string;
+  /** The Mac's cursor into the events, or null. */
+  cursor: { epoch: string; offset: number } | null;
+  /** Full cards by id, kept between readings so a finished card is not asked for again; absent, every card is asked for each time. */
+  cache?: Map<string, { key: string; detail: KanbanDetail }>;
+}
+
+export type BuildResult = { ok: true; reading: CrewReading } | { ok: false; why: string };
+
+const LANE_OF: Record<string, Lane> = { cto: "cto", "pi-local": "pi-local", "pi-cloud": "pi-cloud" };
+const MAX_EVENTS = 2_000;
+const DAY = 86_400_000;
+
+/** A finished card changes no more; a card another status or time is asked for again. A planner's card, whose children grow, and a running one are always asked for. */
+const cacheKey = (c: KanbanCard) => `${c.status}|${c.started_at}|${c.completed_at}`;
+const always = (c: KanbanCard) => c.status === "running" || (c.assignee === "cto" && (c.status === "ready" || c.status === "blocked"));
+
+function metaOf(d: KanbanDetail): RunnerMetadata | null {
+  for (const r of [...d.runs].sort((a, b) => b.id - a.id)) {
+    if (r.metadata === null || r.metadata === undefined) continue;
+    const m = parseRunnerMetadata(r.metadata);
+    return "refused" in m ? null : m;
+  }
+  return null;
+}
+
+const cap = (s: string, n: number) => (s.length > n ? s.slice(0, n) : s);
+
+export async function buildReading(d: EngineReadDeps): Promise<BuildResult> {
+  const now = d.now();
+  const list = await d.kanban.run({ call: "list" });
+  if (!list.ok || !("json" in list) || !Array.isArray(list.json)) return { ok: false, why: "Kanban's list could not be read" };
+  const cards: KanbanCard[] = [];
+  for (const raw of list.json) {
+    const c = normalizeCard(raw);
+    if ("refused" in c) return { ok: false, why: c.refused };
+    cards.push(c);
+  }
+
+  const details = new Map<string, KanbanDetail>();
+  for (const c of cards) {
+    if (c.status === "archived" || (c.status === "done" && c.completed_at !== null && now - c.completed_at > 7 * DAY)) continue;
+    const key = cacheKey(c);
+    const hit = d.cache?.get(c.id);
+    if (hit && hit.key === key && !always(c)) {
+      details.set(c.id, hit.detail);
+      continue;
+    }
+    const shown = await d.kanban.run({ call: "show", id: c.id });
+    if (!shown.ok || !("json" in shown)) return { ok: false, why: "a card could not be read" };
+    const detail = normalizeShow(shown.json);
+    if ("refused" in detail) return { ok: false, why: detail.refused };
+    details.set(c.id, detail);
+    d.cache?.set(c.id, { key, detail });
+  }
+
+  const tasks: TaskOut[] = [];
+  const workers: WorkerOut[] = [];
+  const decisions: DecisionOut[] = [];
+  const events: (EventOut & { rank: number })[] = [];
+  const busy = d.modelBusy();
+  const runners = new Map<Lane, RunnerStatus | null>();
+  const runnerFor = (lane: Lane) => {
+    if (!runners.has(lane)) runners.set(lane, d.runner(lane));
+    return runners.get(lane) ?? null;
+  };
+
+  for (const card of cards) {
+    const lane = card.assignee === null ? undefined : LANE_OF[card.assignee];
+    const detail = details.get(card.id) ?? null;
+    if (lane === undefined || detail === null || !isShown(card, detail)) continue;
+    const project = card.tenant ?? "unknown";
+    const meta = metaOf(detail);
+    const runner = runnerFor(lane);
+    const word = taskWord({ card, detail, meta, runner, model_busy: busy, now });
+    const holds = runner !== null && runner.task === card.id;
+    const position = word === "queued" ? queuePosition(cards, card.id) : null;
+    const lastEvent = detail.events.reduce((m, e) => Math.max(m, e.at), 0);
+    const runStart = detail.runs.find((r) => r.profile === "pi-cloud")?.started_at ?? null;
+    const escalated = lane === "pi-cloud" && detail.runs.some((r) => r.profile === "pi-local");
+    const title = cap(d.scrub(card.title).trim(), 200) || "untitled";
+
+    tasks.push({
+      id: card.id, project, title, word, lane, kind: lane === "pi-local" ? "local" : "cloud",
+      queue_position: position, wait_estimate_s: position === null ? null : waitEstimate(position, d.recentTaskSeconds),
+      started_at: card.started_at, ended_at: card.completed_at,
+      last_activity_at: holds ? (runner!.last_event_at ?? runner!.heartbeat_at) : lastEvent > 0 ? lastEvent : "unknown",
+      pr: meta?.pr ? { url: meta.pr.url, number: meta.pr.number, checks_total: 0, checks_failed: 0 } : null,
+      tests: meta ? { state: meta.tests.state, passed: meta.tests.passed ?? "unknown", failed: meta.tests.failed ?? "unknown" } : { state: "unknown", passed: "unknown", failed: "unknown" },
+      security: meta ? { state: meta.security.state, findings: meta.security.findings } : { state: "unknown", findings: "unknown" },
+      advisory: "none",
+      corrections: detail.runs.filter((r) => parseRunnerMetadata(r.metadata) && (parseRunnerMetadata(r.metadata) as RunnerMetadata).trigger === "correction").length,
+      escalation: escalated ? { reason: "unknown", at: runStart ?? now } : null,
+      tokens: meta ? { in: meta.tokens.in ?? "unknown", out: meta.tokens.out ?? "unknown", source: meta.tokens.source } : { in: "unknown", out: "unknown", source: "unknown" },
+    });
+
+    const open = detail.runs.find((r) => r.ended_at === null);
+    if (card.status === "running" && open && lane !== "cto") {
+      workers.push({
+        run_id: open.id, task: card.id, model: card.model_override ?? meta?.model ?? "unknown", kind: lane === "pi-local" ? "local" : "cloud",
+        harness: meta ? `pi ${meta.harness.version}` : "unknown", sandbox: meta?.sandbox.kind ?? "unknown",
+        status: !holds ? "claimed" : runner!.phase === "waiting-model" ? "waiting-model" : runner!.phase === "claimed" || runner!.phase === "idle" ? "claimed" : "working",
+        worktree: meta?.worktree ?? "unknown", activity: holds && runner!.activity ? cap(d.scrub(runner!.activity), 300) : "unknown", started_at: open.started_at, ended_at: null,
+      });
+    }
+
+    const block: Block | null = latestBlock(detail);
+    if (block) decisions.push({ task: card.id, key: block.key, kind: "question", summary: cap(d.scrub(block.reason), 2000) || "A worker has a question", opened_at: block.at });
+    else if (word === "ready") decisions.push({ task: card.id, key: "ready", kind: "ready-to-merge", summary: "A pull request is ready to merge", opened_at: meta?.ended_at ?? card.completed_at ?? now });
+    else if (word === "failed") decisions.push({ task: card.id, key: "failed", kind: "failed-needs-you", summary: "A task failed and needs you", opened_at: meta?.ended_at ?? card.completed_at ?? now });
+
+    for (const e of detail.events) {
+      const make = (w: EventWord, value: number | null = null, rank = 0) => events.push({ task: card.id, project, word: w, at: e.at, value, rank });
+      if (e.kind === "created" && lane === "cto") make("submitted");
+      else if (e.kind === "claimed") make("claimed");
+      else if (e.kind === "blocked") make("held");
+      else if (e.kind === "unblocked") make("answered");
+      else if (e.kind === "review_requested" && meta) {
+        make(meta.tests.state === "passed" ? "tests-passed" : meta.tests.state === "failed" ? "tests-failed" : "tests-not-run", meta.tests.state === "passed" ? meta.tests.passed : meta.tests.state === "failed" ? meta.tests.failed : null);
+        if (word === "ready") make("ready", null, 1);
+      } else if (e.kind === "completed") make(meta?.pr ? "merged" : "closed");
+      else if (e.kind === "gave_up" || e.kind === "timed_out") make("failed");
+      else if (e.kind === "crashed") make("interrupted");
+    }
+  }
+
+  events.sort((a, b) => a.at - b.at || (a.task < b.task ? -1 : a.task > b.task ? 1 : 0) || a.rank - b.rank || (a.word < b.word ? -1 : a.word > b.word ? 1 : 0));
+  const epoch = `e${d.companion.since}`;
+  const all = events.slice(-MAX_EVENTS).map(({ rank: _rank, ...e }) => e);
+  const from = d.cursor !== null && d.cursor.epoch === epoch ? Math.min(d.cursor.offset, all.length) : 0;
+
+  const reading: CrewReading = {
+    v: 1, kind: "kinas-crew", at: now, companion: d.companion, engine: { name: "hermes", ...d.engine }, tasks, workers, decisions,
+    events: { epoch, offset: all.length, items: all.slice(from) }, models: d.models, health: d.health(), allowlist: d.allowlist,
+  };
+  // The companion judges its own output: a shape the Mac would refuse is refused here, and the engine reads as degraded.
+  const checked = parseReading(JSON.stringify(reading));
+  return "refused" in checked ? { ok: false, why: `the reading failed its own contract: ${checked.refused}` } : { ok: true, reading: checked };
+}
+
+export type { EngineCheck };

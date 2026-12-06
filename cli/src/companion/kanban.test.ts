@@ -32,10 +32,11 @@ describe("the cards, as Hermes v0.23.6 prints them (recorded, made-up names)", (
   test("every card normalizes, with times in milliseconds", () => {
     const out = cards.map((c) => normalizeCard(c));
     for (const c of out) expect(c, JSON.stringify(c)).not.toHaveProperty("refused");
-    const first = out[0] as { id: string; status: string; assignee: string | null; created_at: number };
+    const first = out[0] as { id: string; status: string; assignee: string | null; tenant: string | null; created_at: number };
     expect(first.id).toBe("t_a1000001");
     expect(first.status).toBe("ready");
     expect(first.assignee).toBe("cto");
+    expect(first.tenant).toBeNull();
     expect(first.created_at).toBe(1796588255 * 1000);
   });
   test("a card's workspace path never leaves the normalizer: it has no field for it", () => {

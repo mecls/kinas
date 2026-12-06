@@ -1,0 +1,173 @@
+import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { parseReading, type RunnerMetadata, type RunnerStatus } from "@kinas/engine-contract";
+import type { Kanban, KanbanCall, KanbanResult } from "./kanban.ts";
+import { buildReading, type EngineReadDeps } from "./reading.ts";
+import { scrub } from "./scrub.ts";
+
+const FIX = join(import.meta.dir, "..", "..", "..", "fixtures", "engine", "kanban");
+const fx = (f: string) => JSON.parse(readFileSync(join(FIX, f), "utf8"));
+const NOW = 1_796_588_400_000;
+
+/** A Kanban whose answers are the recorded ones, or the test's own. */
+function fakeKanban(over: { list?: unknown; show?: Record<string, unknown>; fail?: KanbanCall["call"] } = {}): Kanban {
+  const shows: Record<string, unknown> = { t_a1000001: fx("show.cto.synthetic.json"), t_b2000002: fx("show.review.synthetic.json"), t_c3000003: fx("show.ready.synthetic.json"), ...over.show };
+  return {
+    async run(call): Promise<KanbanResult> {
+      if (over.fail === call.call) return { ok: false, why: "failed" };
+      if (call.call === "list") return { ok: true, json: over.list ?? fx("list.synthetic.json") };
+      if (call.call === "show") return call.id in shows ? { ok: true, json: shows[call.id] } : { ok: false, why: "failed" };
+      return { ok: false, why: "failed" };
+    },
+  };
+}
+
+const goodMeta: RunnerMetadata = {
+  v: 1, branch: "wt/x", head_sha: "a".repeat(40), pr: { url: "https://github.com/example-owner/scratch-repo/pull/8", number: 8 },
+  tests: { state: "passed", passed: 12, failed: 0, command_id: "bun-test" }, security: { state: "passed", checks: ["plants"], findings: 0 }, tested_sha: "a".repeat(40), trigger: "initial",
+  diff: { files: 1, added: 1, removed: 0 }, model: "local-default", kind: "local", thinking: "off", harness: { name: "pi", version: "0.85.1" }, sandbox: { kind: "bwrap", proven_at: NOW - 3_600_000 },
+  tokens: { in: 100, out: 50, source: "reported" }, worktree: "wt-x", started_at: NOW - 600_000, ended_at: NOW - 60_000,
+};
+/** The review fixture's second run holds a short report; this puts a full one there. */
+/** The recorded list, with the given cards changed as the test needs: the list is the fresh truth about a card's status and project. */
+function listWith(changes: Record<string, Record<string, unknown>>) {
+  return fx("list.synthetic.json").map((c: { id: string }) => ({ ...c, ...(changes[c.id] ?? {}) }));
+}
+function withMeta(meta: unknown) {
+  const show = fx("show.review.synthetic.json");
+  show.task.tenant = "scratch-repo";
+  show.runs[1].metadata = meta;
+  return show;
+}
+
+const deps = (over: Partial<EngineReadDeps> = {}): EngineReadDeps => ({
+  kanban: fakeKanban(), now: () => NOW, companion: { version: "0.1.0", since: NOW - 3_600_000, heartbeat_at: NOW },
+  runner: () => null, modelBusy: () => false, health: () => ({ ram_used_pct: 41, cpu_pct: 12, gpu: "Example GPU", model_busy: false }),
+  engine: { version: "0.23.6", pinned: true, status: "up", login_days_left: 20, checks: [] }, models: [], allowlist: ["scratch-repo", "kinas"],
+  recentTaskSeconds: [], scrub, cursor: null, ...over,
+});
+
+describe("the reading is built from Kanban's own JSON, and validated by the contract before it is served (ADR 0035)", () => {
+  test("recorded cards become tasks, and the output parses as kinas-crew.v1", async () => {
+    const r = await buildReading(deps());
+    if (!r.ok) throw new Error(r.why);
+    expect(parseReading(JSON.stringify(r.reading))).not.toHaveProperty("refused");
+    expect(r.reading.tasks.map((t) => [t.id, t.word])).toEqual([["t_b2000002", "reviewing"], ["t_c3000003", "queued"], ["t_a1000001", "planning"]].sort() as never);
+  });
+
+  test("a card's project is its tenant; a card without one is shown as unknown, never guessed", async () => {
+    const r = await buildReading(deps({ kanban: fakeKanban({ list: listWith({ t_b2000002: { tenant: "scratch-repo" } }), show: { t_b2000002: withMeta(null) } }) }));
+    if (!r.ok) throw new Error(r.why);
+    const by = Object.fromEntries(r.reading.tasks.map((t) => [t.id, t.project]));
+    expect(by.t_b2000002).toBe("scratch-repo");
+    expect(by.t_c3000003).toBe("unknown");
+  });
+
+  test("a full report in a review run makes the task ready, with the report's tests, pull request and tokens", async () => {
+    const r = await buildReading(deps({ kanban: fakeKanban({ list: listWith({ t_b2000002: { tenant: "scratch-repo" } }), show: { t_b2000002: withMeta(goodMeta) } }) }));
+    if (!r.ok) throw new Error(r.why);
+    const t = r.reading.tasks.find((x) => x.id === "t_b2000002")!;
+    expect(t.word).toBe("ready");
+    expect(t.tests).toEqual({ state: "passed", passed: 12, failed: 0 });
+    expect(t.pr).toEqual({ url: "https://github.com/example-owner/scratch-repo/pull/8", number: 8, checks_total: 0, checks_failed: 0 });
+    expect(t.tokens).toEqual({ in: 100, out: 50, source: "reported" });
+    expect(r.reading.decisions.find((d) => d.task === "t_b2000002")).toMatchObject({ kind: "ready-to-merge", key: "ready" });
+  });
+
+  test("a report that is refused by the contract is no report: the task is reviewing and its tests are unknown, never invented", async () => {
+    const bad = { ...goodMeta, tests: { state: "passed", passed: null, failed: null, command_id: "x" } };
+    const r = await buildReading(deps({ kanban: fakeKanban({ list: listWith({ t_b2000002: { tenant: "scratch-repo" } }), show: { t_b2000002: withMeta(bad) } }) }));
+    if (!r.ok) throw new Error(r.why);
+    const t = r.reading.tasks.find((x) => x.id === "t_b2000002")!;
+    expect(t.word).toBe("reviewing");
+    expect(t.tests.state).toBe("unknown");
+    expect(t.pr).toBeNull();
+  });
+
+  test("a worker's question is a decision, keyed by its block, with its words scrubbed", async () => {
+    const show = fx("show.blocked.synthetic.json");
+    show.task.tenant = "scratch-repo";
+    show.events.find((e: { kind: string }) => e.kind === "blocked").payload.reason = "Is /home/example-user/secret/app.ts in scope on branch fm/readme-files?";
+    const r = await buildReading(deps({ kanban: fakeKanban({ list: listWith({ t_b2000002: { status: "blocked", tenant: "scratch-repo" } }), show: { t_b2000002: show } }) }));
+    if (!r.ok) throw new Error(r.why);
+    const d = r.reading.decisions.find((x) => x.task === "t_b2000002")!;
+    expect(d.kind).toBe("question");
+    expect(d.key).toBe("b1-1796588258");
+    expect(d.summary).not.toContain("/home/example-user");
+    expect(d.summary).not.toContain("fm/readme-files");
+    expect(r.reading.tasks.find((x) => x.id === "t_b2000002")!.word).toBe("needs-you");
+  });
+
+  test("a title with a path or a branch is scrubbed before it is a title", async () => {
+    const list = fx("list.synthetic.json");
+    list[2].title = "Fix /home/example-user/app/src/pay.ts on branch fm/pay-fix";
+    const r = await buildReading(deps({ kanban: fakeKanban({ list }) }));
+    if (!r.ok) throw new Error(r.why);
+    const t = r.reading.tasks.find((x) => x.id === "t_c3000003")!;
+    expect(t.title).not.toContain("/home/example-user");
+    expect(t.title).not.toContain("fm/pay-fix");
+  });
+
+  test("a planner's card that has split into children is not a task; its children are", async () => {
+    const root = fx("show.cto.synthetic.json");
+    root.children = ["t_c3000003"];
+    root.task.status = "done";
+    const list = fx("list.synthetic.json");
+    list[0].status = "done";
+    const r = await buildReading(deps({ kanban: fakeKanban({ list, show: { t_a1000001: root } }) }));
+    if (!r.ok) throw new Error(r.why);
+    expect(r.reading.tasks.map((t) => t.id)).not.toContain("t_a1000001");
+  });
+
+  test("the line: the ready local cards have places, and the estimate waits for three samples", async () => {
+    const none = await buildReading(deps());
+    if (!none.ok) throw new Error(none.why);
+    const q = none.reading.tasks.find((t) => t.id === "t_c3000003")!;
+    expect([q.word, q.queue_position, q.wait_estimate_s]).toEqual(["queued", 1, null]);
+    const some = await buildReading(deps({ recentTaskSeconds: [600, 900, 1200] }));
+    if (!some.ok) throw new Error(some.why);
+    expect(some.reading.tasks.find((t) => t.id === "t_c3000003")!.wait_estimate_s).toBe(900);
+  });
+
+  test("a running card takes its word from the runner's status and the model's state", async () => {
+    const show = fx("show.review.synthetic.json");
+    show.task.status = "running";
+    show.task.tenant = "scratch-repo";
+    show.runs[1].ended_at = null;
+    show.runs[1].status = "running";
+    const list = listWith({ t_b2000002: { status: "running", tenant: "scratch-repo" } });
+    const runner = (lane: string): RunnerStatus | null =>
+      lane === "pi-local" ? { v: 1, lane: "pi-local", task: "t_b2000002", phase: "working", last_event_at: NOW - 30 * 60_000, heartbeat_at: NOW - 10_000, activity: "editing a file" } : null;
+    const busy = await buildReading(deps({ kanban: fakeKanban({ list, show: { t_b2000002: show } }), runner, modelBusy: () => true }));
+    const idle = await buildReading(deps({ kanban: fakeKanban({ list, show: { t_b2000002: show } }), runner, modelBusy: () => false }));
+    if (!busy.ok || !idle.ok) throw new Error("not built");
+    expect(busy.reading.tasks.find((t) => t.id === "t_b2000002")!.word).toBe("working");
+    expect(idle.reading.tasks.find((t) => t.id === "t_b2000002")!.word).toBe("stuck");
+    expect(busy.reading.workers[0]).toMatchObject({ task: "t_b2000002", status: "working", activity: "editing a file" });
+  });
+
+  test("when Kanban's answer is not what this build reads, the engine is degraded and no reading is made (the last one stays)", async () => {
+    const list = fx("list.synthetic.json");
+    list[0].status = "levitating";
+    const r = await buildReading(deps({ kanban: fakeKanban({ list }) }));
+    expect(r).toMatchObject({ ok: false });
+    const down = await buildReading(deps({ kanban: fakeKanban({ fail: "list" }) }));
+    expect(down).toMatchObject({ ok: false });
+  });
+
+  test("events: what happened, in the Factory's words, after the Mac's cursor", async () => {
+    const kan = () => fakeKanban({ list: listWith({ t_b2000002: { tenant: "scratch-repo" } }), show: { t_b2000002: withMeta(goodMeta) } });
+    const all = await buildReading(deps({ kanban: kan() }));
+    if (!all.ok) throw new Error(all.why);
+    const words = all.reading.events.items.map((e) => e.word);
+    expect(words).toContain("claimed");
+    expect(words).toContain("held");
+    expect(words).toContain("answered");
+    expect(words).toContain("tests-passed");
+    const from = await buildReading(deps({ kanban: kan(), cursor: { epoch: all.reading.events.epoch, offset: all.reading.events.offset - 1 } }));
+    if (!from.ok) throw new Error(from.why);
+    expect(from.reading.events.items).toHaveLength(1);
+    expect(from.reading.events.offset).toBe(all.reading.events.offset);
+  });
+});

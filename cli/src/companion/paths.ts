@@ -48,6 +48,15 @@ export interface Paths {
   releases: string | null;
   /** The test root itself, so a write that would leave it is refused; null on a machine. */
   root: string | null;
+  // The Hermes engine (ADR 0041): every path is the executing user's own, derived from its home; a test root holds them all.
+  /** The pinned launcher: `~/.local/bin/hermes` (a link the engine's installer makes), `KINAS_HERMES_BIN` on a machine that names another. Its presence is what makes this companion the Hermes one. */
+  hermes: string;
+  /** Hermes's own home folder for this user: `~/.hermes`, or `KINAS_HERMES_HOME`. */
+  hermesHome: string;
+  /** The latest neutral reading, replaced whole by the engine's loop and served by `rpc reading`. */
+  engineReading: string;
+  /** The runner's live state, one `<lane>.status.json` per lane. */
+  runnerDir: string;
   // The answer path (ADRs 0026–0027). Under a test root each is inside it.
   /** The first mate's relay instruction, passed at launch: ~/.local/share/kinas/first-mate-relay.md. */
   relayInstruction: string;
@@ -116,8 +125,11 @@ export function companionPaths(env: Record<string, string | undefined> = process
         managedSettings: "/etc/claude-code/managed-settings.json",
         tmp: "/tmp",
       };
+  const engine = root
+    ? { hermes: join(root, "bin", "hermes"), hermesHome: join(root, "hermes-home") }
+    : { hermes: env.KINAS_HERMES_BIN || join(home, ".local", "bin", "hermes"), hermesHome: env.KINAS_HERMES_HOME || join(home, ".hermes") };
   const projectsProblem = config?.problem ?? null;
-  return { state, home: fm, reading: join(state, "reading.json"), herdr, projectRoots, projectsNamed: named, projectsProblem, claude, ...setup, ...answerPath, workers: join(state, "workers") };
+  return { state, home: fm, reading: join(state, "reading.json"), ...engine, engineReading: join(state, "engine-reading.json"), runnerDir: join(state, "runner"), herdr, projectRoots, projectsNamed: named, projectsProblem, claude, ...setup, ...answerPath, workers: join(state, "workers") };
 }
 
 /**

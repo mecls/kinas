@@ -89,6 +89,8 @@ export interface KanbanCard {
   title: string;
   body: string;
   assignee: string | null;
+  /** The project, by Kinas's own convention: every card carries its project's name as its tenant (the allow-list is checked against it). */
+  tenant: string | null;
   status: KanbanStatus;
   priority: number;
   created_at: number;
@@ -190,6 +192,7 @@ export function normalizeCard(raw: unknown): KanbanCard | Refusal {
       title: reqStr(raw, "title", 500),
       body: optStr(raw, "body", 20_000) ?? "",
       assignee: optStr(raw, "assignee", 100),
+      tenant: optStr(raw, "tenant", 100),
       status: status as KanbanStatus,
       priority: optNum(raw, "priority") ?? 0,
       created_at: ms(reqNum(raw, "created_at")),

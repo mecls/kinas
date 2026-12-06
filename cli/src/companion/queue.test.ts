@@ -3,7 +3,7 @@ import type { KanbanCard } from "./kanban.ts";
 import { queuePosition, waitEstimate } from "./queue.ts";
 
 const card = (id: string, over: Partial<KanbanCard> = {}): KanbanCard => ({
-  id, title: id, body: "", assignee: "pi-local", status: "ready", priority: 0, created_at: 1_000, started_at: null, completed_at: null, workspace_kind: null, branch_name: null,
+  id, title: id, body: "", assignee: "pi-local", tenant: null, status: "ready", priority: 0, created_at: 1_000, started_at: null, completed_at: null, workspace_kind: null, branch_name: null,
   max_runtime_seconds: null, model_override: null, provider_override: null, completion_contract: null, last_failure_error: null, ...over,
 });
 

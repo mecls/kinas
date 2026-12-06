@@ -259,7 +259,7 @@ Each component exists once in `app/src/ui/` and is used by name. An agent that n
 | Component | Stories |
 |---|---|
 | Button | primary, secondary, text, hint, disabled |
-| StatusBadge | queued, working, blocked, red, done, stale, dead, decision, pr, review, ready, failed, paused, unknown, gone, counted |
+| StatusBadge | queued, working, blocked, red, done, stale, dead, decision, pr, review, ready, failed, paused, unknown, gone, planning, testing, reviewing, interrupted, stuck, worker-says-done, running, not-running, degraded, counted |
 | HealthBadge | installed, below-floor, missing, optional, signed-in, not-signed-in |
 | Dot | solid, ring, cross |
 | Chip | cat-1, cat-2, cat-3, cat-4, cat-5, cat-6 |
@@ -294,7 +294,7 @@ Each component exists once in `app/src/ui/` and is used by name. An agent that n
 | SettingsRow | rows |
 | LineCounts | modified, added, deleted |
 
-(1.15, planned; each joins the table above when its story is built, never before: the table is held equal to the stories as built.) StatusBadge: planning, testing, reviewing, interrupted, stuck, worker-says-done, queued-waiting-for-model. Tag: local, cloud, tests-passed, tests-failed, tests-not-run. Card: hermes. Panel: worker-detail. A new component, Sheet: new-task, refused.
+(1.15, planned; each joins the table above when its story is built, never before: the table is held equal to the stories as built.) Tag: local, cloud, tests-passed, tests-failed, tests-not-run. Card: hermes. Panel: worker-detail. A new component, Sheet: new-task, refused.
 
 **Button.** Three kinds: primary (`--accent`, `--accent-ink`), secondary (`--surface`, 1 px `--line-strong`, `--ink`), and text (`--ink-2`, no border). Height is `--hit` on the Mac and `--hit-touch` on the phone. The label names exactly what happens ("Approve plan", not "Submit"), and the toast that follows uses the same verb. (1.13: the `Kbd` beside a label or inside a button has a `--surface-2` fill; it is also how the palette, the nav rows, the search row and the Usage popover show a chord.)
 
@@ -329,6 +329,9 @@ Each component exists once in `app/src/ui/` and is used by name. An agent that n
 | interrupted (1.15) | solid | `--warn` |
 | stuck (1.15) | solid | `--danger` |
 | worker says done (1.15) | ring | `--warn` |
+| running (1.15, Hermes's card) | solid | `--ok` |
+| not running (1.15, Hermes's card) | solid | `--danger` |
+| degraded (1.15, Hermes's card) | solid | `--warn` |
 (1.15) The new engine's task words, as the lab sends them: queued, planning, working, waiting for the model, testing, reviewing, needs you, ready, merged, closed, failed, interrupted, stuck. They draw as the table says, with these mappings: *waiting for the model* is **queued** with the suffix "waiting for the model" and the place in the line ("queued: waiting for the model · 1st"); *needs you* is **needs decision**; *merged* is **done**; *closed* is **gone**; *failed* shows the suffix "needs you" when the captain must act. *Worker says done* is the warning ring shown while a worker reported finished but no test was recorded, with "tests: not run" in the warning colour beside it; it never draws as ready. A word the Mac does not know draws as **unknown** and never as a guess.
 
 (1.4) The crew's tool health in Settings uses the same pill with its own words: installed (solid `--ok`), below floor (solid `--warn`), missing (solid `--danger`); for `gh`, signed in (solid `--ok`) or not signed in (solid `--danger`); an optional tool that is missing is missing in `--stale`.

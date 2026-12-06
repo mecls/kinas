@@ -169,7 +169,9 @@ test("free lanes in the Fleet caption (Firstmate, current)", () => {
 
 test("every word has a badge DESIGN.md draws", () => {
   for (const state of Object.values(BADGE_OF)) expect(BADGE[state]).toBeDefined();
-  expect(Object.keys(BADGE_OF)).toHaveLength(13);
+  // 1.15: the Hermes engine adds planning, testing, reviewing, interrupted, stuck and worker says done.
+  expect(Object.keys(BADGE_OF)).toHaveLength(19);
+  expect(BADGE_OF["worker says done"]).toBe("worker-says-done");
 });
 
 test("the fleet caption: as of the snapshot's time, stale past 60 s or stamped in what is now the future", () => {

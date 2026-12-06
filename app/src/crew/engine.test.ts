@@ -1,0 +1,116 @@
+import { describe, expect, test } from "bun:test";
+import type { CrewTask, EngineHeaderView, EngineTaskView } from "../api.ts";
+import { approveOff, correctionsText, escalationText, hermesLine, kindTag, ordinal, securityTag, testsTag, tokensText, waitText, WARN_DAYS } from "./engine.ts";
+
+// The Crew page's rules for the Hermes engine (DESIGN.md 1.15, PRD rules 3, 4, 7, 8, 9). The lab sends the word; these only say it.
+
+const view = (over: Partial<EngineTaskView> = {}): EngineTaskView => ({
+  lab_word: "working", lane: "pi-local", model_kind: "local", queue_position: null, wait_estimate_s: null, tests: { state: "unknown", passed: null, failed: null },
+  security: { state: "unknown", findings: null }, advisory: "none", corrections: 0, escalation: null, tokens: { in: null, out: null, source: "unknown" },
+  last_activity_at: null, model: null, harness: null, sandbox: null, worktree: null, activity: null, run_status: null, ...over,
+});
+
+describe("the line for the model (PRD rule 8)", () => {
+  test.each([[1, "1st"], [2, "2nd"], [3, "3rd"], [4, "4th"], [11, "11th"], [12, "12th"], [13, "13th"], [21, "21st"], [22, "22nd"], [101, "101st"]])("%i is %s", (n, want) => expect(ordinal(n)).toBe(want));
+
+  test("a place and an estimate: the estimate is labelled an estimate", () => {
+    expect(waitText(view({ lab_word: "queued", queue_position: 1, wait_estimate_s: 2100 }))).toBe("waiting for the model · 1st · est. wait ~35 min (estimate)");
+  });
+  test("a place with no estimate says only the place: never a guessed wait", () => {
+    expect(waitText(view({ lab_word: "queued", queue_position: 2 }))).toBe("waiting for the model · 2nd");
+  });
+  test("waiting for the model's first word, with no place in line, says so", () => {
+    expect(waitText(view({ lab_word: "waiting-model" }))).toBe("waiting for the model");
+  });
+  test("a working task has no wait line", () => expect(waitText(view())).toBeNull());
+  test("an hour or more reads in hours", () => expect(waitText(view({ lab_word: "queued", queue_position: 3, wait_estimate_s: 5400 }))).toBe("waiting for the model · 3rd · est. wait ~1 h 30 min (estimate)"));
+});
+
+describe("tests, in the warning colour when they were not run (PRD rule 4)", () => {
+  test("passed and failed counts, from the report", () => expect(testsTag(view({ tests: { state: "passed", passed: 214, failed: 0 } }))).toEqual({ text: "tests 214 passed · 0 failed", tone: "ok" }));
+  test("failed shows its counts in the danger tone", () => expect(testsTag(view({ tests: { state: "failed", passed: 10, failed: 2 } }))).toEqual({ text: "tests 10 passed · 2 failed", tone: "danger" }));
+  test("not run is the warning tone, in those words", () => expect(testsTag(view({ tests: { state: "not-run", passed: null, failed: null } }))).toEqual({ text: "tests: not run", tone: "warn" }));
+  test("unknown before a report is no tag, and unknown after the work says so", () => {
+    expect(testsTag(view({ lab_word: "working" }))).toBeNull();
+    expect(testsTag(view({ lab_word: "ready" }))).toEqual({ text: "tests: unknown", tone: "warn" });
+    expect(testsTag(view({ lab_word: "worker-says-done" }))).toEqual({ text: "tests: unknown", tone: "warn" });
+  });
+  test("a count the lab could not give is the word unknown, never zero", () => {
+    expect(testsTag(view({ tests: { state: "passed", passed: null, failed: 0 } }))?.text).toBe("tests unknown passed · 0 failed");
+  });
+});
+
+describe("security checks (the runner's own, ADR 0040)", () => {
+  test("flagged warns, failed is danger, passed and the rest say nothing on the card", () => {
+    expect(securityTag(view({ security: { state: "flagged", findings: 1 } }))).toEqual({ text: "security: flagged", tone: "warn" });
+    expect(securityTag(view({ security: { state: "failed", findings: 2 } }))).toEqual({ text: "security: failed", tone: "danger" });
+    for (const state of ["passed", "not-run", "unknown"]) expect(securityTag(view({ security: { state, findings: null } })), state).toBeNull();
+  });
+});
+
+describe("why Approve is off (a worker's word is never enough)", () => {
+  test("no test run, failed tests, a failed security check, or no result at all each say so", () => {
+    expect(approveOff(view({ tests: { state: "not-run", passed: null, failed: null } }))).toBe("The tests were not run.");
+    expect(approveOff(view({ tests: { state: "failed", passed: 1, failed: 1 } }))).toBe("The tests failed.");
+    expect(approveOff(view({ tests: { state: "unknown", passed: null, failed: null } }))).toBe("There is no test result.");
+    expect(approveOff(view({ tests: { state: "passed", passed: 3, failed: 0 }, security: { state: "failed", findings: 1 } }))).toBe("A security check failed.");
+  });
+  test("passed tests and no failed check leave it on, flagged included (the captain sees the flag at Approve)", () => {
+    expect(approveOff(view({ tests: { state: "passed", passed: 3, failed: 0 }, security: { state: "flagged", findings: 1 } }))).toBeNull();
+    expect(approveOff(view({ tests: { state: "passed", passed: 3, failed: 0 } }))).toBeNull();
+  });
+});
+
+describe("the rest of a worker's facts", () => {
+  test("local or cloud", () => {
+    expect(kindTag(view())).toBe("local");
+    expect(kindTag(view({ model_kind: "cloud" }))).toBe("cloud");
+  });
+  test("corrections count", () => {
+    expect(correctionsText(0)).toBeNull();
+    expect(correctionsText(1)).toBe("1 correction");
+    expect(correctionsText(2)).toBe("2 corrections");
+  });
+  test("an escalation says why, in words, and unknown when it is not known (PRD rule 7)", () => {
+    expect(escalationText(view({ escalation: { reason: "corrections-limit", at: 1 } }))).toBe("sent to a cloud model: the correction limit was reached");
+    expect(escalationText(view({ escalation: { reason: "local-failed", at: 1 } }))).toBe("sent to a cloud model: the local model could not finish it");
+    expect(escalationText(view({ escalation: { reason: "captain", at: 1 } }))).toBe("sent to a cloud model: you asked");
+    expect(escalationText(view({ escalation: { reason: null, at: 1 } }))).toBe("sent to a cloud model: reason unknown");
+    expect(escalationText(view())).toBeNull();
+  });
+  test("tokens say whether they were reported or estimated (PRD rule 16)", () => {
+    expect(tokensText(view({ tokens: { in: 18000, out: 2100, source: "reported" } }))).toBe("18.0k in · 2.1k out · reported");
+    expect(tokensText(view({ tokens: { in: 40000, out: 5200, source: "estimated" } }))).toBe("40.0k in · 5.2k out · estimated");
+    expect(tokensText(view({ tokens: { in: 12, out: 7, source: "reported" } }))).toBe("12 in · 7 out · reported");
+    expect(tokensText(view())).toBe("tokens unknown");
+  });
+});
+
+const header = (over: Partial<EngineHeaderView> = {}): EngineHeaderView => ({
+  name: "hermes", version: "0.23.6", pinned: true, status: "up", login_days_left: 22, observed_at: 1000, checks: [], models: [], health: { ram_used_pct: null, cpu_pct: null, gpu: null, model_busy: null }, allowlist: [], ...over,
+});
+const task = (word: CrewTask["word"], engine: Partial<EngineTaskView> = {}) => ({ word, engine: view(engine) }) as unknown as CrewTask;
+
+describe("Hermes's card", () => {
+  test("up and running: a count of tasks, those waiting on the model and those waiting on you", () => {
+    const line = hermesLine(header(), [task("working"), task("queued", { lab_word: "queued", queue_position: 1 }), task("needs decision"), task("done")]);
+    expect(line.badge).toBe("running");
+    expect(line.counts).toBe("3 tasks · 1 waiting on the model · 1 waiting on you");
+  });
+  test("no tasks says so", () => expect(hermesLine(header(), []).counts).toBe("no tasks"));
+  test("down and degraded keep their words, and a degraded engine says why from its checks", () => {
+    expect(hermesLine(header({ status: "down" }), []).badge).toBe("not-running");
+    const d = hermesLine(header({ status: "degraded", checks: [{ id: "kanban", ok: false, why: "a card could not be read" }] }), []);
+    expect(d.badge).toBe("degraded");
+    expect(d.problem).toBe("a card could not be read");
+  });
+  test("the sign-in warns from seven days before, and never says a number it does not know", () => {
+    expect(WARN_DAYS).toBe(7);
+    expect(hermesLine(header({ login_days_left: 8 }), []).signIn).toBeNull();
+    expect(hermesLine(header({ login_days_left: 7 }), []).signIn).toEqual({ text: "Hermes's sign-in expires in 7 days: sign in again", tone: "warn" });
+    expect(hermesLine(header({ login_days_left: 1 }), []).signIn?.text).toBe("Hermes's sign-in expires in 1 day: sign in again");
+    expect(hermesLine(header({ login_days_left: 0 }), []).signIn).toEqual({ text: "Hermes's sign-in has expired: sign in again", tone: "danger" });
+    expect(hermesLine(header({ login_days_left: null }), []).signIn).toBeNull();
+  });
+  test("a release that is not the pinned one is shown", () => expect(hermesLine(header({ pinned: false, version: "0.24.0" }), []).problem).toBe("Hermes 0.24.0 is not the release this Kinas reads"));
+});

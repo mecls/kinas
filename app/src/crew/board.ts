@@ -35,6 +35,13 @@ export const BADGE_OF: Record<CrewWord, BadgeState> = {
   paused: "paused",
   unknown: "unknown",
   gone: "gone",
+  // 1.15, the Hermes engine.
+  planning: "planning",
+  testing: "testing",
+  reviewing: "reviewing",
+  interrupted: "interrupted",
+  stuck: "stuck",
+  "worker says done": "worker-says-done",
 };
 
 /**

@@ -128,7 +128,46 @@ export interface UsageSnapshot {
 
 // The crew (build spec §11.2): Kinas's read-only mirror of Firstmate's fleet. Words are Rust's, derived at read time.
 export type CrewPage = "uninstalled" | "installed" | "running";
-export type CrewWord = "queued" | "working" | "needs decision" | "blocked" | "in review" | "CI red" | "PR open" | "ready" | "done" | "failed" | "paused" | "unknown" | "gone";
+export type CrewWord = "queued" | "working" | "needs decision" | "blocked" | "in review" | "CI red" | "PR open" | "ready" | "done" | "failed" | "paused" | "unknown" | "gone"
+  // 1.15, the Hermes engine: the lab's words beyond Firstmate's, as Rust maps them (never derived on this side).
+  | "planning" | "testing" | "reviewing" | "interrupted" | "stuck" | "worker says done";
+/** The Hermes engine's facts about one task (DESIGN.md 1.15; PRD rule 3). null is the word unknown: it is drawn as such, never as zero or blank. */
+export interface EngineTaskView {
+  /** The lab's own word (`waiting-model`, `worker-says-done`, …): the card's `word` is Rust's mapping of it. */
+  lab_word: string;
+  lane: string;
+  model_kind: "local" | "cloud";
+  queue_position: number | null;
+  wait_estimate_s: number | null;
+  tests: { state: string; passed: number | null; failed: number | null };
+  security: { state: string; findings: number | null };
+  /** Hermes's report-only review: advisory, never a gate. */
+  advisory: string;
+  corrections: number;
+  escalation: { reason: string | null; at: number } | null;
+  tokens: { in: number | null; out: number | null; source: string };
+  last_activity_at: number | null;
+  model: string | null;
+  harness: string | null;
+  sandbox: string | null;
+  worktree: string | null;
+  activity: string | null;
+  run_status: string | null;
+}
+/** Hermes itself, for the card above the lanes. */
+export interface EngineHeaderView {
+  name: "hermes";
+  version: string | null;
+  pinned: boolean;
+  status: "up" | "degraded" | "down";
+  /** Days left on Hermes's 30-day cloud sign-in; null when unknown. */
+  login_days_left: number | null;
+  observed_at: number;
+  checks: { id: string; ok: boolean; why: string | null }[];
+  models: { id: string; kind: "local" | "cloud"; default: boolean; available: boolean }[];
+  health: { ram_used_pct: number | null; cpu_pct: number | null; gpu: string | null; model_busy: boolean | null };
+  allowlist: string[];
+}
 export interface CrewPr {
   number: number;
   state: string | null;
@@ -178,6 +217,8 @@ export interface CrewTask {
    * task's launch, from the reading in which its worker reported done until it landed. Null while nothing moved.
    */
   local_moved: { branch: string; was: string; now: string | null } | null;
+  /** The Hermes engine's facts, only for its tasks (1.15). */
+  engine?: EngineTaskView | null;
 }
 export interface CrewReview {
   paths: string[];
@@ -222,6 +263,8 @@ export interface CrewSnapshot {
   lanes: CrewLanes | null;
   /** With the agents on a Linux machine an answer goes as a note, not on the clipboard (slice 6.2): the box says Send. */
   answers_by_note: boolean;
+  /** Hermes's header, only while the engine is Hermes (1.15). */
+  engine?: EngineHeaderView | null;
 }
 /** Firstmate's lane verdict as Kinas last read it (`fm-capacity.sh --json`). */
 export interface CrewLanes {
@@ -299,6 +342,8 @@ export interface CrewTaskDetail {
   /** Oldest first, orders included. */
   events: { at: number; kind: string; text: string }[];
   decisions: CrewDecision[];
+  /** The worker panel's facts for a Hermes task (1.15): the same view as the card's, which the panel shows in full. */
+  engine?: EngineTaskView | null;
 }
 export const getCrew = () => invoke<CrewSnapshot>("crew_snapshot");
 

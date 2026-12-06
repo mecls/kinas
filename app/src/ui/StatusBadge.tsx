@@ -5,7 +5,7 @@ import "./StatusBadge.css";
 // DESIGN.md §4's table, exactly: the word, the dot's kind and its colour per state. Solid is what the system is
 // doing, a ring is waiting on a person, a cross is dead.
 
-export type BadgeState = "queued" | "working" | "blocked" | "red" | "done" | "stale" | "dead" | "decision" | "pr" | "review" | "ready" | "failed" | "paused" | "unknown" | "gone";
+export type BadgeState = "queued" | "working" | "blocked" | "red" | "done" | "stale" | "dead" | "decision" | "pr" | "review" | "ready" | "failed" | "paused" | "unknown" | "gone" | "planning" | "testing" | "reviewing" | "interrupted" | "stuck" | "worker-says-done" | "running" | "not-running" | "degraded";
 
 export const BADGE: Record<BadgeState, { word: string; color: string; kind: DotKind }> = {
   queued: { word: "queued", color: "--stale", kind: "solid" },
@@ -25,6 +25,17 @@ export const BADGE: Record<BadgeState, { word: string; color: string; kind: DotK
   paused: { word: "paused", color: "--stale", kind: "solid" },
   unknown: { word: "unknown", color: "--stale", kind: "solid" },
   gone: { word: "gone", color: "--ink-3", kind: "cross" },
+  // 1.15, the Hermes engine: the lab's words beyond Firstmate's. Solid is doing, a ring waits on a person, as above.
+  planning: { word: "planning", color: "--meter", kind: "solid" },
+  testing: { word: "testing", color: "--meter", kind: "solid" },
+  reviewing: { word: "reviewing", color: "--meter", kind: "solid" },
+  interrupted: { word: "interrupted", color: "--warn", kind: "solid" },
+  stuck: { word: "stuck", color: "--danger", kind: "solid" },
+  "worker-says-done": { word: "worker says done", color: "--warn", kind: "ring" },
+  // Hermes's own card.
+  running: { word: "running", color: "--ok", kind: "solid" },
+  "not-running": { word: "not running", color: "--danger", kind: "solid" },
+  degraded: { word: "degraded", color: "--warn", kind: "solid" },
 };
 
 export function StatusBadge({ state, count }: { state: BadgeState; count?: number }) {

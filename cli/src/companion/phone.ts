@@ -6,6 +6,7 @@
 import { answerLine } from "@kinas/commands/answer-line";
 import { answersForBundle, deliver, type AnswerDeps } from "./answer.ts";
 import { CloudError, type Cloud, type PendingAnswer, type SettleOutcome } from "./cloud.ts";
+import { scrub } from "./scrub.ts";
 
 export const PHONE_EVERY_MS = 5_000;
 /** An answer older than this is never delivered (§6.5); the store's cron expires it too. */
@@ -63,7 +64,7 @@ export async function tendPhone(d: PhoneDeps, st: PhoneState): Promise<void> {
     const replyNow = r.reply !== null && !told.reply;
     if (!readNow && !replyNow) continue;
     try {
-      await d.cloud.settleAnswer(r.request_id, "read", r.read_at ?? d.clock(), r.reply ?? undefined);
+      await d.cloud.settleAnswer(r.request_id, "read", r.read_at ?? d.clock(), r.reply === null ? undefined : scrub(r.reply));
       st.told.set(r.request_id, { read: told.read || r.read_at !== null, reply: told.reply || r.reply !== null });
     } catch (e) {
       failed(d.log, e);

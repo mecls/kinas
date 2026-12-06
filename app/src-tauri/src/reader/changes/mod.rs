@@ -337,7 +337,7 @@ pub async fn tree_changes_diff(app: AppHandle, path: String) -> Result<diff::Dif
         // Cloned, so the reader's guard is never held with this module's (ADR 0005).
         let allowed = app.state::<ReaderState>().lock().allowed.clone();
         let permitted = |root: &Path| access::permitted(root, &projects, &allowed);
-        diff_view(&app.state::<ChangesState>(), &path, &permitted, Git::find().as_ref(), &projects, &super::home())
+        diff_view(&app.state::<ChangesState>(), &path, &permitted, Git::find().as_ref(), &projects, &super::home(), diff::DIFF_DEADLINE)
     })
     .await
 }
@@ -380,11 +380,11 @@ fn old_text(state: &ChangesState, path: &Path, permitted: &dyn Fn(&Path) -> bool
 }
 
 /// `tree_changes_diff` without Tauri: the record's half under the guard, the disk's without it.
-fn diff_view(state: &ChangesState, path: &Path, permitted: &dyn Fn(&Path) -> bool, git: Option<&Git>, projects: &Path, home: &Path) -> Result<diff::DiffView, ReaderError> {
+fn diff_view(state: &ChangesState, path: &Path, permitted: &dyn Fn(&Path) -> bool, git: Option<&Git>, projects: &Path, home: &Path, deadline: std::time::Duration) -> Result<diff::DiffView, ReaderError> {
     let (since_ms, mark, bytes) = old_text(state, path, permitted, git)?;
     let before = String::from_utf8_lossy(&bytes).into_owned();
     let after = if mark == Mark::Deleted { String::new() } else { access::read_text(path).map_err(|d| ReaderError::denied(&d, path))?.text };
-    let (rows, folds, added, removed) = diff::diff(&before, &after, diff::DIFF_DEADLINE).map_err(|t| {
+    let (rows, folds, added, removed) = diff::diff(&before, &after, deadline).map_err(|t| {
         ReaderError::new("too_many_changes", format!("Too many changes to show — {} lines then, {} now", diff::grouped(t.before_lines), diff::grouped(t.after_lines)))
     })?;
     Ok(diff::DiffView {
@@ -1950,20 +1950,22 @@ mod tests {
     /// Read no further than the ceiling, and refused with rule 23's words.
     #[test]
     fn a_deleted_tracked_file_over_the_reader_s_ceiling_is_refused_not_drawn() {
+        // Diffing 4 MB takes what the machine gives it: a long deadline, so load cannot fail what this test is about.
+        const LONG: std::time::Duration = std::time::Duration::from_secs(60);
         // Long lines, so the one at the ceiling is a few thousand rows to diff, not half a million.
         let line = format!("{}\n", "row,9c2e,".repeat(113));
         let big: Vec<u8> = line.bytes().cycle().take(access::MAX_TEXT_BYTES as usize + 1).collect();
         let (_dir, root, state, g) = watched_repo(&[("data/export.csv", &big), ("notes.md", b"# Notes\n")]);
         std::fs::remove_file(root.join("data/export.csv")).unwrap();
         assert_eq!(marked(&git_burst(&state, &root, &g, &["data/export.csv"]), &root), ["D data/export.csv"]);
-        let refused = view(&state, &root.join("data/export.csv"), Some(&g)).unwrap_err();
+        let refused = view_within(&state, &root.join("data/export.csv"), Some(&g), LONG).unwrap_err();
         assert_eq!(refused.code, "no_baseline");
         assert_eq!(refused.message.rsplit(" — ").next(), Some("it is larger than 4 MB"));
         // One at the ceiling still draws.
         let (_dir, root, state, g) = watched_repo(&[("data/export.csv", &big[..access::MAX_TEXT_BYTES as usize])]);
         std::fs::remove_file(root.join("data/export.csv")).unwrap();
         git_burst(&state, &root, &g, &["data/export.csv"]);
-        assert!(view(&state, &root.join("data/export.csv"), Some(&g)).is_ok());
+        assert!(view_within(&state, &root.join("data/export.csv"), Some(&g), LONG).is_ok());
     }
 
     #[test]
@@ -1989,7 +1991,13 @@ mod tests {
     const EVERYWHERE: &dyn Fn(&Path) -> bool = &|_| true;
 
     fn view(state: &ChangesState, path: &Path, git: Option<&Git>) -> Result<diff::DiffView, ReaderError> {
-        diff_view(state, path, EVERYWHERE, git, Path::new("/nowhere"), Path::new("/nowhere"))
+        view_within(state, path, git, diff::DIFF_DEADLINE)
+    }
+
+    /// `view` with the diff's deadline named: a test that diffs megabytes gives itself a long one, so a busy machine
+    /// cannot turn its 500 ms into a failure (the app's own deadline is not what such a test is about).
+    fn view_within(state: &ChangesState, path: &Path, git: Option<&Git>, deadline: std::time::Duration) -> Result<diff::DiffView, ReaderError> {
+        diff_view(state, path, EVERYWHERE, git, Path::new("/nowhere"), Path::new("/nowhere"), deadline)
     }
 
     fn rows(view: &diff::DiffView) -> Vec<String> {
@@ -2005,7 +2013,7 @@ mod tests {
         for path in [root.join("b.md"), PathBuf::from("/etc/hosts"), root.clone()] {
             assert_eq!(view(&state, &path, None).unwrap_err().code, "not_watched", "{}", path.display());
         }
-        let refused = diff_view(&state, &root.join("a.md"), &|_| false, None, Path::new("/"), Path::new("/")).unwrap_err();
+        let refused = diff_view(&state, &root.join("a.md"), &|_| false, None, Path::new("/"), Path::new("/"), diff::DIFF_DEADLINE).unwrap_err();
         assert_eq!(refused.code, "not_watched");
         assert!(view(&state, &root.join("a.md"), None).is_ok());
     }

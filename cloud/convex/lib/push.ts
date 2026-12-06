@@ -80,3 +80,11 @@ export function alertVerdict(a: AlertFacts): Alert | null {
   if (a.last?.kind === "unreachable" && a.beatAt > a.last.at) return "back";
   return null;
 }
+
+/** A push marks its item notified only when a phone was reached: an item that arrives while no phone is subscribed (or the push service is down) stays to be pushed. */
+export const reachedAPhone = (reached: number): boolean => reached > 0;
+
+/** The items to catch up when a phone subscribes: still waiting on the captain and not yet pushed. A closed item is never pushed. */
+export function keysToCatchUp(rows: { key: string; closedAt?: number; notifiedAt?: number }[]): string[] {
+  return rows.filter((r) => r.closedAt === undefined && r.notifiedAt === undefined).map((r) => r.key);
+}

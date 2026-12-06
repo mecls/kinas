@@ -2,11 +2,18 @@
 
 import { v } from "convex/values";
 import { internalMutation, internalQuery } from "./_generated/server";
+import { keysToCatchUp } from "./lib/push.ts";
 
 /** Every phone that has allowed notifications: its id and subscription. */
 export const subscribed = internalQuery({
   args: {},
   handler: async (ctx) => (await ctx.db.query("devices").collect()).flatMap((d) => (d.subscription ? [{ id: d._id, subscription: d.subscription }] : [])),
+});
+
+/** The items still waiting that no push has reached: what a phone catches up on when it subscribes. */
+export const pendingKeys = internalQuery({
+  args: {},
+  handler: async (ctx) => keysToCatchUp(await ctx.db.query("waiting").collect()),
 });
 
 /** An item still waiting and not yet notified: what a notification may be made from. */

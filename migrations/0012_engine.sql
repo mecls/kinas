@@ -18,7 +18,10 @@ CREATE TABLE engine_state (
   observed_at INTEGER,
   status TEXT CHECK (status IN ('up','degraded','down')),
   version TEXT,
-  pinned INTEGER
+  pinned INTEGER,
+  -- The events stream as far as the Mac has taken it (the reading's epoch and offset), handed back to the companion.
+  events_epoch TEXT,
+  events_offset INTEGER
 );
 
 -- The definition of a task: what was asked and where, nothing about how it went.

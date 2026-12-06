@@ -9,7 +9,7 @@
 ## Slices
 Approved plan in `build-spec.md` §12; none started. Slice 0 starts on the captain's word (PR #54 merge, the `ai-system` repo, the lab user are theirs to authorise).
 - [x] Slice 0 · Prerequisites — DONE 2026-12-06: PR #54 merged (the scrub is on `main`); build worktree `feat/hermes-pi-engine` (local commits only, none pushed); private repo `ai-system` with its `.gitignore`; ADRs 0034–0041; the lab user, folder and checks; the engine user's ssh identity; pinned Hermes v0.23.6, Pi 0.85.1, Colibri (Vulkan build) and the model (hashes verified) installed and verified, nothing started; `DESIGN.md` 1.15 and `keymap.md` (⌘N) written. Details in private `lab-setup.md`
-- [ ] Slice 1 · Tracer bullet: fake engine, contract, new tables, Crew page, through the real door
+- [x] Slice 1 · Tracer bullet — BUILT 2026-12-06 on `feat/hermes-pi-engine` (local commits, none pushed), awaiting the captain's "continue to Slice 2, or re-steer". Proof and gaps in `build-spec.md` §13. cargo 641, bun 1717, e2e 9/9, typecheck and clippy clean
 - [ ] Slice 2 · Prove Hermes's mechanics with a mock model (architecture §11 items 1–4, 6)
 - [ ] Slice 3 · The runner on real Hermes with a fake Pi
 - [ ] Slice 4 · Pi on the local model (items 5, 8) — stop point if it cannot finish a trivial task
@@ -77,3 +77,6 @@ folder's tracked files (`prd.md`, `status.md`, `mockups/`) are uncommitted.
 **Next: Slice 1 (the tracer bullet, `build-spec.md` §12), no lab needed.** Before it: the captain's resend of the cut-off part of the 2026-12-06 decision (rest of the GitHub App section and the cloud-isolation choice, A or B in `lab-setup.md`); neither blocks Slice 1.
 
 **Decided 2026-12-06 (captain):** cloud store **option A** (the engine's companion stays off the production cloud until the cut-over is approved; phone features proved against a fake or a separate development deployment); the engine user's GitHub App key is its own, generated at Slice 6; the old account's speed-test files are removed only at its retirement (checklist in private `lab-setup.md`). Slice 1 scope is unchanged.
+
+**Open, 2026-12-06 (captain):** a research comparison of three execution architectures is running (private note `2026-12-06-hermes-native-subagents-vs-pi.md` when it lands): A the approved Kinas-side Pi runner (baseline, approved), B Hermes-native coding workers + independent verification, C Hermes-owned workers delegating to Pi + independent verification. Independent verification is mandatory in all three (PRD rule 4). No document, ADR 0034-0040 or Slice 3-6 is to be rewritten and no runner-specific contract removed before the captain explicitly selects one.
+

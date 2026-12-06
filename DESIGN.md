@@ -259,11 +259,11 @@ Each component exists once in `app/src/ui/` and is used by name. An agent that n
 | Component | Stories |
 |---|---|
 | Button | primary, secondary, text, hint, disabled |
-| StatusBadge | queued, working, blocked, red, done, stale, dead, decision, pr, review, ready, failed, paused, unknown, gone, counted, planning, testing, reviewing, interrupted, stuck, worker-says-done, queued-waiting-for-model |
+| StatusBadge | queued, working, blocked, red, done, stale, dead, decision, pr, review, ready, failed, paused, unknown, gone, counted |
 | HealthBadge | installed, below-floor, missing, optional, signed-in, not-signed-in |
 | Dot | solid, ring, cross |
 | Chip | cat-1, cat-2, cat-3, cat-4, cat-5, cat-6 |
-| Tag | internal, order, local, cloud, tests-passed, tests-failed, tests-not-run |
+| Tag | internal, order |
 | ChangeMark | added, modified, deleted, rollup, rollup-many, crew, crew-rollup |
 | Gauge | fine, warn, danger, stale, dead, figure |
 | Bar | fine, warn, danger, stale, inline, segmented |
@@ -271,7 +271,7 @@ Each component exists once in `app/src/ui/` and is used by name. An agent that n
 | SectionHeader | reading, activity, info, plain |
 | TitleRow | home |
 | Table | today |
-| Card | plain, selected, hermes |
+| Card | plain, selected |
 | Lane | with-cards, empty, no-chip, internal |
 | ProgressRow | list, quiet |
 | InboxItem | plan, decision, answering, copied, answering-by-note, answered, compact, held-pr |
@@ -280,13 +280,12 @@ Each component exists once in `app/src/ui/` and is used by name. An agent that n
 | Toast | success, error |
 | EmptyState | with-action, plain |
 | TerminalChrome | working, shell, first-mate, vps, connecting, reconnecting, unreachable |
-| Panel | task-detail, worker-detail |
+| Panel | task-detail |
 | Nav | sidebar, live-folders, folder-icons, reader-icons |
 | Menu | plain, disabled, divider |
 | TabStrip | plain, many, dragging, same-name |
 | TitleBar | start, back-and-forward, sidebar-hidden, fullscreen |
 | Field | text, secret, switch, accent |
-| Sheet | new-task, refused |
 | Section | usage |
 | Badges | row |
 | PaletteRow | files, commands, indexing, foot |
@@ -294,6 +293,8 @@ Each component exists once in `app/src/ui/` and is used by name. An agent that n
 | UsagePopover | providers, empty |
 | SettingsRow | rows |
 | LineCounts | modified, added, deleted |
+
+(1.15, planned; each joins the table above when its story is built, never before: the table is held equal to the stories as built.) StatusBadge: planning, testing, reviewing, interrupted, stuck, worker-says-done, queued-waiting-for-model. Tag: local, cloud, tests-passed, tests-failed, tests-not-run. Card: hermes. Panel: worker-detail. A new component, Sheet: new-task, refused.
 
 **Button.** Three kinds: primary (`--accent`, `--accent-ink`), secondary (`--surface`, 1 px `--line-strong`, `--ink`), and text (`--ink-2`, no border). Height is `--hit` on the Mac and `--hit-touch` on the phone. The label names exactly what happens ("Approve plan", not "Submit"), and the toast that follows uses the same verb. (1.13: the `Kbd` beside a label or inside a button has a `--surface-2` fill; it is also how the palette, the nav rows, the search row and the Usage popover show a chord.)
 

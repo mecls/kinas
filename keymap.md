@@ -20,6 +20,7 @@ registers it (PRD rule 5). A binding in code that is not listed here is a bug.
 | ⌘4 | Go to the Usage page |
 | ⌘5 | Go to the Inbox page (since 2026-09-25, the first mate) |
 | ⌘6 | Go to the Factory page (2026-11-17, the factory in the cloud; lands with its slice 12) |
+| ⌘N | Open the New task sheet over the current page (2026-12-06, the crew becomes Hermes and Pi; lands with its slice 7) |
 | ⌘S | Hide or show the sidebar (remembered across launches) |
 | ⌘, | Open the Settings page (also the gear at the foot of the sidebar) |
 | ⌘W | Hide the window (the app, readers and terminal keep running) |
@@ -62,6 +63,24 @@ Amended 2026-11-17 (the factory in the cloud, Gate 1, `tasks/cloud-factory/prd.m
 to the Factory page, a default Settings can rebind, so the defaults become nine — ⌘K, ⌘1 to ⌘6, ⌘S and ⌘, — and the
 rules above hold for all nine. Go to Factory follows Go to Usage in the palette and in Settings' list. Until slice 12
 lands, ⌘6 stays the terminal's. *Landed 2026-11-28 (slice 12):* ⌘6 goes to the Factory page (`go.factory`); the terminal no longer receives it.
+
+Amended 2026-12-06 (the crew becomes Hermes and Pi, Gate 1, `tasks/hermes-pi-redirect/prd.md`; lands with its slice 7): ⌘N opens
+the New task sheet from any page, a default Settings can rebind, so the defaults become ten — ⌘K, ⌘1 to ⌘6, ⌘N, ⌘S and ⌘, —
+and the rules above hold for all ten. ⌘N is not a macOS menu chord in the list above and is not used by the terminal, which never
+receives a ⌘ chord. With the first mate (Firstmate) as the engine the chord does nothing and its palette command is hidden:
+a task is submitted to Hermes only. The palette gains one command, **New task**, which follows Go to Factory; it opens the same sheet.
+The phone has no keys.
+
+### The New task sheet (since 2026-12-06)
+
+| Key, in the sheet | Action |
+|---|---|
+| typing | The task's words, in the one text box (⇧Enter and Enter make new lines) |
+| ⌘Enter | Send; refused with its reason in the sheet, the words kept, when the project is not eligible or the lab is unreachable |
+| Esc | Close the sheet; the words are kept for the next time it opens until they are sent |
+| Tab / ⇧Tab | Move between the project picker, the text box, Cancel and Send; a refusal's line is reachable |
+
+Opening the sheet puts the keys in the text box. No key in the sheet reaches the terminal, and nothing is typed into any worker.
 
 ## Command palette
 

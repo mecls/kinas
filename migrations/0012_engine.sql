@@ -21,7 +21,10 @@ CREATE TABLE engine_state (
   pinned INTEGER,
   -- The events stream as far as the Mac has taken it (the reading's epoch and offset), handed back to the companion.
   events_epoch TEXT,
-  events_offset INTEGER
+  events_offset INTEGER,
+  -- The engine's header as the last reading gave it, as JSON (checks, models, health, the allow-list): what the Crew page's
+  -- Hermes card draws. A reading replaces it whole; null inside it is unknown.
+  info TEXT
 );
 
 -- The definition of a task: what was asked and where, nothing about how it went.
@@ -109,21 +112,19 @@ CREATE TABLE engine_task_state (
   PRIMARY KEY (org_id, task_id)
 );
 
--- The Factory's words, each kept once. A reading's items carry no id of their own, so an item is keyed by its stream
--- (epoch) and its position in it (seq = the reading's offset minus the items after it): applying a reading again can
--- never count an item twice.
+-- The Factory's words, each kept once. An item has no id of its own and the lab's positions can shift (an older event
+-- added later, the cap dropping the oldest), so an item is identified by what it says: its task, its word and its time.
+-- The reading's offset is only the cursor handed back to the companion, never an identity.
 CREATE TABLE engine_events (
   org_id TEXT NOT NULL REFERENCES orgs(id),
   id INTEGER PRIMARY KEY,
-  epoch TEXT NOT NULL,
-  seq INTEGER NOT NULL,
   task_id TEXT NOT NULL,
   project TEXT NOT NULL,
   word TEXT NOT NULL CHECK (word IN ('submitted','claimed','held','answered','tests-passed','tests-failed','tests-not-run','corrected','escalated','ready','merged','closed','failed','interrupted')),
   at INTEGER NOT NULL,
   value INTEGER
 );
-CREATE UNIQUE INDEX engine_events_once ON engine_events (org_id, epoch, seq);
+CREATE UNIQUE INDEX engine_events_once ON engine_events (org_id, task_id, word, at);
 CREATE INDEX engine_events_task ON engine_events (org_id, task_id, at);
 CREATE INDEX engine_events_at ON engine_events (org_id, at);
 

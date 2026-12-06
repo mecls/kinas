@@ -539,10 +539,31 @@ fn known_text<const MAX: usize>(k: &Known<NonEmpty<MAX>>) -> Option<&str> {
     k.value().map(|v| v.0.as_str())
 }
 
+/// The engine's header as the Crew page's card draws it, from one reading.
+fn info_of(r: &NeutralReading) -> crate::crew::engine_read::StoredInfo {
+    use crate::crew::engine_read::{CheckView, HealthView, ModelView, StoredInfo};
+    StoredInfo {
+        name: "hermes".into(),
+        version: known_text(&r.engine.version).map(str::to_string),
+        pinned: r.engine.pinned,
+        status: r.engine.status.as_str().into(),
+        login_days_left: num(&r.engine.login_days_left),
+        checks: r.engine.checks.iter().map(|c| CheckView { id: c.id.0.clone(), ok: c.ok, why: c.why.as_ref().map(|w| w.0.clone()) }).collect(),
+        models: r.models.iter().map(|m| ModelView { id: m.id.0.clone(), kind: m.kind.as_str().into(), default: m.default, available: m.available }).collect(),
+        health: HealthView {
+            ram_used_pct: num(&r.health.ram_used_pct),
+            cpu_pct: num(&r.health.cpu_pct),
+            gpu: known_text(&r.health.gpu).map(str::to_string),
+            model_busy: r.health.model_busy.value().copied(),
+        },
+        allowlist: r.allowlist.iter().map(|p| p.0.clone()).collect(),
+    }
+}
+
 /// Writes one reading into the `engine_*` tables, in the caller's transaction, and nothing else. It is idempotent: the same
 /// reading applied again changes only the `observed_at` stamps. A task that is not in the reading any more gets `gone_at`,
 /// is never deleted, and returns when it comes back; a decision is open while the reading carries it and closed when it
-/// does not; an event is kept once, by its stream and its position in it. A `Known` that is `unknown` is stored as NULL,
+/// does not; an event is kept once, by its task, its word and its time. A `Known` that is `unknown` is stored as NULL,
 /// never as a made-up value.
 ///
 /// It never inserts into `engine_state`, whose default is Firstmate: that row says which engine the pages read, and only
@@ -691,21 +712,19 @@ pub(crate) fn apply_neutral(tx: &rusqlite::Transaction, org: &str, r: &NeutralRe
         tx.execute("UPDATE engine_decisions SET closed_at = ?4 WHERE org_id = ?1 AND task_id = ?2 AND key = ?3 AND closed_at IS NULL", params![org, task, key, now])?;
     }
 
-    // The events: each kept once. An item has no id of its own, so its place in its stream is the key: the reading's offset
-    // is the position after its last item.
-    let items = r.events.items.len() as i64;
+    // The events: each kept once, by what it says (task, word, time). The lab's positions can shift within one epoch, so the
+    // offset is only the cursor handed back, never an identity.
     let mut new_events = 0;
-    for (i, e) in r.events.items.iter().enumerate() {
-        let seq = r.events.offset.0 as i64 - items + i as i64;
+    for e in r.events.items.iter() {
         new_events += tx.execute(
-            "INSERT OR IGNORE INTO engine_events (org_id, epoch, seq, task_id, project, word, at, value) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![org, r.events.epoch.0, seq, e.task.0, e.project.0, e.word.as_str(), e.at.0 as i64, opt(&e.value)],
+            "INSERT OR IGNORE INTO engine_events (org_id, task_id, project, word, at, value) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![org, e.task.0, e.project.0, e.word.as_str(), e.at.0 as i64, opt(&e.value)],
         )?;
     }
 
     // The engine's own facts, on the row the captain's switch made; never a row of its own making.
     tx.execute(
-        "UPDATE engine_state SET status = ?2, version = ?3, pinned = ?4, login_days_left = ?5, events_epoch = ?6, events_offset = ?7, observed_at = ?8 WHERE org_id = ?1",
+        "UPDATE engine_state SET status = ?2, version = ?3, pinned = ?4, login_days_left = ?5, events_epoch = ?6, events_offset = ?7, observed_at = ?8, info = ?9 WHERE org_id = ?1",
         params![
             org,
             r.engine.status.as_str(),
@@ -714,7 +733,8 @@ pub(crate) fn apply_neutral(tx: &rusqlite::Transaction, org: &str, r: &NeutralRe
             num(&r.engine.login_days_left),
             r.events.epoch.0,
             r.events.offset.0 as i64,
-            now
+            now,
+            serde_json::to_string(&info_of(r)).unwrap_or_default()
         ],
     )?;
 
@@ -1093,7 +1113,7 @@ mod tests {
     }
 
     #[test]
-    fn the_cursor_comes_back_and_an_event_is_kept_once_whatever_the_overlap() {
+    fn the_cursor_comes_back_and_an_event_is_kept_once_by_what_it_says() {
         let (_dir, store) = store();
         let org = store.org_id().to_string();
         let mut conn = store.conn();
@@ -1115,10 +1135,21 @@ mod tests {
         assert_eq!(applied.new_events, 2);
         assert_eq!(count(&conn, "SELECT count(*) FROM engine_events"), 5);
         assert_eq!(cursor_of(&conn, &org).unwrap().offset, 5);
-        // A new epoch is a new stream: its positions are its own.
-        let restarted = full_changed(|r| r["events"]["epoch"] = json!("e2"));
-        assert_eq!(apply_text(&mut conn, &org, &restarted, 3_000).new_events, 3);
-        assert_eq!(count(&conn, "SELECT count(*) FROM engine_events"), 8);
+        // A new epoch sends the whole list again, and an older event added late shifts every position after it: an event is
+        // what it says, not where it stands, so neither counts anything twice.
+        let restarted = full_changed(|r| {
+            r["events"]["epoch"] = json!("e2");
+            r["events"]["offset"] = json!(4);
+            r["events"]["items"] = json!([
+                {"task": "t_00000002", "project": "scratch-repo", "word": "submitted", "at": 1796589800000u64, "value": null},
+                {"task": "t_00000002", "project": "scratch-repo", "word": "submitted", "at": 1796589900000u64, "value": null},
+                {"task": "t_00000002", "project": "scratch-repo", "word": "tests-passed", "at": 1796590200000u64, "value": 12},
+                {"task": "t_000000f0", "project": "kinas", "word": "escalated", "at": 1796589000000u64, "value": null}
+            ]);
+        });
+        assert_eq!(apply_text(&mut conn, &org, &restarted, 3_000).new_events, 1, "only the one that is new");
+        assert_eq!(count(&conn, "SELECT count(*) FROM engine_events"), 6);
+        assert_eq!(cursor_of(&conn, &org), Some(crate::remote::Cursor { epoch: "e2".into(), offset: 4, events: 0 }));
     }
 
     /// Fails if a run is overwritten by the next attempt instead of kept, or if a task's fields go to a run that is not its latest.

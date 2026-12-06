@@ -76,6 +76,9 @@ pub fn run() {
                     if let Some(window) = app.get_webview_window("main") {
                         system::apply_appearance(&window, theme);
                     }
+                    // The e2e's engine (debug builds only): `KINAS_E2E_ENGINE=hermes|<target>|<label>`, ignored if malformed.
+                    #[cfg(debug_assertions)]
+                    crew::engine_read::apply_e2e_engine(&store.conn(), store.org_id(), std::env::var("KINAS_E2E_ENGINE").ok().as_deref());
                     app.manage(store);
                     // Reader R15: `kinas open` reaches this instance through <data dir>/kinas.sock.
                     reader::socket::start(app.handle().clone(), &dir);

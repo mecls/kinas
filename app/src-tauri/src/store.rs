@@ -690,6 +690,6 @@ mod tests {
             assert!(rows_after[table].is_empty(), "{table} starts empty");
         }
         assert!(conn.execute("INSERT INTO engine_state (org_id, engine) VALUES ('org-1', 'claude')", []).is_err(), "only the two engines");
-        assert!(conn.execute("INSERT INTO engine_events (org_id, epoch, seq, task_id, project, word, at) VALUES ('org-1', 'e', 0, 't_00000000', 'p', 'status', 1)", []).is_err(), "only the contract's event words");
+        assert!(conn.execute("INSERT INTO engine_events (org_id, task_id, project, word, at) VALUES ('org-1', 't_00000000', 'p', 'status', 1)", []).is_err(), "only the contract's event words");
     }
 }

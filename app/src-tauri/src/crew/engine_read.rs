@@ -6,7 +6,7 @@
 
 use super::read::{AnsweredView, CrewSnapshot, CrewTaskDetail, DecisionRow, DetailPaths, EventRow, PrView, TaskRow};
 use rusqlite::{params, Connection, OptionalExtension};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 const DAY_MS: i64 = 86_400_000;
 /// As the Firstmate era: finished work stays on the board 7 days, a task that left the reading 24 hours.
@@ -48,6 +48,25 @@ pub(crate) fn set_engine(conn: &Connection, org: &str, engine: Engine) -> rusqli
         params![org, engine.as_str()],
     )?;
     Ok(())
+}
+
+/// `KINAS_E2E_ENGINE=hermes|<target>|<label>` (debug builds only, README Environment variables): the target and label of a
+/// well-formed value, validated as Settings validates them, and None for anything else. Pure.
+#[cfg(debug_assertions)]
+pub(crate) fn parse_e2e_engine(value: &str) -> Option<(String, String)> {
+    let mut parts = value.split('|');
+    let (Some("hermes"), Some(target), Some(label), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else { return None };
+    (crate::place::valid_target(target).is_ok() && crate::place::valid_label(label).is_ok()).then(|| (target.to_string(), label.to_string()))
+}
+
+/// At app start in a debug build: the e2e's way to make the engine Hermes with an address, with no Settings and no command.
+/// A value that does not parse is ignored without a word. The call site is behind `cfg(debug_assertions)`.
+#[cfg(debug_assertions)]
+pub(crate) fn apply_e2e_engine(conn: &Connection, org: &str, value: Option<&str>) {
+    let Some((target, label)) = value.and_then(parse_e2e_engine) else { return };
+    if crate::place::save_engine(conn, org, &target, &label).is_ok() {
+        let _ = set_engine(conn, org, Engine::Hermes);
+    }
 }
 
 /// The page's word for the lab's word (ADR 0035: the lab derives it, the Mac maps it). A word this list does not hold is
@@ -159,6 +178,59 @@ pub struct EngineDetail {
     #[serde(flatten)]
     pub view: EngineTaskView,
     pub runs: Vec<EngineRunView>,
+}
+
+/// What a reading says about the engine itself, as `engine_state.info` keeps it (a reading replaces it whole). `null` is
+/// unknown: the Crew page's Hermes card draws the word.
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct StoredInfo {
+    pub name: String,
+    pub version: Option<String>,
+    pub pinned: bool,
+    pub status: String,
+    pub login_days_left: Option<i64>,
+    pub checks: Vec<CheckView>,
+    pub models: Vec<ModelView>,
+    pub health: HealthView,
+    pub allowlist: Vec<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct CheckView {
+    pub id: String,
+    pub ok: bool,
+    pub why: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct ModelView {
+    pub id: String,
+    pub kind: String,
+    pub default: bool,
+    pub available: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct HealthView {
+    pub ram_used_pct: Option<i64>,
+    pub cpu_pct: Option<i64>,
+    pub gpu: Option<String>,
+    pub model_busy: Option<bool>,
+}
+
+/// The Crew page's Hermes card header: the engine's facts and when this Mac last took a reading of them.
+#[derive(Debug, Serialize, Clone, PartialEq, Eq)]
+pub struct EngineHeaderView {
+    #[serde(flatten)]
+    pub info: StoredInfo,
+    pub observed_at: i64,
+}
+
+/// The header from the last reading taken; None before the first, or if the stored text is not one.
+fn header(conn: &Connection, org: &str) -> Option<EngineHeaderView> {
+    let (info, observed_at): (Option<String>, Option<i64>) =
+        conn.query_row("SELECT info, observed_at FROM engine_state WHERE org_id = ?1", params![org], |r| Ok((r.get(0)?, r.get(1)?))).optional().ok().flatten()?;
+    Some(EngineHeaderView { info: serde_json::from_str(&info?).ok()?, observed_at: observed_at? })
 }
 
 /// One engine task joined to its live state and its latest run, with the row's own columns by name below.
@@ -318,6 +390,7 @@ pub(crate) fn snapshot_view_engine(conn: &Connection, org: &str, now: i64, gener
         reconcile: Vec::new(),
         waiting: waiting(conn, org)?,
         overnight_since: crate::crew::focus::overnight_since(&crate::crew::focus::stamps(conn, org), now),
+        engine: header(conn, org),
         crew_repos: Vec::new(),
         lanes: None,
         // An answer to the engine is delivered through the door, never put on the clipboard.
@@ -433,6 +506,52 @@ mod tests {
     }
 
     const NOW: i64 = 1_796_590_700_000;
+
+    /// Fails if a malformed `KINAS_E2E_ENGINE` is acted on, or a well-formed one is not.
+    #[test]
+    fn the_e2e_engine_variable_is_parsed_strictly_and_applied_once_well_formed() {
+        assert_eq!(parse_e2e_engine("hermes|engine@203.0.113.25|lab"), Some(("engine@203.0.113.25".to_string(), "lab".to_string())));
+        for bad in ["", "hermes", "hermes|h", "hermes|h|", "hermes||lab", "firstmate|h|lab", "Hermes|h|lab", "hermes|-oProxyCommand=x|lab", "hermes|a b|lab", "hermes|h|Lab", "hermes|h|lab|x", "|h|lab", "hermes|h:22|lab", "hermes|h|lab\n"] {
+            assert_eq!(parse_e2e_engine(bad), None, "{bad:?}");
+        }
+        let (_dir, store) = hermes_store();
+        let conn = store.conn();
+        let org = store.org_id();
+        set_engine(&conn, org, Engine::Firstmate).unwrap();
+        apply_e2e_engine(&conn, org, Some("hermes|nonsense"));
+        apply_e2e_engine(&conn, org, None);
+        assert_eq!((engine_of(&conn, org), crate::place::engine_place(&conn, org)), (Engine::Firstmate, None), "nothing happened");
+        apply_e2e_engine(&conn, org, Some("hermes|engine@h|lab"));
+        assert_eq!((engine_of(&conn, org), crate::place::engine_place(&conn, org)), (Engine::Hermes, Some(("engine@h".to_string(), "lab".to_string()))));
+    }
+
+    /// Fails if the header changes a key, drops a part of the reading, or draws an unknown as anything but null.
+    #[test]
+    fn the_snapshot_carries_the_engines_header_and_the_firstmate_path_carries_none() {
+        let (_dir, store) = hermes_store();
+        let org = store.org_id().to_string();
+        let mut conn = store.conn();
+        assert!(serde_json::to_value(snapshot_view_engine(&conn, &org, NOW, None).unwrap()).unwrap().get("engine").is_none(), "none before the first reading");
+        apply(&mut conn, &org, &fixture("reading.full.synthetic.json"), NOW);
+        let snap = serde_json::to_value(snapshot_view_engine(&conn, &org, NOW + 5, None).unwrap()).unwrap();
+        assert_eq!(
+            snap["engine"],
+            json!({
+                "name": "hermes", "version": "0.23.6", "pinned": true, "status": "up", "login_days_left": 22, "observed_at": NOW,
+                "checks": [{"id": "gateway", "ok": true, "why": null}, {"id": "colibri", "ok": true, "why": null}, {"id": "sandbox", "ok": false, "why": "not proven yet"}],
+                "models": [{"id": "local-default", "kind": "local", "default": true, "available": true}, {"id": "cloud-strong", "kind": "cloud", "default": false, "available": true}],
+                "health": {"ram_used_pct": 41, "cpu_pct": 12, "gpu": "Example GPU", "model_busy": false},
+                "allowlist": ["kinas", "scratch-repo"]
+            })
+        );
+        // Unknowns are null, and the next reading replaces the header whole.
+        apply(&mut conn, &org, &fixture("reading.unknowns.synthetic.json"), NOW + 1_000);
+        let snap = serde_json::to_value(snapshot_view_engine(&conn, &org, NOW + 5, None).unwrap()).unwrap();
+        assert_eq!((&snap["engine"]["version"], &snap["engine"]["login_days_left"], &snap["engine"]["health"]["model_busy"], &snap["engine"]["observed_at"]), (&Value::Null, &Value::Null, &Value::Null, &json!(NOW + 1_000)));
+        set_engine(&conn, &org, Engine::Firstmate).unwrap();
+        let old = serde_json::to_value(super::super::read::snapshot_view(&conn, &org, NOW, true, true, None).unwrap()).unwrap();
+        assert!(old.get("engine").is_none(), "the Firstmate payload is unchanged");
+    }
 
     /// Fails if a lab word is mapped to the wrong page word, or an unlisted word is given a guess instead of `unknown`.
     #[test]

@@ -37,6 +37,9 @@ pub struct CrewSnapshot {
     /// With the agents on a Linux machine an answer is delivered as a note (slice 6.2), not put on the clipboard: the
     /// box's button reads Send. Filled by the command, which reads the place.
     pub answers_by_note: bool,
+    /// The Hermes engine's header for the Crew page's own card (ADR 0035): None on the Firstmate path, and then absent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub engine: Option<crate::crew::engine_read::EngineHeaderView>,
 }
 
 /// The last lane reading as the pages draw it: free and cap, auto, whether Firstmate holds dispatch and why.
@@ -165,6 +168,7 @@ pub(crate) fn snapshot_view(conn: &Connection, org: &str, now: i64, installed: b
         crew_repos: task_repos(conn, org)?,
         lanes: None,
         answers_by_note: false,
+        engine: None,
     })
 }
 

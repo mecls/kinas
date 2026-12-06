@@ -1,0 +1,75 @@
+# Status: The crew becomes Hermes and Pi
+
+- Gate 1 · Product: APPROVED 2026-12-06 — the captain approved the PRD text, the six mockups and rule 17's 30-day Portal sign-in clause
+  - Mockups (approved): `new-task`, `crew`, `worker-detail`, `home`, `settings-engine`, `factory` (`kinas open tasks/hermes-pi-redirect/mockups/<screen>.html`)
+- Gate 2 · Architecture: APPROVED 2026-12-06 — `architecture.md` (private). Includes PRD revision R-1 (rule 10 and flow 3.3: in the first release worker questions go straight to the Inbox; Hermes triage comes once proven), applied to `prd.md`. Numbers set: stuck threshold 10 min (no Pi event and the local model idle) or 2 min without a runner heartbeat; correction limit 2; claim TTL 30 min with a 60 s timer heartbeat; local task cap 4 h, cloud 1 h; one `pi-local` and one `pi-cloud` runner
+- Gate 3 · Program design: APPROVED 2026-12-06 — `build-spec.md` §11 (private). Taken as approved with the defaults I proposed: a flagged protected path warns at Approve and does not block; with no proven wake of a blocked card, escalation is the captain's Escalate button (allow-listed projects only); the evaluation tables are a later feature
+- Gate 4 · Slice plan: APPROVED 2026-12-06 — `build-spec.md` §12 (private), 13 slices (0–12), built one at a time
+
+## Slices
+Approved plan in `build-spec.md` §12; none started. Slice 0 starts on the captain's word (PR #54 merge, the `ai-system` repo, the lab user are theirs to authorise).
+- [ ] Slice 0 · Prerequisites — in progress. Done 2026-12-06: PR #54 merged (the scrub is on `main`); build worktree `feat/hermes-pi-engine` cut from it; the private `ai-system` repository created and verified private; ADRs 0034–0040 written and locked (local commit, not pushed); version pins recorded (private `lab-setup.md`). Waiting on the captain: the dedicated lab user and folder (commands A–F in `lab-setup.md`). Then: install pinned Hermes, Pi and Colibri as that user and verify; `DESIGN.md` and `keymap.md` edits. Open decision before Slice 1 reaches the lab: which account runs the companion for the new engine (`lab-setup.md`)
+- [ ] Slice 1 · Tracer bullet: fake engine, contract, new tables, Crew page, through the real door
+- [ ] Slice 2 · Prove Hermes's mechanics with a mock model (architecture §11 items 1–4, 6)
+- [ ] Slice 3 · The runner on real Hermes with a fake Pi
+- [ ] Slice 4 · Pi on the local model (items 5, 8) — stop point if it cannot finish a trivial task
+- [ ] Slice 5 · The sandbox proved, and the runner's security checks
+- [ ] Slice 6 · Publish, the merge gate, the first PR on the scratch repository
+- [ ] Slice 7 · Submit from the Mac (⌘N) and the allow-list
+- [ ] Slice 8 · Questions, answers, the phone
+- [ ] Slice 9 · Corrections, escalation, the advisory review
+- [ ] Slice 10 · Home, Settings → The engine, Usage, Factory numbers, the 30-day login countdown
+- [ ] Slice 11 · The cut-over mechanics (rehearsed on a copy)
+- [ ] Slice 12 · The first real task, the reboot, the decision to cut over
+
+## Notes for a fresh session
+Private working documents in this folder (git-ignored): `audit.md` (Phase 1 audit, the captain's decisions D1–D6 in §12, the
+speed test in §13), `evaluations-review.md` (every evaluation the captain may do, keep or drop; **evaluation is its own later
+feature**, answer 3 in `prd.md` §7), `2026-12-06-hermes-agent-and-pi-integration.md` (primary-source research on Hermes and Pi,
+written by a background agent; read it before Gate 2).
+
+**Decided 2026-12-06 (captain): Gate 2 builds on Hermes's Kanban, not on our own task contract.** Kanban (Hermes v0.23.6) does
+what Firstmate does: queue, worktree per card, supervision, block/answer/unblock, review lane. Its own workers are Hermes
+agents, not Pi, so Pi arrives as a runner we write that pulls cards (verified by running the CLI; private note
+`2026-12-06-hermes-kanban-instead-of-firstmate.md`). Gate 2 (approved) covers what Kanban lacks: merge approval (rule 5), per-task
+credentials and isolation (the old ADR 0027-0032 layers), the Pi runner, the translation into the crew format, the one-local-
+slot cap, and "done" proven by test results (rule 4). Gate 2 should also re-check PRD rules against Kanban's real behavior and
+record any change as a revision, with re-approval.
+
+Decided, in the captain's words or answers:
+- **Evaluations:** the captain took every recommendation in `evaluations-review.md` (the DECIDED block at its top is the record:
+  first slice is model-vs-model on about 10 tasks with program-checked measures only; AI reviewer, Pass@3, the 30–50 task set,
+  leaderboards and scheduled runs come later or are dropped). It is the next feature, after this one.
+- **One cut-over, not two engines side by side.** The old factory stays untouched until the new engine has finished a real
+  task; Firstmate code is removed only after that and after a verified backup.
+- **Herdr stays**; headless Pi workers get a worker view instead of a pane.
+- **Backend code lives in a new private repo `ai-system`**; Kinas stays public and holds the contract and the UI.
+- **A dedicated new user owns the new backend's folder on the lab; the captain wants the old account removed.** That removal
+  is destructive and is NOT part of this feature's first release: it needs its own checklist (what moves, a verified full
+  backup, the exact command, the captain's yes). Details are in the private `audit.md` §12.
+- **Cloud models: Kinas and the scratch repository only, to start.** Because Hermes itself thinks at a cloud provider, the same
+  list decides which repositories the new engine may work on at all (`prd.md` rule 6).
+- Speed test done: local Qwen3.8-27B IQ2 on the GPU writes ~4.4 tok/s and reads ~24 tok/s; thinking off makes a small task ~4×
+  faster. Local work is background and overnight work. Colibri must be started with `--gpu auto`.
+- Speed-test files left on the lab are listed in the private `audit.md` §13, with a delete-from date.
+
+**Gate 2 handoff (for Gate 3 and the first slice).** Read `architecture.md` first. Eight `[open]` items (its §11) must be proven
+by the tracer slice, each with a fallback: gateway dispatching `cto` with no chat platform; `cto` creating child cards; the
+review loop; heartbeat extending a claim; Pi on Colibri with thinking off; `hermes auth status nous` output; `hermes proxy`
+for escalation; Colibri's idle signal. Gate 3 must first re-read the companion and Rust files it names at `origin/main`
+(Gate 2 was designed against the `feat/cloud-store` worktree, `96e1333`). ADRs 0034–0040 (architecture.md §12) are offered, not
+yet written; write them when the captain says.
+
+**Gate 3 decisions (captain, 2026-12-06):** (1) status words derived on the lab; Firstmate's logic untouched. (2) Separate `engine_*`
+tables, no change to `crew_*`; task (definition) and run (one attempt: model, tokens, tests, corrections) are separate; evaluation
+tables (benchmark task, evaluation run, metrics, artifacts) belong to the evaluation feature and are not built here. (3) Hermes's
+review is advisory, report only, not a gate; the runner runs tests and security checks; the PR must be the tested commit; required
+checks green; the captain approves (PRD R-2 applied). (4) Build base: authorised to push `feat/cloud-store` and open a PR against
+`main`, after verifying the four commits, the diff and the scrub; no force-push, no rewrite, no unrelated changes; merge only
+after review and green required checks; then build from the updated `main`.
+
+**All four gates approved 2026-12-06. Next action: Slice 0.** Open decisions that block it, all the captain's: (1) merge PR #54
+(https://github.com/mecls/kinas/pull/54, the scrub; Vercel check red is the known Git-connected project, not code); (2) create the
+private repository `ai-system`; (3) the dedicated lab user and folder, root commands to be given exactly by the assistant; (4) whether
+to write ADRs 0034-0040 now. Nothing has been pushed, committed or installed for this feature; `KINAS-OVERVIEW.md` and this
+folder's tracked files (`prd.md`, `status.md`, `mockups/`) are uncommitted.

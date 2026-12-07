@@ -1,16 +1,18 @@
 import { useMutation, useQuery } from "convex/react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "../../convex/_generated/api";
-import { codeFromHash, freshness, inboxCount, TABS, TAB_WORDS, type Tab } from "./model.ts";
+import { allowlistOf, codeFromHash, freshness, inboxCount, tabShown, tabsFor, tabWord, type AnyTab } from "./model.ts";
+import { EMPTY_DRAFT, type Draft } from "./newTask.ts";
 import { clearToken, readToken, writeToken } from "./store.ts";
 import { Crew } from "./views/Crew.tsx";
 import { Factory } from "./views/Factory.tsx";
 import { Home } from "./views/Home.tsx";
 import { Inbox } from "./views/Inbox.tsx";
+import { NewTask } from "./views/NewTask.tsx";
 import { Item } from "./views/Item.tsx";
 import { Pair } from "./views/Pair.tsx";
 
-// The phone page (build spec §4 "The phone", §11.1): pair, then four tabs. An item opens from the Inbox or from a
+// The phone page (build spec §4 "The phone", §11.1): pair, then four tabs (a fifth, New task, while the summary has an allow-list). An item opens from the Inbox or from a
 // notification's address (`#item=<key>`); an unpaired token sends the person back to Pair with the reason.
 
 /** `#item=<key>`: the item a notification opened; null otherwise. */
@@ -34,13 +36,13 @@ function useNow(everyMs = 15_000): number {
 }
 
 function Paired({ token, onUnpaired }: { token: string; onUnpaired: () => void }) {
-  const [tab, setTab] = useState<Tab>("home");
+  const [asked, setTab] = useState<AnyTab>("home");
+  // The task being typed, kept in memory (never in storage) so it survives a visit to another tab.
+  const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT);
   const [itemKey, setItemKey] = useState<string | null>(() => itemFromHash(location.hash));
   const now = useNow();
   const reading = useQuery(api.phone.reading, { token });
   const inbox = useQuery(api.phone.inbox, { token });
-  // The Factory tab's figures: read only while that tab is open, so the other tabs ask the store for nothing more.
-  const weeks = useQuery(api.phone.weeks, tab === "factory" ? { token } : "skip");
 
   useEffect(() => {
     const on = () => {
@@ -59,6 +61,10 @@ function Paired({ token, onUnpaired }: { token: string; onUnpaired: () => void }
 
   const fresh = useMemo(() => freshness(reading, now), [reading, now]);
   const summary = reading?.summary ?? null;
+  const tabs = tabsFor(summary);
+  const tab = tabShown(asked, tabs);
+  // The Factory tab's figures: read only while that tab is open, so the other tabs ask the store for nothing more.
+  const weeks = useQuery(api.phone.weeks, tab === "factory" ? { token } : "skip");
   const label = summary?.label ?? "Linux machine";
   const items = inbox ?? [];
   const item = itemKey === null ? null : (items.find((i) => i.key === itemKey) ?? null);
@@ -74,14 +80,16 @@ function Paired({ token, onUnpaired }: { token: string; onUnpaired: () => void }
           <Inbox items={items} loading={inbox === undefined} fresh={fresh} label={label} now={now} onOpen={open} />
         ) : tab === "crew" ? (
           <Crew summary={summary} fresh={fresh} label={label} />
+        ) : tab === "new" ? (
+          <NewTask token={token} projects={allowlistOf(summary)} draft={draft} setDraft={setDraft} fresh={fresh} label={label} now={now} onUnpaired={onUnpaired} />
         ) : (
           <Factory weeks={weeks} label={label} />
         )}
       </main>
       <nav className="p-tabs" aria-label="Tabs">
-        {TABS.map((t) => (
+        {tabs.map((t) => (
           <button key={t} type="button" aria-current={tab === t ? "page" : undefined} onClick={() => { setTab(t); if (t !== "inbox") open(null); }}>
-            {TAB_WORDS[t]}
+            {tabWord(t)}
             {t === "inbox" && inboxCount(items) > 0 && <b>{inboxCount(items)}</b>}
           </button>
         ))}

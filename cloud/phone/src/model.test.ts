@@ -194,3 +194,36 @@ describe("the Factory tab's words", () => {
     expect(v.state === "ready" && v.asOf).toBe(WMON + 3 * 3_600_000);
   });
 });
+
+// ---- the New task tab (Hermes and Pi, slice 8): only while the summary carries an allow-list ----
+
+import { NEW_TAB, allowlistOf, tabShown, tabWord, tabsFor } from "./model.ts";
+
+test("a summary with no allow-list, an empty one, or none at all offers no New task: the phone is as it was", () => {
+  expect(allowlistOf(null)).toEqual([]);
+  expect(allowlistOf(summary(1))).toEqual([]);
+  expect(allowlistOf({ ...summary(1), allowlist: [] })).toEqual([]);
+  expect(tabsFor(null)).toEqual(["home", "inbox", "crew", "factory"]);
+  expect(tabsFor(summary(1))).toEqual(["home", "inbox", "crew", "factory"]);
+  expect(tabsFor({ ...summary(1), allowlist: [] })).toEqual(["home", "inbox", "crew", "factory"]);
+});
+
+test("a summary with names offers them sorted and once each, and the tab after the four", () => {
+  const s = { ...summary(1), allowlist: ["shop", "harbor", "shop", "Alpha"] };
+  expect(allowlistOf(s)).toEqual(["Alpha", "harbor", "shop"]);
+  expect(tabsFor(s)).toEqual(["home", "inbox", "crew", "factory", "new"]);
+  expect(NEW_TAB).toBe("new");
+  expect(tabWord("new")).toBe("New task");
+  expect(tabWord("inbox")).toBe("Inbox");
+});
+
+test("a name that is not a project's name is never offered, whatever the companion sent", () => {
+  expect(allowlistOf({ ...summary(1), allowlist: ["../etc", "ok", "has space", "", "/abs", "a".repeat(101)] })).toEqual(["ok"]);
+  expect(tabsFor({ ...summary(1), allowlist: ["../etc"] })).toEqual(["home", "inbox", "crew", "factory"]);
+});
+
+test("the tab being shown falls back to Home when the tab is gone (the list emptied while it was open)", () => {
+  expect(tabShown("new", ["home", "inbox", "crew", "factory"])).toBe("home");
+  expect(tabShown("new", ["home", "inbox", "crew", "factory", "new"])).toBe("new");
+  expect(tabShown("inbox", ["home", "inbox", "crew", "factory"])).toBe("inbox");
+});

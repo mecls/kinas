@@ -5,18 +5,20 @@
 //! engine in use is Hermes with an address, and a reply that is not the Hermes engine's own, or not exactly the shape the
 //! contract fixes, is the one fixed line.
 
-#![allow(dead_code, unused_imports)] // the red step: the stubs use none of these yet
-
 use super::engine::{clip_why, reason_ok, refuse};
 use super::engine_read::{engine_of, Engine};
 use super::remote_cmds::{reach_of, status_of, MachineState};
 use super::CrewError;
+use crate::readers::crew::CrewLive;
+use crate::readers::runtime::ReaderControl;
 use crate::readers::crew::engine::NOT_HERMES;
 use crate::readers::crew::neutral::{valid_card_id, valid_project};
 use crate::remote::{Request, Unreachable};
-use crate::store::Store;
+use crate::store::{now_ms, Store};
 use rusqlite::Connection;
 use serde::Serialize;
+use std::collections::HashSet;
+use tauri::{AppHandle, Manager};
 
 /// The most a task's words may be, in UTF-8 bytes.
 pub(crate) const MAX_WORDS_BYTES: usize = 8192;
@@ -45,7 +47,7 @@ pub struct Submitted {
 impl Submitted {
     /// Whether the crew's pages should read again: a task now exists.
     pub(crate) fn changes_the_crew(&self) -> bool {
-        false
+        matches!(self.outcome, SubmitOutcome::Created | SubmitOutcome::Already)
     }
 }
 
@@ -70,38 +72,148 @@ pub struct AllowlistChange {
 impl AllowlistChange {
     /// Whether the crew's pages should read again: the list changed.
     pub(crate) fn changes_the_crew(&self) -> bool {
-        false
+        self.outcome == AllowlistOutcome::Changed
     }
 }
 
 /// A request id as the companion takes one: `^[A-Za-z0-9][A-Za-z0-9._:-]{0,95}$`.
-pub(crate) fn valid_request_id(_id: &str) -> bool {
-    true
+pub(crate) fn valid_request_id(id: &str) -> bool {
+    let b = id.as_bytes();
+    (1..=96).contains(&b.len()) && b[0].is_ascii_alphanumeric() && b.iter().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b':' | b'-'))
 }
 
-/// What must hold before any call to submit: the input, then the Hermes engine and its address. Returns the address.
-pub(crate) fn before_the_submit(_conn: &Connection, _org: &str, _project: &str, _words: &str, _request_id: &str) -> Result<(String, String), CrewError> {
-    Ok(("stub@203.0.113.1".into(), "stub".into()))
+/// The engine in use is Hermes and has an address: returns the address and its label.
+fn engine_address(conn: &Connection, org: &str) -> Result<(String, String), CrewError> {
+    if engine_of(conn, org) != Engine::Hermes {
+        return Err(refuse("engine_not_ready", "The Hermes engine isn't the engine in use"));
+    }
+    crate::place::engine_place(conn, org).ok_or_else(|| refuse("no_engine_address", crate::readers::crew::engine::NO_ADDRESS))
+}
+
+fn check_project(project: &str) -> Result<(), CrewError> {
+    if valid_project(project) {
+        Ok(())
+    } else {
+        Err(refuse("bad_project", "That is not a project of the Hermes engine"))
+    }
+}
+
+/// What must hold before any call to submit: the input (project, then words, then request id), then the Hermes engine and its
+/// address. The input is judged before the store is read at all. Returns the address and its label.
+pub(crate) fn before_the_submit(conn: &Connection, org: &str, project: &str, words: &str, request_id: &str) -> Result<(String, String), CrewError> {
+    check_project(project)?;
+    if words.is_empty() {
+        return Err(refuse("bad_words", "Say what the task should do"));
+    }
+    if words.len() > MAX_WORDS_BYTES {
+        return Err(refuse("bad_words", format!("A task is at most {MAX_WORDS_BYTES} bytes")));
+    }
+    if words.contains('\0') {
+        return Err(refuse("bad_words", "A task can't hold a NUL character"));
+    }
+    if !valid_request_id(request_id) {
+        return Err(refuse("bad_request", "That is not a request of the Hermes engine"));
+    }
+    engine_address(conn, org)
 }
 
 /// What must hold before any call to change the allow-list: a project name, then the Hermes engine and its address.
-pub(crate) fn before_the_allowlist(_conn: &Connection, _org: &str, _project: &str) -> Result<(String, String), CrewError> {
-    Ok(("stub@203.0.113.1".into(), "stub".into()))
+pub(crate) fn before_the_allowlist(conn: &Connection, org: &str, project: &str) -> Result<(String, String), CrewError> {
+    check_project(project)?;
+    engine_address(conn, org)
 }
 
-/// PRD rule 18: while the Mac's own record says the engine's machine is unreachable now, a submit is refused here.
-pub(crate) fn refuse_if_unreachable(_conn: &Connection, _org: &str, _label: &str, _failing_since: Option<i64>, _now: i64) -> Result<(), CrewError> {
+/// PRD rule 18: while the Mac's own record of the engine's machine (the one the status bar reads) says it is unreachable now,
+/// a submit is refused here, in the door's words, and never queued. A machine that is only reconnecting, whose loop has
+/// stopped, or that has not been tried yet is not known to be down: the call is made.
+pub(crate) fn refuse_if_unreachable(conn: &Connection, org: &str, label: &str, failing_since: Option<i64>, now: i64) -> Result<(), CrewError> {
+    let status = status_of(label, reach_of(conn, org).as_ref(), failing_since, now);
+    if status.state == MachineState::Unreachable {
+        return Err(refuse("unreachable", status.problem.unwrap_or_else(|| Unreachable::NotReachable.words(label))));
+    }
     Ok(())
 }
 
-/// The door's answer to a submit, strictly.
-pub(crate) fn read_submit(_reply: Result<serde_json::Value, Unreachable>, _label: &str) -> Result<Submitted, CrewError> {
-    Ok(Submitted { outcome: SubmitOutcome::Created, task: None, reason: None, why: None })
+/// The door's answer, opened: an object with only the keys the verb's contract names, version 1, from the Hermes engine.
+/// An old companion's refusal (exit 2) and anything else that is not the engine's own is the one fixed line; a door failure
+/// is said in the door's words.
+fn open_reply(reply: Result<serde_json::Value, Unreachable>, label: &str, allowed: &[&str]) -> Result<serde_json::Map<String, serde_json::Value>, CrewError> {
+    let value = reply.map_err(|why| match why {
+        Unreachable::CompanionRefused => refuse("not_hermes", NOT_HERMES),
+        other => refuse("unreachable", other.words(label)),
+    })?;
+    let not_ours = || refuse("not_hermes", NOT_HERMES);
+    let serde_json::Value::Object(o) = value else { return Err(not_ours()) };
+    if o.keys().any(|k| !allowed.contains(&k.as_str())) {
+        return Err(not_ours());
+    }
+    if o.get("v").and_then(serde_json::Value::as_u64) != Some(1) || o.get("engine").and_then(serde_json::Value::as_str) != Some("hermes") {
+        return Err(not_ours());
+    }
+    Ok(o)
 }
 
-/// The door's answer to an allow-list change, strictly.
-pub(crate) fn read_allowlist(_reply: Result<serde_json::Value, Unreachable>, _label: &str) -> Result<AllowlistChange, CrewError> {
-    Ok(AllowlistChange { outcome: AllowlistOutcome::Changed, allowlist: vec![], reason: None, why: None })
+/// A field that is absent or a string; a present `null`, or anything else, is not ours.
+fn text<'a>(o: &'a serde_json::Map<String, serde_json::Value>, key: &str) -> Result<Option<&'a str>, CrewError> {
+    match o.get(key) {
+        None => Ok(None),
+        Some(serde_json::Value::String(s)) => Ok(Some(s.as_str())),
+        Some(_) => Err(refuse("not_hermes", NOT_HERMES)),
+    }
+}
+
+/// The door's answer to a submit, strictly: `{ v: 1, engine: "hermes", outcome }` with a `task` (a card id) exactly for
+/// `created` and `already`, and a `reason` and a `why` exactly for `refused`. Anything else is the one fixed line.
+pub(crate) fn read_submit(reply: Result<serde_json::Value, Unreachable>, label: &str) -> Result<Submitted, CrewError> {
+    let o = open_reply(reply, label, &["v", "engine", "outcome", "task", "reason", "why"])?;
+    let not_ours = || refuse("not_hermes", NOT_HERMES);
+    let outcome = match o.get("outcome").and_then(serde_json::Value::as_str) {
+        Some("created") => SubmitOutcome::Created,
+        Some("already") => SubmitOutcome::Already,
+        Some("refused") => SubmitOutcome::Refused,
+        _ => return Err(not_ours()),
+    };
+    match (outcome, text(&o, "task")?, text(&o, "reason")?, text(&o, "why")?) {
+        (SubmitOutcome::Created | SubmitOutcome::Already, Some(task), None, None) if valid_card_id(task) => Ok(Submitted { outcome, task: Some(task.to_string()), reason: None, why: None }),
+        (SubmitOutcome::Refused, None, Some(reason), Some(why)) if reason_ok(reason) => Ok(Submitted { outcome, task: None, reason: Some(reason.to_string()), why: Some(clip_why(why)) }),
+        _ => Err(not_ours()),
+    }
+}
+
+/// The allow-list a reply carries: at most 100 names, each a project name, none twice (case matters).
+fn names(value: &serde_json::Value) -> Result<Vec<String>, CrewError> {
+    let serde_json::Value::Array(list) = value else { return Err(refuse("not_hermes", NOT_HERMES)) };
+    let mut seen = HashSet::new();
+    let mut out = Vec::with_capacity(list.len());
+    for item in list {
+        match item {
+            serde_json::Value::String(name) if valid_project(name) && seen.insert(name.as_str()) => out.push(name.clone()),
+            _ => return Err(refuse("not_hermes", NOT_HERMES)),
+        }
+    }
+    if out.len() > MAX_ALLOWLIST {
+        return Err(refuse("not_hermes", NOT_HERMES));
+    }
+    Ok(out)
+}
+
+/// The door's answer to an allow-list change, strictly: `{ v: 1, engine: "hermes", outcome }` with an `allowlist` exactly for
+/// `changed` and `unchanged`, and a `reason` and a `why` exactly for `refused`. Anything else is the one fixed line.
+pub(crate) fn read_allowlist(reply: Result<serde_json::Value, Unreachable>, label: &str) -> Result<AllowlistChange, CrewError> {
+    let o = open_reply(reply, label, &["v", "engine", "outcome", "allowlist", "reason", "why"])?;
+    let not_ours = || refuse("not_hermes", NOT_HERMES);
+    let outcome = match o.get("outcome").and_then(serde_json::Value::as_str) {
+        Some("changed") => AllowlistOutcome::Changed,
+        Some("unchanged") => AllowlistOutcome::Unchanged,
+        Some("refused") => AllowlistOutcome::Refused,
+        _ => return Err(not_ours()),
+    };
+    let list = o.get("allowlist").map(names).transpose()?;
+    match (outcome, list, text(&o, "reason")?, text(&o, "why")?) {
+        (AllowlistOutcome::Changed | AllowlistOutcome::Unchanged, Some(allowlist), None, None) => Ok(AllowlistChange { outcome, allowlist, reason: None, why: None }),
+        (AllowlistOutcome::Refused, None, Some(reason), Some(why)) if reason_ok(reason) => Ok(AllowlistChange { outcome, allowlist: vec![], reason: Some(reason.to_string()), why: Some(clip_why(why)) }),
+        _ => Err(not_ours()),
+    }
 }
 
 /// A task for the Hermes engine's board: checked, then the door called with no store guard held, then the reply read.
@@ -131,6 +243,53 @@ pub(crate) fn set_allowlist(store: &Store, project: &str, on: bool, call: impl F
         before_the_allowlist(&conn, store.org_id(), project)?
     };
     read_allowlist(call(&target, &Request::set_allowlist(project.to_string(), on)), &label)
+}
+
+/// A task for the Hermes engine's board, typed by the captain. The page makes the request id and re-sends the same one after
+/// a door failure; nothing here rewrites it. The words are never stored and never logged (only the outcome and the time), the
+/// store's guard is not held across the door (ADR 0005), and a task now on the board tells the crew's pages to read again.
+#[tauri::command]
+pub async fn crew_submit(app: AppHandle, project: String, words: String, request_id: String) -> Result<Submitted, CrewError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let data_dir = app.state::<ReaderControl>().data_dir().to_path_buf();
+        let failing_since = app.state::<CrewLive>().remote_failing_since();
+        let started = std::time::Instant::now();
+        let store = app.state::<Store>();
+        let submitted = submit(&store, &project, &words, &request_id, failing_since, now_ms(), |target, req| crate::remote::call(target, &data_dir, req))?;
+        if submitted.changes_the_crew() {
+            tell_the_crew(&app);
+            // The new card shows within a few seconds: the readers take a reading now, as a changed place does.
+            app.state::<ReaderControl>().refresh();
+        }
+        log::info!("crew: submit {:?} in {} ms", submitted.outcome, started.elapsed().as_millis());
+        Ok(submitted)
+    })
+    .await
+    .map_err(|e| CrewError::internal(format!("the task did not finish: {e}")))?
+}
+
+/// A project switched on or off the Hermes engine's allow-list.
+#[tauri::command]
+pub async fn crew_set_allowlist(app: AppHandle, project: String, on: bool) -> Result<AllowlistChange, CrewError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let data_dir = app.state::<ReaderControl>().data_dir().to_path_buf();
+        let started = std::time::Instant::now();
+        let store = app.state::<Store>();
+        let change = set_allowlist(&store, &project, on, |target, req| crate::remote::call(target, &data_dir, req))?;
+        if change.changes_the_crew() {
+            tell_the_crew(&app);
+        }
+        log::info!("crew: allow-list {:?} in {} ms", change.outcome, started.elapsed().as_millis());
+        Ok(change)
+    })
+    .await
+    .map_err(|e| CrewError::internal(format!("the allow-list did not finish: {e}")))?
+}
+
+fn tell_the_crew(app: &AppHandle) {
+    use tauri::Emitter;
+    let _ = app.emit(crate::readers::runtime::CREW_CHANGED, ());
+    crate::tray::refresh(app);
 }
 
 #[cfg(test)]

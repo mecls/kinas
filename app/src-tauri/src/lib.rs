@@ -140,6 +140,8 @@ pub fn run() {
             crew::crew_task,
             crew::engine::crew_worker_log,
             crew::engine::crew_decide,
+            crew::engine_write::crew_submit,
+            crew::engine_write::crew_set_allowlist,
             crew::crew_focus_pane,
             crew::crew_open_pr,
             crew::crew_answer,

@@ -195,12 +195,12 @@ impl Request {
 
     /// A task typed by the captain, for the Hermes engine's board. The request id is the page's, passed on untouched.
     pub(crate) fn submit_task(project: String, words: String, request_id: String) -> Request {
-        Request::SubmitTask(SubmitBody { project, words: request_id, request_id: words })
+        Request::SubmitTask(SubmitBody { project, words, request_id })
     }
 
     /// A project switched on or off the Hermes engine's allow-list.
     pub(crate) fn set_allowlist(project: String, on: bool) -> Request {
-        Request::SetAllowlist(AllowlistBody { project, on, confirm: false })
+        Request::SetAllowlist(AllowlistBody { project, on, confirm: true })
     }
 }
 

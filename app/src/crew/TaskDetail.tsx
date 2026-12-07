@@ -6,6 +6,7 @@ import { Button, ChecksList, PanelBody, PanelFooter, PanelHeader, QuestionCard, 
 import { inboxKey } from "../ui/inboxKeys.ts";
 import { BADGE_OF, lanesOf, localMovedLine, reviewLine, shortCommit, worktreeLine } from "./board.ts";
 import { bareHead, checksOf, detailFailure, detailFor, prDetail, settingsLine, timelineOf, worktreeWord } from "./detail.ts";
+import { FROM_WORKER, engineKey, engineOffer, isEngineQuestion } from "./answerEngine.ts";
 import { ageText, answeredText, copiedText, replyText } from "./inbox.ts";
 import { EnginePanelBody } from "./EngineParts.tsx";
 import { approveOff } from "./engine.ts";
@@ -88,8 +89,10 @@ export function TaskDetail({
   const decision = view.current && shown && !gone ? (shown.decisions[0] ?? null) : null;
   // The Hermes engine's ready decision may be off: the engine's facts say why (tests, security, sandbox), and the companion refuses the same again.
   const approveBlocked = decision && shown?.engine ? approveOff(shown.engine) : null;
+  // On the Hermes engine the footer offers what the decision is (DESIGN.md 1.15): a question Answer and Deny, a ready one Approve, a held one nothing.
+  const offer = decision && shown?.engine ? engineOffer(decision) : null;
   const act = (action: "approve" | "answer" | "deny") => {
-    if (!decision) return;
+    if (!decision || (offer && engineKey(action, offer) === null)) return;
     if (action === "approve") {
       if (approveBlocked === null) onApprove(decision.task_id, decision.key);
     } else onOpenBox(decision.task_id, decision.key, action);
@@ -151,6 +154,11 @@ export function TaskDetail({
                 <div key={d.key} className="crew-decision" data-key={d.key}>
                   <QuestionCard question={d.summary} />
                   <p className="ui-ink2">
+                    {shown.engine && isEngineQuestion(d) && (
+                      <>
+                        <span data-testid="detail-from-worker">{FROM_WORKER}</span> ·{" "}
+                      </>
+                    )}
                     {d.verb === "captain-hold" ? "held for you" : <>key <span className="ui-mono">{d.key}</span></>} · {ageText(d.opened_at, Date.now())}
                   </p>
                   {d.copied_at !== null && d.answered === null && <p className="ui-ink2 inbox-copied">{copiedText(d.copied_at)}</p>}
@@ -257,17 +265,23 @@ export function TaskDetail({
           )}
         </PanelBody>
       )}
-      {decision && (
+      {decision && (offer === null || offer.approve || offer.answer || offer.deny) && (
         <PanelFooter>
-          <Button kind="text" hint="D" onClick={() => act("deny")}>
-            Deny
-          </Button>
-          <Button hint="R" onClick={() => act("answer")}>
-            Answer
-          </Button>
-          <Button kind="primary" hint="A" disabled={approveBlocked !== null} onClick={() => act("approve")}>
-            Approve
-          </Button>
+          {(offer === null || offer.deny) && (
+            <Button kind="text" hint="D" onClick={() => act("deny")}>
+              Deny
+            </Button>
+          )}
+          {(offer === null || offer.answer) && (
+            <Button hint="R" onClick={() => act("answer")}>
+              Answer
+            </Button>
+          )}
+          {(offer === null || offer.approve) && (
+            <Button kind="primary" hint="A" disabled={approveBlocked !== null} onClick={() => act("approve")}>
+              Approve
+            </Button>
+          )}
         </PanelFooter>
       )}
     </div>

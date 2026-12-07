@@ -7,6 +7,7 @@ import {
   BEFORE_COPY,
   NOT_SENT,
   crewErrorCode,
+  answerEngine,
   crewErrorOf,
   decideCrew,
   focusCrewPane,
@@ -57,6 +58,7 @@ import { HomePage } from "./pages/Home.tsx";
 import { InboxPage, type AnswerKind, type InboxBox } from "./pages/Inbox.tsx";
 import { TaskDetail } from "./crew/TaskDetail.tsx";
 import { taskHidden } from "./crew/detail.ts";
+import { answerFailure, answerNotice, answerWords, denyAction, denyOnEngine, nextAnswerId, recordTry, type AnswerTries } from "./crew/answerEngine.ts";
 import { decideDone, decideNotice } from "./crew/engine.ts";
 import { ALLOW_REPLY_MS, type AllowReply, effectiveAllowlist, replyFrom, settleReply } from "./crew/allowlist.ts";
 import { type Draft, EMPTY_DRAFT, emptyLine, projectsToOffer } from "./crew/newTask.ts";
@@ -201,6 +203,10 @@ export function App() {
   /** A reply box the Inbox should open: the task detail's Answer or Deny sends the captain there. */
   const [inboxRequest, setInboxRequest] = useState<(InboxBox & { seq: number }) | null>(null);
   /** An Inbox item the palette chose: the Inbox shows with it focused (interface polish, rule 16). */
+  /** Why the last answer on the Hermes engine did not go, for the Inbox's open box (DESIGN.md 1.15). */
+  const [answerProblem, setAnswerProblem] = useState<{ task: string; key: string; line: string; seq: number } | null>(null);
+  /** The last try of every answer on the Hermes engine, so a resend after a door failure goes under the same request id (PRD rule 18). */
+  const answerTries = useRef<AnswerTries>(new Map());
   const [inboxFocus, setInboxFocus] = useState<{ task: string; key: string; seq: number } | null>(null);
   /** A setting the palette chose: Settings scrolls to it and focuses its control (rule 16; build-spec 3.2). */
   const [settingsTarget, setSettingsTarget] = useState<{ id: string; seq: number } | null>(null);
@@ -632,6 +638,36 @@ export function App() {
           reloadCrew();
         }
       }
+      // A worker's question, answered on the Hermes engine (build spec §20 D2): the words go to the engine's companion under a request id that
+      // lives as long as the try (newTask.ts), and the companion's own sentence says what became of them. Deny is not built there yet.
+      if (crew?.engine != null && kind === "deny") {
+        say(denyOnEngine());
+        return false;
+      }
+      if (crew?.engine != null && kind === "answer") {
+        const checked = answerWords(text);
+        if (!checked.on || checked.words === null) return false;
+        const memo = nextAnswerId(answerTries.current, task, key, checked.words);
+        // Until the companion answers, the try is as good as a failed one: the same words reuse this id.
+        answerTries.current = recordTry(answerTries.current, task, key, memo, "door-failed");
+        setAnswerProblem(null);
+        const problem = (line: string) => setAnswerProblem((p) => ({ task, key, line, seq: (p?.seq ?? 0) + 1 }));
+        try {
+          const decided = await answerEngine(task, key, checked.words, memo.id);
+          answerTries.current = recordTry(answerTries.current, task, key, memo, "answered");
+          const n = answerNotice(decided);
+          say(n.text, n.error ? "error" : undefined);
+          if (n.problem !== null) problem(n.problem);
+          return n.close;
+        } catch (e) {
+          const line = answerFailure(crewErrorCode(e), crewErrorOf(e));
+          say(line, "error");
+          problem(line);
+          return false;
+        } finally {
+          reloadCrew();
+        }
+      }
       try {
         const result = await answerCrew(task, key, kind, text);
         if (result.sent) {
@@ -674,10 +710,15 @@ export function App() {
   );
   const openBox = useCallback(
     (task: string, key: string, kind: InboxBox["kind"]) => {
+      // Deny on the Hermes engine opens no box: it says it is not built, wherever it was pressed (the task panel, Home).
+      if (denyAction(crewRef.current?.engine != null) === "notice" && kind === "deny") {
+        say(denyOnEngine());
+        return;
+      }
       setInboxRequest((r) => ({ task, key, kind, seq: (r?.seq ?? 0) + 1 }));
       goTo("inbox");
     },
-    [goTo],
+    [goTo, say],
   );
   const openInboxItem = useCallback(
     (task: string, key: string) => {
@@ -839,7 +880,7 @@ export function App() {
             />
           </section>
           <section className="page" data-page="inbox" hidden={page !== "inbox"}>
-            <InboxPage crew={crew} error={crewError} folders={folders} request={inboxRequest} focus={inboxFocus} onAnswer={answer} />
+            <InboxPage crew={crew} error={crewError} folders={folders} request={inboxRequest} focus={inboxFocus} problem={answerProblem} onAnswer={answer} />
           </section>
           <section className="page" data-page="usage" hidden={page !== "usage"}>
             <UsagePage snapshot={usage.snapshot} error={usage.error} crew={crew} crewError={crewError} />

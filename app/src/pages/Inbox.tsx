@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { openCrewPr, type CrewDecision, type CrewSnapshot } from "../api.ts";
 import { fleetAsOf } from "../crew/board.ts";
+import { FROM_WORKER, answerWords, engineKey, engineOffer, isEngineQuestion } from "../crew/answerEngine.ts";
 import { ageText, answeredText, approveOffFor, copiedText, heldLine, inboxGroups, reconcileRows, replyText, titleOf } from "../crew/inbox.ts";
 import type { SeatedFolder } from "../shell/folders.ts";
 import { Dot, EmptyState, InboxItem, Section, SectionHeader, TitleRow } from "../ui/index.ts";
@@ -36,6 +37,8 @@ function Item({
   onBox,
   onAnswer,
   approveOff = null,
+  engine = false,
+  problem = null,
 }: {
   d: CrewDecision;
   held: boolean;
@@ -50,23 +53,37 @@ function Item({
   onAnswer: (kind: AnswerKind, text: string) => void;
   /** Why Approve is off for this item (the Hermes engine's facts), or null. */
   approveOff?: string | null;
+  /** The Hermes engine (DESIGN.md 1.15): what the item offers follows what it is, and a question's answer goes to the worker. */
+  engine?: boolean;
+  /** Why the last try did not go, said under the open box. */
+  problem?: string | null;
 }) {
+  const offer = engine ? engineOffer(d) : undefined;
+  const question = engine && isEngineQuestion(d);
   const folder = d.repo ? folders.find((f) => !f.removed && f.repo === d.repo) : undefined;
   const context = held ? (
     heldLine(d, now)
   ) : (
     <>
+      {question && (
+        <>
+          <span data-testid="inbox-from-worker">{FROM_WORKER}</span> ·{" "}
+        </>
+      )}
       {titleOf(d)} · <span className="ui-mono">{d.key}</span> · {ageText(d.opened_at, now)}
     </>
   );
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    const action = inboxKey(e, { boxOpen: box !== null, answered: d.answered !== null });
+    const pressed = inboxKey(e, { boxOpen: box !== null, answered: d.answered !== null });
+    const action = offer ? engineKey(pressed, offer) : pressed;
     if (!action) return;
     e.preventDefault();
     if (action === "approve") {
       if (approveOff === null) onAnswer("approve", "");
-    } else onBox(action);
+    } else press(action);
   };
+  // Deny on the Hermes engine opens no box: the shell says it is not built (DESIGN.md 1.15).
+  const press = (kind: InboxBox["kind"]) => (engine && kind === "deny" ? onAnswer("deny", "") : onBox(kind));
   return (
     <li className="inbox-item" data-task={d.task_id} data-key={d.key} data-verb={d.verb}>
       <InboxItem
@@ -79,7 +96,10 @@ function Item({
         state={box ? "answering" : "open"}
         answer={text}
         onAnswerChange={onText}
-        copyDisabled={box === "answer" && text.trim() === ""}
+        copyDisabled={box === "answer" && (engine ? !answerWords(text).on : text.trim() === "")}
+        offer={offer}
+        toWorker={question}
+        problem={problem ?? (engine && box === "answer" ? answerWords(text).off : null)}
         copied={byNote ? undefined : (copiedText(d.copied_at) ?? undefined)}
         byNote={byNote}
         answered={answeredText(d.answered) ?? undefined}
@@ -89,7 +109,7 @@ function Item({
         approveOff={approveOff}
         onApprove={() => onAnswer("approve", "")}
         onAnswer={() => onBox("answer")}
-        onDeny={() => onBox("deny")}
+        onDeny={() => press("deny")}
         onCopy={() => box && onAnswer(box, text)}
         onCancel={() => onBox(null)}
       />
@@ -103,6 +123,7 @@ export function InboxPage({
   folders = [],
   request = null,
   focus = null,
+  problem = null,
   onAnswer = async () => false,
 }: {
   crew: CrewSnapshot | null;
@@ -113,6 +134,8 @@ export function InboxPage({
   request?: (InboxBox & { seq: number }) | null;
   /** An item the palette chose (interface polish, rule 16): scrolled to and focused, where its keys work. */
   focus?: { task: string; key: string; seq: number } | null;
+  /** Why the last answer on the Hermes engine did not go (a refusal's sentence, or a door that could not be reached), for the item whose box is open. */
+  problem?: { task: string; key: string; line: string; seq: number } | null;
   /**
    * Resolves true once the answer is done with: on the clipboard (a launcher refusal after that still counts as copied),
    * or, on a Linux machine, delivered or no longer wanted — a door that failed keeps the box for a resend.
@@ -121,6 +144,12 @@ export function InboxPage({
 }) {
   const [box, setBox] = useState<(InboxBox & { text: string }) | null>(null);
   const busy = useRef(false);
+  /** The line under an open box: set by the shell's answer, gone when the words change or the box closes. */
+  const [said, setSaid] = useState<{ task: string; key: string; line: string } | null>(null);
+  useEffect(() => setSaid(problem ? { task: problem.task, key: problem.key, line: problem.line } : null), [problem]);
+  useEffect(() => {
+    if (!box) setSaid(null);
+  }, [box]);
 
   useEffect(() => {
     if (request) setBox({ task: request.task, key: request.key, kind: request.kind, text: "" });
@@ -177,10 +206,15 @@ export function InboxPage({
               now={crew.now}
               box={open?.kind ?? null}
               text={open?.text ?? ""}
-              onText={(text) => setBox((b) => (b ? { ...b, text } : b))}
+              onText={(text) => {
+                setSaid(null);
+                setBox((b) => (b ? { ...b, text } : b));
+              }}
               onBox={(kind) => setBox(kind ? { task: d.task_id, key: d.key, kind, text: open?.text ?? "" } : null)}
               onAnswer={(kind, text) => answer(d, kind, text)}
               approveOff={approveOffFor(crew, d)}
+              engine={crew.engine != null}
+              problem={said && said.task === d.task_id && said.key === d.key ? said.line : null}
             />
           );
         })}

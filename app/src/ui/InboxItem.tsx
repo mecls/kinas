@@ -14,6 +14,16 @@ import "./InboxItem.css";
 
 export const ANSWER_HINT = "Goes on the clipboard for the first mate's pane · Enter copies, ⇧Enter a new line, Esc closes";
 export const SEND_HINT = "Goes to the first mate · Enter sends, ⇧Enter a new line, Esc closes";
+/** The Hermes engine (DESIGN.md 1.15): the answer goes to the worker that asked. */
+export const WORKER_SEND_HINT = "Goes to the worker · Enter sends, ⇧Enter a new line, Esc closes";
+
+/** Which of the three actions an item offers; all three unless its caller says otherwise (the Hermes engine's items, DESIGN.md 1.15). */
+export interface Offer {
+  approve: boolean;
+  answer: boolean;
+  deny: boolean;
+}
+const ALL: Offer = { approve: true, answer: true, deny: true };
 
 export function InboxItem({
   cat,
@@ -33,6 +43,9 @@ export function InboxItem({
   compact = false,
   extra,
   approveOff,
+  offer = ALL,
+  toWorker = false,
+  problem,
   onAnswerChange,
   onApprove,
   onAnswer,
@@ -68,6 +81,12 @@ export function InboxItem({
   extra?: { label: string; onClick: () => void };
   /** Why Approve cannot be pressed yet (the Hermes engine: tests not run, a failed check, no proven sandbox): the button is off and the reason is said under the item. */
   approveOff?: string | null;
+  /** The actions offered; one not offered is not drawn (a held item on the Hermes engine offers none, a ready item Approve alone). */
+  offer?: Offer;
+  /** The answer goes to a worker on the Hermes engine: the box's button is Send, and its hint says where it goes. */
+  toWorker?: boolean;
+  /** The one line that says why the last try did not go: a refusal's own sentence, or a door that could not be reached. */
+  problem?: string | null;
   onAnswerChange?: (text: string) => void;
   onApprove: () => void;
   onAnswer: () => void;
@@ -119,38 +138,49 @@ export function InboxItem({
               onKeyDown={onBoxKey}
             />
             <div className="ui-inbox-answer-row">
-              <span className="ui-inbox-hint">{byNote ? SEND_HINT : ANSWER_HINT}</span>
+              <span className="ui-inbox-hint">{toWorker ? WORKER_SEND_HINT : byNote ? SEND_HINT : ANSWER_HINT}</span>
               <Button kind="primary" disabled={copyDisabled} onClick={() => onCopy?.()}>
-                {byNote ? "Send" : "Copy and go"}
+                {byNote || toWorker ? "Send" : "Copy and go"}
               </Button>
             </div>
+            {problem && (
+              <p className="ui-inbox-rec ui-inbox-problem" data-testid="inbox-answer-error" role="alert">
+                {problem}
+              </p>
+            )}
           </div>
         )}
         {copied && <p className="ui-inbox-rec inbox-copied">{copied}</p>}
         {answered && <p className="ui-inbox-rec inbox-answered">{answered}</p>}
         {reply && <p className="ui-inbox-rec inbox-reply">{reply}</p>}
-        {approveOff && !answering && !answered && (
+        {approveOff && offer.approve && !answering && !answered && (
           <p className="ui-inbox-rec inbox-approve-off" data-testid="inbox-approve-off">
             Approve is off: {approveOff}
           </p>
         )}
       </div>
-      {!answering && !answered && (
+      {!answering && !answered && (offer.approve || offer.answer || offer.deny || extra) && (
         <div className="ui-inbox-acts">
           {extra && (
             <Button kind="text" className="ui-inbox-extra" onClick={extra.onClick}>
               {extra.label}
             </Button>
           )}
-          <Button kind="text" hint={keys ? "D" : undefined} onClick={onDeny}>
-            Deny
-          </Button>
-          <Button hint={keys ? "R" : undefined} onClick={onAnswer}>
-            Answer
-          </Button>
-          <Button kind="primary" hint={keys ? "A" : approveHint} disabled={Boolean(approveOff)} onClick={onApprove}>
-            {approveLabel}
-          </Button>
+          {offer.deny && (
+            <Button kind="text" hint={keys ? "D" : undefined} onClick={onDeny}>
+              Deny
+            </Button>
+          )}
+          {offer.answer && (
+            <Button hint={keys ? "R" : undefined} onClick={onAnswer}>
+              Answer
+            </Button>
+          )}
+          {offer.approve && (
+            <Button kind="primary" hint={keys ? "A" : approveHint} disabled={Boolean(approveOff)} onClick={onApprove}>
+              {approveLabel}
+            </Button>
+          )}
         </div>
       )}
     </div>

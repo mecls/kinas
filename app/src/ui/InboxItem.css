@@ -30,6 +30,10 @@
   line-height: var(--lh-sm);
   color: var(--ink-2);
 }
+/* The Hermes engine (DESIGN.md 1.15): a refusal's own sentence under the open box, in --danger. */
+.ui-inbox-problem {
+  color: var(--danger);
+}
 .ui-inbox-acts {
   display: flex;
   align-items: center;

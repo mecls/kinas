@@ -23,6 +23,11 @@ export function engineOffer(d: Shape): { approve: boolean; answer: boolean; deny
   return { approve: false, answer: false, deny: false };
 }
 
+/** What a pressed A, R or D does on the Hermes engine: only what the item offers; anything else is nothing. */
+export function engineKey(action: "approve" | "answer" | "deny" | null, offer: { approve: boolean; answer: boolean; deny: boolean }): "approve" | "answer" | "deny" | null {
+  return action !== null && offer[action] ? action : null;
+}
+
 /** Every worker question goes straight to the captain: nothing says Hermes answered (PRD rule 10). */
 export const FROM_WORKER = "From the worker";
 

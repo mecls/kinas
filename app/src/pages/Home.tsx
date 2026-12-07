@@ -1,5 +1,6 @@
 import { useEffect, useMemo, type KeyboardEvent } from "react";
 import type { CrewDecision, CrewSnapshot, ProjectRow, UsageSnapshot } from "../api.ts";
+import { FROM_WORKER, engineKey, engineOffer, isEngineQuestion } from "../crew/answerEngine.ts";
 import { ageText, answeredText, copiedText, heldLine, replyText, titleOf } from "../crew/inbox.ts";
 import { useCleared } from "../crew/useCleared.ts";
 import { seatFolders, shownFolders } from "../shell/folders.ts";
@@ -168,7 +169,7 @@ export function HomePage({
         ) : (
           <ul className="ui-inbox inbox-list">
             {waiting.slice(0, WAITING_SHOWN).map((d) => (
-              <Waiting key={`${d.task_id}\u0000${d.key}`} d={d} folders={seated} now={crew!.now} onApprove={onApprove} onOpenBox={onOpenBox} />
+              <Waiting key={`${d.task_id}\u0000${d.key}`} d={d} folders={seated} now={crew!.now} engine={crew!.engine != null} onApprove={onApprove} onOpenBox={onOpenBox} />
             ))}
           </ul>
         )}
@@ -186,18 +187,23 @@ function Waiting({
   d,
   folders,
   now,
+  engine = false,
   onApprove,
   onOpenBox,
 }: {
   d: CrewDecision;
   folders: readonly ReturnType<typeof seatFolders>[number][];
   now: number;
+  /** The Hermes engine (DESIGN.md 1.15): the item offers what it is, and a worker's question says so. */
+  engine?: boolean;
   onApprove: (task: string, key: string) => void;
   onOpenBox: (task: string, key: string, kind: "answer" | "deny") => void;
 }) {
+  const offer = engine ? engineOffer(d) : undefined;
   const folder = d.repo ? folders.find((f) => !f.removed && f.repo === d.repo) : undefined;
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    const action = inboxKey(e, { boxOpen: false, answered: d.answered !== null });
+    const pressed = inboxKey(e, { boxOpen: false, answered: d.answered !== null });
+    const action = offer ? engineKey(pressed, offer) : pressed;
     if (!action) return;
     e.preventDefault();
     if (action === "approve") onApprove(d.task_id, d.key);
@@ -212,7 +218,8 @@ function Waiting({
         tabIndex={0}
         onKeyDown={onKeyDown}
         question={d.summary || titleOf(d)}
-        context={d.verb === "captain-hold" ? heldLine(d, now) : `${titleOf(d)} · ${ageText(d.opened_at, now)}`}
+        context={d.verb === "captain-hold" ? heldLine(d, now) : `${engine && isEngineQuestion(d) ? `${FROM_WORKER} · ` : ""}${titleOf(d)} · ${ageText(d.opened_at, now)}`}
+        offer={offer}
         copied={d.answered ? undefined : (copiedText(d.copied_at) ?? undefined)}
         answered={answeredText(d.answered) ?? undefined}
         reply={replyText(d.answered) ?? undefined}

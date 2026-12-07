@@ -266,7 +266,12 @@ mod tests {
         // The Factory page since 2026-11-28 (slice 12).
         assert!(check_shortcuts(&map(&[("go.factory", "Cmd+6")])).is_ok());
         assert!(check_shortcuts(&map(&[("go.factory", "Cmd+6"), ("go.inbox", "Cmd+6")])).is_err());
-        assert_eq!(SHORTCUT_ACTIONS.len(), 9);
+        // The Mac's New task sheet: ⌘N, and a chord another action holds is refused.
+        assert!(check_shortcuts(&map(&[("new.task", "Cmd+N")])).is_ok());
+        assert!(check_shortcuts(&map(&[("new.task", "Cmd+N"), ("go.inbox", "Cmd+N")])).is_err());
+        assert!(check_shortcuts(&map(&[("new.task", "Ctrl+N")])).is_err(), "a chord without ⌘ is still refused");
+        assert_eq!(SHORTCUT_ACTIONS.len(), 10);
+        assert_eq!(SHORTCUT_ACTIONS.iter().filter(|a| **a == "new.task").count(), 1);
     }
 
     #[test]

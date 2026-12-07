@@ -1,6 +1,6 @@
 import { browser, expect } from "@wdio/globals";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setEngineDown } from "../fake-engine/make.ts";
@@ -296,6 +296,90 @@ describe("the Crew page with the Hermes engine", () => {
     );
     const onDisk = JSON.parse(readFileSync(join(dataDir, "fake-engine", "companion", "state", "runner", "allowlist.json"), "utf8")) as { v: number; projects: string[] };
     expect(onDisk).toEqual({ v: 1, projects: ["kinas"] });
+    await go("Crew");
+  });
+
+  // Slice 8, through the real door to the real companion CLI against the fake Hermes (ADR 0033 and 0036; AC-5's Mac half): a worker's question is in the Inbox
+  // from the worker; Deny says it is not built; the lab being unreachable refuses an answer at once and the box keeps the words; the answer, once delivered, is
+  // a comment by the captain and an unblock that Hermes records; a second answer to the same question finds it answered. The reading here is static, so the item
+  // stays in the Inbox: that it leaves when the card moves on is the companion's and the reading's job, proven in their tests.
+  const ANSWER = "Yes, cover the docs folder as well.";
+  const writesLog = join(dataDir, "fake-engine", "world", "writes.log");
+  const inbox = () => {
+    const item = document.querySelector<HTMLElement>('li.inbox-item[data-task="t_00000006"]');
+    const box = item?.querySelector<HTMLTextAreaElement>("textarea") ?? null;
+    return {
+      has: item !== null,
+      verb: item?.getAttribute("data-verb") ?? null,
+      key: item?.getAttribute("data-key") ?? null,
+      fromWorker: item?.querySelector('[data-testid="inbox-from-worker"]')?.textContent?.trim() ?? null,
+      buttons: [...(item?.querySelectorAll<HTMLButtonElement>(".ui-inbox-acts button") ?? [])].map((b) => b.textContent?.trim().replace(/[A-Z]$/, "") ?? ""),
+      boxOpen: box !== null,
+      words: box?.value ?? null,
+      error: item?.querySelector('[data-testid="inbox-answer-error"]')?.textContent?.trim() ?? null,
+      notice: document.querySelector(".sidebar-notice")?.textContent?.trim() ?? null,
+    };
+  };
+  const press = (label: string) =>
+    browser.execute((l: string) => {
+      const item = document.querySelector<HTMLElement>('li.inbox-item[data-task="t_00000006"]')!;
+      [...item.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim().startsWith(l))!.click();
+    }, label);
+  const typeAnswer = (text: string) =>
+    browser.execute((t: string) => {
+      const box = document.querySelector<HTMLTextAreaElement>('li.inbox-item[data-task="t_00000006"] textarea')!;
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, t);
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    }, text);
+  const written = () => (existsSync(writesLog) ? readFileSync(writesLog, "utf8").trim().split("\n") : []);
+
+  it("a worker's question is in the Inbox from the worker, with the key of its block, and Answer and Deny to choose from", async () => {
+    await go("Inbox");
+    const q = await waitInPage(inbox, (p) => p.has, "the worker's question never reached the Inbox");
+    expect(q.key).toBe("b3-1796590300");
+    expect(q.fromWorker).toBe("From the worker");
+    expect(q.buttons.some((b) => b.startsWith("Answer"))).toBe(true);
+    mkdirSync(shots, { recursive: true });
+    await browser.saveScreenshot(join(shots, "engine-question.png"));
+  });
+
+  it("Deny is not built: it says so, opens no box, and sends nothing", async () => {
+    await press("Deny");
+    const said = await waitInPage(inbox, (p) => p.notice !== null && p.notice.startsWith("Deny arrives with corrections"), "Deny never said it was not built");
+    expect(said.boxOpen).toBe(false);
+    expect(written()).toEqual([]);
+  });
+
+  it("with the engine's machine unreachable an answer is refused at once in the door's words, and the box keeps the words (rule 18)", async () => {
+    setEngineDown(dataDir, true);
+    await press("Answer");
+    await waitInPage(inbox, (p) => p.boxOpen, "the answer box never opened");
+    await typeAnswer(ANSWER);
+    await press("Send");
+    const down = await waitInPage(inbox, (p) => (p.error ?? p.notice ?? "").includes("can't reach"), "the unreachable refusal never showed", 20000);
+    expect(down.words).toBe(ANSWER);
+    expect(down.boxOpen).toBe(true);
+    expect(written()).toEqual([]);
+    setEngineDown(dataDir, false);
+  });
+
+  it("the answer, sent again, is delivered: Hermes records the captain's comment and then the unblock, and the Mac says the worker continues", async () => {
+    await press("Send");
+    await waitInPage(() => ({ n: 0 }), () => true, "", 1);
+    await browser.waitUntil(async () => written().length >= 2, { timeout: 30000, timeoutMsg: `Hermes never recorded the answer; wrote: ${JSON.stringify(written())}` });
+    expect(written()).toEqual([`comment:${ANSWER}`, "unblock"]);
+    const sent = await waitInPage(inbox, (p) => (p.notice ?? "").startsWith("Sent to the worker"), "the Mac never said the answer was sent");
+    expect(sent.notice).toBe("Sent to the worker: it continues from your answer");
+    await browser.saveScreenshot(join(shots, "engine-answered.png"));
+  });
+
+  it("a second answer to the same question finds it answered, and writes nothing more", async () => {
+    await press("Answer");
+    await waitInPage(inbox, (p) => p.boxOpen, "the answer box did not open again");
+    await typeAnswer("No, leave the docs out.");
+    await press("Send");
+    await waitInPage(inbox, (p) => (p.notice ?? "") === "Already answered", "the second answer was not said to be answered already");
+    expect(written()).toEqual([`comment:${ANSWER}`, "unblock"]);
     await go("Crew");
   });
 

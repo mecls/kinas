@@ -174,3 +174,19 @@ review["runs"][1]["started_at"] = 1796588500
 review["runs"][1]["ended_at"] = 1796589000
 with open(os.path.join(D, "kanban", "show.merge.synthetic.json"), "w") as f:
     f.write(json.dumps(review, indent=2) + "\n")
+
+# The card the e2e's Answer is given to (Slice 8): the question the reading's t_00000006 asks, as the blocked card Hermes shows. A `needs_input` block in run 3 at
+# second 1796590300, so its key is b3-1796590300. The fake Hermes prints this while the card is blocked and the same card as ready after an `unblock`.
+q = json.load(open(os.path.join(D, "kanban", "show.blocked.synthetic.json")))
+q["task"]["id"] = "t_00000006"
+q["task"]["status"] = "blocked"
+q["task"]["tenant"] = "scratch-repo"
+q["task"]["title"] = "Task number 6: needs-you"
+for e in q["events"]:
+    if e["kind"] == "blocked":
+        e["run_id"] = 3
+        e["created_at"] = 1796590300
+        e["payload"]["reason"] = "Should the licence check also cover the docs folder?"
+        e["payload"]["kind"] = "needs_input"
+with open(os.path.join(D, "kanban", "show.question.synthetic.json"), "w") as f:
+    f.write(json.dumps(q, indent=2) + "\n")

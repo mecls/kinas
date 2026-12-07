@@ -72,12 +72,21 @@ export function makeFakeEngine(dataDir: string, vps: FakeVps | null, opts: { rea
       `  "kanban show t_c3000003 --json") cat "$W/show.ready.synthetic.json";;`,
       // The task the reading calls ready: the Approve path reads it fresh, as the merge gate does.
       `  "kanban show t_000000f0 --json") cat "$W/show.merge.synthetic.json";;`,
+      // Slice 8: the worker's question. Blocked until an \`unblock\` is run; the captain's comment and the unblock are logged for the spec to read.
+      `  "kanban show t_00000006 --json") if [ -e "$W/unblocked" ]; then sed 's/"status": "blocked"/"status": "ready"/' "$W/show.question.synthetic.json"; else cat "$W/show.question.synthetic.json"; fi;;`,
+      `  "kanban comment t_00000006 --author captain -- "*) shift 6; printf 'comment:%s\\n' "$*" >> "$W/writes.log"; echo "Comment added";;`,
+      `  "kanban unblock t_00000006") : > "$W/unblocked"; echo "unblock" >> "$W/writes.log"; echo "Unblocked t_00000006";;`,
       `  *) echo "the fake Hermes answers only the recorded calls" >&2; exit 2;;`,
       `esac`,
     ].join("\n"),
   );
   const held = opts.reading ?? "full";
-  if (held === "full") copyFileSync(join(fixtures, "reading.full.synthetic.json"), join(root, "state", "engine-reading.json"));
+  if (held === "full") {
+    // The question the Mac answers is a real one's key: the block's run and second (b<run>-<seconds>), as the companion keys a `needs_input` block.
+    const full = JSON.parse(readFileSync(join(fixtures, "reading.full.synthetic.json"), "utf8")) as { decisions: { task: string; key: string }[] };
+    for (const d of full.decisions) if (d.task === "t_00000006") d.key = "b3-1796590300";
+    writeFileSync(join(root, "state", "engine-reading.json"), JSON.stringify(full));
+  }
   if (held === "minimal") copyFileSync(join(fixtures, "reading.minimal.synthetic.json"), join(root, "state", "engine-reading.json"));
 
   // Slice 7: the cloud allow-list the runner reads (the companion edits it through the door), and the one project's folder on the engine's machine with its

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseReading } from "@kinas/engine-contract";
@@ -200,6 +200,8 @@ describe("the decide verb (ADR 0036, Slice 6: Approve)", () => {
     expect(out.reply).toEqual({ v: 1, engine: "hermes", outcome: "delivered" });
     expect(merged(r.g.seen).length).toBe(1);
     expect(completes(r.calls).length).toBe(1);
+    // the request id the Mac sent is the one that is kept, so the same tap again is already
+    expect(readdirSync(join(w.paths.state, "decisions"))).toEqual(["req-0001.json"]);
   });
 
   test("a refusal is an answer with its reason and sentence, exit 0, so the door does not lose it", async () => {

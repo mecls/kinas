@@ -85,3 +85,12 @@ test("the catch-up covers the items still waiting that no push has reached, and 
   expect(keysToCatchUp(rows)).toEqual(["open-unpushed", "open-unpushed-2"]);
   expect(keysToCatchUp([])).toEqual([]);
 });
+
+test("a Hermes worker's question, keyed <card>@b<run>-<seconds>@<opened_at>, makes a notification the store will send", () => {
+  const key = "t_0a1b2c3d@b12-1779999000@1779999000000";
+  const p = itemPayload({ key, project: "shop", title: "Fix the login page", question: "Which license should the new file carry?\nMIT or Apache?" });
+  expect(payloadViolation(p)).toBeNull();
+  expect(p.url).toBe("/#item=t_0a1b2c3d%40b12-1779999000%401779999000000");
+  expect(p.body).toBe("Which license should the new file carry?");
+  expect(decodeURIComponent(p.url.slice("/#item=".length))).toBe(key);
+});

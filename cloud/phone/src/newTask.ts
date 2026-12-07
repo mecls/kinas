@@ -9,7 +9,7 @@ import { ago, mintRequestId } from "./model.ts";
 export const MAX_WORDS_BYTES = WORDS_MAX_BYTES;
 
 /** What the tab says about itself, once, in the quiet line under the box. */
-export const SEND_NOTE = "Goes to Hermes through the home lab. Only your words are sent, and the store forgets them once the home lab has them. Slow work: it waits first, then takes minutes to hours.";
+export const SEND_NOTE = "Goes to Hermes through the home lab. Only your words are sent. The store forgets them once the home lab has them, or after a day. Slow work: it waits first, then takes minutes to hours.";
 export const EMPTY_LIST_LINE = "No tasks sent from this phone yet.";
 export const NO_PROJECT_LINE = "No project is on the allow-list yet.";
 const TOO_OLD = "Too old: the home lab didn't pick it up. Send it again.";

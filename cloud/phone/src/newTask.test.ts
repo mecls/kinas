@@ -183,5 +183,6 @@ describe("the phone's own list", () => {
 test("the quiet line says where the words go and how long they stay, and no more", () => {
   expect(SEND_NOTE).toMatch(/Hermes/);
   expect(SEND_NOTE).toMatch(/words/i);
-  expect(SEND_NOTE.length).toBeLessThan(200);
+  expect(SEND_NOTE).toMatch(/after a day/);
+  expect(SEND_NOTE.length).toBeLessThan(240);
 });

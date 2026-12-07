@@ -104,7 +104,8 @@ export const submitTask = mutation({
     const existing: SubmissionFacts | null = known
       ? { requestId, project: known.project, status: known.status, task: known.task ?? null, reason: known.reason ?? null, why: known.why ?? null, mine: known.deviceId === device._id }
       : null;
-    const pending = (await ctx.db.query("submissions").withIndex("by_device", (q) => q.eq("deviceId", device._id)).collect()).filter((s) => s.status === "pending").length;
+    // Counted from the waiting ones alone, which are at most 20 a phone and none older than a day, so a phone's history is never read.
+    const pending = (await ctx.db.query("submissions").withIndex("by_status", (q) => q.eq("status", "pending")).collect()).filter((s) => s.deviceId === device._id).length;
     const allowlist = (await ctx.db.query("reading").first())?.summary.allowlist ?? null;
     const verdict = judgeTask({ project, words, requestId, allowlist, pending, existing });
     if ("refused" in verdict) return { refused: verdict.refused, why: verdict.why };

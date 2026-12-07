@@ -1,6 +1,6 @@
-import type { CrewTask, EngineHeaderView, EngineTaskView } from "../api.ts";
+import type { CrewTask, EngineHeaderView, EngineTaskView, FeedLine } from "../api.ts";
 import { StatusBadge, Tag } from "../ui/index.ts";
-import { approveOff, correctionsText, escalationText, hermesLine, kindTag, securityTag, testsTag, tokensText, waitText, type Tone } from "./engine.ts";
+import { approveOff, correctionsText, escalationText, feedLabel, feedTime, hermesLine, kindTag, securityTag, testsTag, tokensText, waitText, type Tone } from "./engine.ts";
 
 // The Hermes engine's parts on the Crew page (DESIGN.md 1.15): the details a worker's card shows, Hermes's own card above
 // the lanes, and the worker panel's body. Composition only: the words are engine.ts's and the lab's. Read-only in this slice:
@@ -75,6 +75,35 @@ export function HermesCard({ engine, tasks }: { engine: EngineHeaderView; tasks:
   );
 }
 
+/**
+ * The worker's activity feed (DESIGN.md 1.15: request, activity feed, tests …): the runner's lines, oldest first, as text. The lines
+ * come from the lab already scrubbed; React draws them as text, never markup. A read that failed keeps the lines held and says why.
+ */
+export function WorkerFeed({ lines, error }: { lines: readonly FeedLine[]; error: string | null }) {
+  return (
+    <div data-testid="engine-feed">
+      {lines.length === 0 ? (
+        <p className="ui-ink2" data-testid="engine-feed-empty">
+          No activity yet
+        </p>
+      ) : (
+        <ul className="crew-feed">
+          {lines.map((l, i) => (
+            <li key={`${l.at}-${i}`} className="crew-feed-line" data-kind={l.kind}>
+              <span className="ui-mono crew-meta">{feedTime(l.at)}</span> <span className="crew-meta">{feedLabel(l.kind)}</span> {l.text}
+            </li>
+          ))}
+        </ul>
+      )}
+      {error && (
+        <p className="crew-engine-line" data-tone="warn" data-testid="engine-feed-error">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
 const ADVISORY: Record<string, string> = {
   none: "Hermes has not reviewed yet.",
   pending: "Hermes's advisory review is running.",
@@ -83,7 +112,7 @@ const ADVISORY: Record<string, string> = {
 };
 
 /** The worker panel's body (PRD §4 Worker detail): the facts in the order the mockup draws them. */
-export function EnginePanelBody({ engine }: { engine: EngineTaskView }) {
+export function EnginePanelBody({ engine, feed }: { engine: EngineTaskView; feed?: { lines: readonly FeedLine[]; error: string | null } }) {
   const off = approveOff(engine);
   const tests = testsTag(engine);
   const sec = securityTag(engine);
@@ -96,6 +125,12 @@ export function EnginePanelBody({ engine }: { engine: EngineTaskView }) {
       </p>
       <p className="ui-ink2">{unknown(engine.activity)}</p>
       {waitText(engine) && <p className="crew-engine-line">{waitText(engine)}</p>}
+      {feed && (
+        <>
+          <h4>Activity</h4>
+          <WorkerFeed lines={feed.lines} error={feed.error} />
+        </>
+      )}
       <h4>Tests</h4>
       <p className="crew-engine-line" data-tone={tests?.tone ?? "warn"} data-testid="engine-tests">
         {tests?.text ?? "tests: unknown"}

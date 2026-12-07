@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { CrewTask, EngineHeaderView, EngineTaskView } from "../api.ts";
-import { approveOff, correctionsText, escalationText, hermesLine, kindTag, ordinal, securityTag, testsTag, tokensText, waitText, WARN_DAYS } from "./engine.ts";
+import { approveOff, correctionsText, escalationText, FEED_MAX, feedLabel, feedTime, hermesLine, mergeFeed, kindTag, ordinal, securityTag, testsTag, tokensText, waitText, WARN_DAYS } from "./engine.ts";
 
 // The Crew page's rules for the Hermes engine (DESIGN.md 1.15, PRD rules 3, 4, 7, 8, 9). The lab sends the word; these only say it.
 
@@ -125,4 +125,36 @@ describe("Hermes's card", () => {
     expect(hermesLine(header({ checks: [{ id: "gateway", ok: true, why: null }] }), []).problem).toBeNull();
   });
   test("a release that is not the pinned one is shown", () => expect(hermesLine(header({ pinned: false, version: "0.24.0" }), []).problem).toBe("Hermes 0.24.0 is not the release this Kinas reads"));
+});
+
+describe("the worker feed (DESIGN.md 1.15, the worker panel's activity)", () => {
+  const l = (n: number, text = `step ${n}`, kind: "tool" | "test" = "tool") => ({ at: 1_796_590_000_000 + n * 1000, kind, text });
+  const empty = { lines: [], next: 0 };
+
+  test("a first read fills the feed and remembers where to continue", () => {
+    expect(mergeFeed(empty, { lines: [l(1), l(2)], next: 2 })).toEqual({ lines: [l(1), l(2)], next: 2 });
+  });
+  test("a later read appends only what is new", () => {
+    const first = mergeFeed(empty, { lines: [l(1), l(2)], next: 2 });
+    expect(mergeFeed(first, { lines: [l(3)], next: 3 })).toEqual({ lines: [l(1), l(2), l(3)], next: 3 });
+    expect(mergeFeed(first, { lines: [], next: 2 })).toEqual(first);
+  });
+  test("a feed that got shorter is a new run: it replaces what was held, never mixes with it", () => {
+    const held = mergeFeed(empty, { lines: [l(1), l(2), l(3)], next: 3 });
+    expect(mergeFeed(held, { lines: [l(9)], next: 1 })).toEqual({ lines: [l(9)], next: 1 });
+  });
+  test("only the newest FEED_MAX lines are kept", () => {
+    const many = Array.from({ length: FEED_MAX + 30 }, (_, i) => l(i));
+    const out = mergeFeed(empty, { lines: many, next: many.length });
+    expect(out.lines).toHaveLength(FEED_MAX);
+    expect(out.lines[0]).toEqual(l(30));
+    expect(out.next).toBe(FEED_MAX + 30);
+  });
+  test("the words a line shows: a kind the panel names, a time that is the clock's and never a guess", () => {
+    expect(feedLabel("test")).toBe("tests");
+    expect(feedLabel("question")).toBe("question");
+    expect(feedLabel("prompt")).toBe("brief");
+    expect(feedTime(Date.UTC(2026, 11, 7, 9, 5, 7))).toMatch(/^\d{2}:\d{2}:\d{2}$/);
+    expect(feedTime(Number.NaN)).toBe("--:--:--");
+  });
 });

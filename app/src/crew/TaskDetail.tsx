@@ -8,6 +8,7 @@ import { BADGE_OF, lanesOf, localMovedLine, reviewLine, shortCommit, worktreeLin
 import { bareHead, checksOf, detailFailure, detailFor, prDetail, settingsLine, timelineOf, worktreeWord } from "./detail.ts";
 import { ageText, answeredText, copiedText, replyText } from "./inbox.ts";
 import { EnginePanelBody } from "./EngineParts.tsx";
+import { useWorkerFeed } from "./useWorkerFeed.ts";
 
 // The right panel's second occupant (build spec §4 Task detail; mockup task-detail.html): what Firstmate reports about
 // one task, read from Rust with `crew_task`, beside the reader in the aside and switched by `hidden` — the reader stays
@@ -60,6 +61,9 @@ export function TaskDetail({
       live = false;
     };
   }, [id, hidden, version]);
+
+  // A Hermes worker's feed is read while its panel is open (DESIGN.md 1.15); a Firstmate task has none.
+  const feed = useWorkerFeed(id, !hidden && answer !== null && answer.id === id && answer.detail?.engine != null);
 
   // Another card's detail is never acted on, and never drawn under a selection whose own read failed (detail.ts).
   const view = detailFor(answer, id, error !== null && error.id === id);
@@ -117,7 +121,7 @@ export function TaskDetail({
       {shown && !missing && gone && <p className="crew-quiet crew-detail-note" data-testid="crew-detail-gone">No longer in the fleet snapshot</p>}
       {shown && !missing && !gone && (
         <PanelBody>
-          {shown.engine && <EnginePanelBody engine={shown.engine} />}
+          {shown.engine && <EnginePanelBody engine={shown.engine} feed={feed} />}
           <h4>State</h4>
           {shown.state_line && (
             <p>

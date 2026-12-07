@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { CrewTask, EngineHeaderView, EngineTaskView } from "../api.ts";
-import { EngineCardLines, EnginePanelBody, HermesCard } from "./EngineParts.tsx";
+import { EngineCardLines, EnginePanelBody, HermesCard, WorkerFeed } from "./EngineParts.tsx";
 
 // What the captain reads on the Crew page for a Hermes task, drawn to markup: the words, the tones, and that nothing here sends anything.
 
@@ -90,4 +90,37 @@ describe("Hermes's card", () => {
     expect(draw(h({ login_days_left: null }))).not.toContain("sign-in");
   });
   test("a release that is not the pinned one is named", () => expect(draw(h({ pinned: false, version: "0.24.0" }))).toContain("Hermes 0.24.0 is not the release this Kinas reads"));
+});
+
+describe("the worker's activity feed", () => {
+  const lines = [
+    { at: 1_796_590_001_000, kind: "prompt" as const, text: "brief sent" },
+    { at: 1_796_590_100_000, kind: "tool" as const, text: "read a file" },
+    { at: 1_796_590_300_000, kind: "test" as const, text: "12 passed, 0 failed" },
+  ];
+  const feed = (props: { lines: typeof lines; error?: string | null }) => html(createElement(WorkerFeed, { error: null, ...props }));
+
+  test("each line shows its time, what kind it is and its words, oldest first", () => {
+    const m = feed({ lines });
+    expect(m).toContain('data-testid="engine-feed"');
+    expect(m.indexOf("brief sent")).toBeLessThan(m.indexOf("read a file"));
+    expect(m.indexOf("read a file")).toBeLessThan(m.indexOf("12 passed, 0 failed"));
+    expect(m).toContain("tests");
+    expect(m).toMatch(/\d{2}:\d{2}:\d{2}/);
+  });
+  test("a feed with nothing yet says so, in words, and does not draw an empty list", () => {
+    const m = feed({ lines: [] });
+    expect(m).toContain("No activity yet");
+    expect(m).not.toContain("<li");
+  });
+  test("a feed that could not be read says why and keeps the lines it holds", () => {
+    const m = feed({ lines, error: "the engine is not reachable" });
+    expect(m).toContain("the engine is not reachable");
+    expect(m).toContain("read a file");
+  });
+  test("a line's words are text, never markup", () => {
+    const m = feed({ lines: [{ at: 1_796_590_001_000, kind: "text", text: "<img src=x onerror=alert(1)>" }] });
+    expect(m).not.toContain("<img");
+    expect(m).toContain("&lt;img");
+  });
 });

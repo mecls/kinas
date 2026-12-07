@@ -1,4 +1,4 @@
-import type { CrewTask, EngineHeaderView, EngineTaskView } from "../api.ts";
+import type { CrewTask, EngineHeaderView, EngineTaskView, FeedLine } from "../api.ts";
 
 // The Crew page's rules for the Hermes engine (DESIGN.md 1.15; PRD rules 3, 4, 7, 8, 9, 16, 17). Pure, so engine.test.ts holds
 // them. The lab decides every status word and Rust maps it; what is here only turns the engine's facts into the card's words.
@@ -114,4 +114,27 @@ export function hermesLine(h: EngineHeaderView, tasks: readonly CrewTask[]): {
         ? { text: "Hermes's sign-in has expired: sign in again", tone: "danger" as const }
         : { text: `Hermes's sign-in expires in ${d} ${d === 1 ? "day" : "days"}: sign in again`, tone: "warn" as const };
   return { badge: h.status === "up" ? "running" : h.status === "degraded" ? "degraded" : "not-running", counts, problem, signIn };
+}
+
+/** How many feed lines the panel keeps: the companion sends at most this many at once, and a panel shows a tail. */
+export const FEED_MAX = 200;
+
+/**
+ * Folds one `crew_worker_log` answer into what the panel holds. The feed only grows, so an answer whose `next` is lower than the
+ * held count is a new run's feed (a restart wrote a new file): it replaces what was held and never mixes with it.
+ */
+export function mergeFeed(held: { lines: FeedLine[]; next: number }, reply: { lines: FeedLine[]; next: number }): { lines: FeedLine[]; next: number } {
+  const lines = reply.next < held.next ? reply.lines : [...held.lines, ...reply.lines];
+  return { lines: lines.slice(-FEED_MAX), next: reply.next };
+}
+
+const FEED_LABEL: Record<FeedLine["kind"], string> = { prompt: "brief", tool: "tool", text: "worker", test: "tests", note: "note", question: "question", state: "state" };
+export const feedLabel = (k: FeedLine["kind"]): string => FEED_LABEL[k];
+
+/** The clock time of a feed line, in the viewer's zone; a time that is not one reads as dashes, never as midnight. */
+export function feedTime(at: number): string {
+  if (!Number.isFinite(at)) return "--:--:--";
+  const d = new Date(at);
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}`;
 }

@@ -206,3 +206,18 @@
 .crew-hermes-name {
   font-weight: 500;
 }
+
+.crew-feed {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+  color: var(--ink-2);
+}
+.crew-feed-line[data-kind="question"] {
+  color: var(--warn);
+}

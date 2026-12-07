@@ -963,3 +963,17 @@ export const onOpenPalette = (handler: () => void): Promise<UnlistenFn> => liste
 export const onReadingsChanged = (handler: () => void): Promise<UnlistenFn> => listen("readings_changed", handler);
 export const onBackfillProgress = (handler: (b: Backfill) => void): Promise<UnlistenFn> =>
   listen<Backfill>("backfill_progress", (e) => handler(e.payload));
+
+/** One line of a Hermes worker's feed, as the runner wrote it and the companion scrubbed it (DESIGN.md 1.15). */
+export interface FeedLine {
+  at: number;
+  kind: "prompt" | "tool" | "text" | "test" | "note" | "question" | "state";
+  text: string;
+}
+/** An answer to `crew_worker_log`: the lines after what the Mac holds, and the count to ask from next. */
+export interface WorkerLog {
+  lines: FeedLine[];
+  next: number;
+  skipped: number;
+}
+export const getWorkerLog = (task: string, after: number | null) => invoke<WorkerLog>("crew_worker_log", { task, after });

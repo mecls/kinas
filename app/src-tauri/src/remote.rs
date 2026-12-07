@@ -115,6 +115,10 @@ pub(crate) enum Request {
     /// The captain's Approve of a ready pull request on the Hermes engine (ADR 0036). The kind (`approve`) and the origin (`mac`)
     /// are fixed words on the wire, never parameters. `request_id` makes a resend after a lost reply the same request.
     Decide(DecideBody),
+    /// The captain's answer to a worker's question on the Hermes engine (ADR 0033, 0036): the same verb as Approve with `kind`
+    /// `answer` and the words. The origin (`mac`) is a fixed word. The page's `request_id` is re-sent unchanged after a failure.
+    #[serde(rename = "decide")]
+    DecideAnswer(DecideAnswerBody),
     /// A new task for the Hermes engine's board (PRD rule 18: never queued on this Mac). `request_id` is the page's, made once
     /// per task the captain typed and re-sent unchanged after a door failure: the companion and Hermes keep one task for it.
     SubmitTask(SubmitBody),
@@ -170,6 +174,18 @@ pub(crate) struct DecideBody {
     from: &'static str,
 }
 
+/// The body of an answer on the wire. `kind` and `from` are fixed words, not fields a caller can set: the only way to make one
+/// is `Request::decide_answer`.
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct DecideAnswerBody {
+    task: String,
+    key: String,
+    kind: &'static str,
+    words: String,
+    request_id: String,
+    from: &'static str,
+}
+
 /// The body of a submit on the wire: a project, the captain's words and the page's request id, nothing else.
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct SubmitBody {
@@ -198,10 +214,10 @@ impl Request {
         Request::SubmitTask(SubmitBody { project, words, request_id })
     }
 
-    /// STUB (red step).
+    /// The captain's answer to a worker's question (ADR 0033), from this Mac. The words and the request id are the page's, passed
+    /// on untouched.
     pub(crate) fn decide_answer(task: String, key: String, words: String, request_id: String) -> Request {
-        let _ = words;
-        Request::decide(task, key, request_id)
+        Request::DecideAnswer(DecideAnswerBody { task, key, kind: "answer", words, request_id, from: "mac" })
     }
 
     /// A project switched on or off the Hermes engine's allow-list.
@@ -241,7 +257,7 @@ impl Request {
             Request::Bundle { .. } => "bundle",
             Request::Reading { .. } => "reading",
             Request::WorkerLog { .. } => "worker-log",
-            Request::Decide(_) => "decide",
+            Request::Decide(_) | Request::DecideAnswer(_) => "decide",
             Request::SubmitTask(_) => "submit-task",
             Request::SetAllowlist(_) => "set-allowlist",
             Request::Refresh => "refresh",

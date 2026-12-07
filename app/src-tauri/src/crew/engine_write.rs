@@ -1,11 +1,11 @@
-//! The Hermes engine's two writes from the Mac (slice 7): a task typed by the captain, and a project switched on or off the
-//! engine's allow-list. Each goes through the one door and nothing is kept here: the words are never stored and never logged
-//! (only the outcome and the time), and a submit is refused at once while the engine's machine is known to be unreachable
+//! The Hermes engine's writes from the Mac (slices 7 and 8): a task typed by the captain, the captain's answer to a worker's
+//! question, and a project switched on or off the engine's allow-list. Each goes through the one door and nothing is kept here: the words are never stored and never logged
+//! (only the outcome and the time), and a submit or an answer is refused at once while the engine's machine is known to be unreachable
 //! (PRD rule 18), never queued on this Mac. Every command refuses before any call unless the input is well formed and the
 //! engine in use is Hermes with an address, and a reply that is not the Hermes engine's own, or not exactly the shape the
 //! contract fixes, is the one fixed line.
 
-use super::engine::{clip_why, reason_ok, refuse, DecideOutcome, EngineDecision};
+use super::engine::{clip_why, read_decision, reason_ok, refuse, DecideOutcome, EngineDecision};
 use super::engine_read::{engine_of, Engine};
 use super::remote_cmds::{reach_of, status_of, MachineState};
 use super::CrewError;
@@ -288,34 +288,91 @@ pub async fn crew_set_allowlist(app: AppHandle, project: String, on: bool) -> Re
 
 // ----- the captain's answer to a worker's question (slice 8) -----
 
-/// STUB (red step).
-pub(crate) fn answer_key(_key: &str) -> bool {
-    false
+/// A question's key on the Hermes engine: `b`, the count of its blocks, `-` and the time it was asked, as
+/// `^b[0-9]{1,10}-[0-9]{1,12}$`.
+pub(crate) fn answer_key(key: &str) -> bool {
+    let Some((blocks, asked)) = key.strip_prefix('b').and_then(|rest| rest.split_once('-')) else { return false };
+    let digits = |s: &str, most: usize| (1..=most).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit());
+    digits(blocks, 10) && digits(asked, 12)
 }
 
-/// STUB (red step).
-pub(crate) fn before_the_answer(conn: &Connection, org: &str, _task: &str, _key: &str, _words: &str, _request_id: &str) -> Result<(String, String), CrewError> {
+/// What must hold before any call to answer: the task (a card id) and the key (a question's), then the words, then the request
+/// id, judged before the store is read at all; then the Hermes engine and its address. Returns the address and its label.
+pub(crate) fn before_the_answer(conn: &Connection, org: &str, task: &str, key: &str, words: &str, request_id: &str) -> Result<(String, String), CrewError> {
+    if !valid_card_id(task) || !answer_key(key) {
+        return Err(refuse("bad_task", "That is not a question of the Hermes engine"));
+    }
+    if words.is_empty() {
+        return Err(refuse("bad_words", "Say what the answer is"));
+    }
+    if words.len() > MAX_WORDS_BYTES {
+        return Err(refuse("bad_words", format!("An answer is at most {MAX_WORDS_BYTES} bytes")));
+    }
+    if words.contains('\0') {
+        return Err(refuse("bad_words", "An answer can't hold a NUL character"));
+    }
+    if !valid_request_id(request_id) {
+        return Err(refuse("bad_request", "That is not a request of the Hermes engine"));
+    }
     engine_address(conn, org)
 }
 
-/// STUB (red step).
-pub(crate) fn after_an_answer(_outcome: DecideOutcome) -> (bool, bool) {
-    (false, false)
+/// What the pages are told once an answer has an outcome: `(the crew changed, the readers read now)`. A delivered or an already
+/// answered question leaves the Inbox, so both; a question that was no longer open is a stale item, so only the first; a
+/// refusal changed nothing.
+pub(crate) fn after_an_answer(outcome: DecideOutcome) -> (bool, bool) {
+    match outcome {
+        DecideOutcome::Delivered | DecideOutcome::Already => (true, true),
+        DecideOutcome::NotOpen => (true, false),
+        DecideOutcome::Refused => (false, false),
+    }
 }
 
-/// STUB (red step).
+/// The captain's answer to a worker's question: checked, refused at once while the machine is known unreachable (rule 18),
+/// then the door called with no store guard held, then the reply read as Approve's is.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn answer(
-    _store: &Store,
-    _task: &str,
-    _key: &str,
-    _words: &str,
-    _request_id: &str,
-    _failing_since: Option<i64>,
-    _now: i64,
-    _call: impl FnOnce(&str, &Request) -> Result<serde_json::Value, Unreachable>,
+    store: &Store,
+    task: &str,
+    key: &str,
+    words: &str,
+    request_id: &str,
+    failing_since: Option<i64>,
+    now: i64,
+    call: impl FnOnce(&str, &Request) -> Result<serde_json::Value, Unreachable>,
 ) -> Result<EngineDecision, CrewError> {
-    Err(refuse("stub", "stub"))
+    let (target, label) = {
+        let conn = store.conn();
+        let (target, label) = before_the_answer(&conn, store.org_id(), task, key, words, request_id)?;
+        refuse_if_unreachable(&conn, store.org_id(), &label, failing_since, now)?;
+        (target, label)
+    };
+    read_decision(call(&target, &Request::decide_answer(task.to_string(), key.to_string(), words.to_string(), request_id.to_string())), &label)
+}
+
+/// The captain's answer to a worker's question on the Hermes engine. The page makes the request id and re-sends the same one
+/// after a door failure; nothing here rewrites it or the words. The words are never stored and never logged (only the outcome
+/// and the time), the store's guard is not held across the door (ADR 0005), and the Inbox item leaves within a few seconds.
+#[tauri::command]
+pub async fn crew_answer_engine(app: AppHandle, task: String, key: String, words: String, request_id: String) -> Result<EngineDecision, CrewError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let data_dir = app.state::<ReaderControl>().data_dir().to_path_buf();
+        let failing_since = app.state::<CrewLive>().remote_failing_since();
+        let started = std::time::Instant::now();
+        let store = app.state::<Store>();
+        let decision = answer(&store, &task, &key, &words, &request_id, failing_since, now_ms(), |target, req| crate::remote::call(target, &data_dir, req))?;
+        let (tell, refresh) = after_an_answer(decision.outcome);
+        if tell {
+            tell_the_crew(&app);
+        }
+        if refresh {
+            app.state::<ReaderControl>().refresh();
+        }
+        log::info!("crew: answer {:?} in {} ms", decision.outcome, started.elapsed().as_millis());
+        Ok(decision)
+    })
+    .await
+    .map_err(|e| CrewError::internal(format!("the answer did not finish: {e}")))?
 }
 
 fn tell_the_crew(app: &AppHandle) {
@@ -916,7 +973,7 @@ mod tests {
     /// Fails if a key that is not a Hermes question's (`b`, the block count, `-`, the time) can start a call.
     #[test]
     fn only_b_digits_dash_digits_is_a_question_key() {
-        for good in ["b4-1796590000", "b0-0", "b1-1", "b1234567890-123456789012", "b4-1796590000000"] {
+        for good in ["b4-1796590000", "b0-0", "b1-1", "b1234567890-123456789012", "b4-179659000000"] {
             assert!(answer_key(good), "{good:?}");
         }
         let ready = format!("ready-{}", "0123456789abcdef0123456789abcdef01234567");

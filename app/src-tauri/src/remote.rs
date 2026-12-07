@@ -109,6 +109,9 @@ pub(crate) enum Request {
     /// The Hermes engine's `kinas-crew.v1` reading (ADR 0035) and the events after the cursor. Only for an address the Mac
     /// takes to be the engine's: the Firstmate companion does not know this verb and refuses it.
     Reading { cursor: Option<Cursor> },
+    /// A task's feed from the Hermes engine's runner: at most 200 lines after `after`, the count of lines this Mac already
+    /// holds (None is a first read). A live read: the Mac stores nothing of it.
+    WorkerLog { task: String, after: Option<u64> },
     /// A reading on the VPS now (Refresh readings), before the bundle that carries it.
     Refresh,
     /// Herdr's view of `default` and its focused pane's foreground, read now (slice 3): the chrome and an order's pane.
@@ -178,6 +181,7 @@ impl Request {
             Request::Hello => "hello",
             Request::Bundle { .. } => "bundle",
             Request::Reading { .. } => "reading",
+            Request::WorkerLog { .. } => "worker-log",
             Request::Refresh => "refresh",
             Request::View => "view",
             Request::LaunchFirstMate => "launch-first-mate",
@@ -395,6 +399,19 @@ mod tests {
         // The door itself is the same for either address.
         assert_eq!(argv("engine@203.0.113.25")[..16], argv("captain@203.0.113.24")[..16]);
         assert_eq!(argv("engine@203.0.113.25")[17..], argv("captain@203.0.113.24")[17..]);
+    }
+
+    /// The worker feed is asked as the companion's validator takes it, on stdin, and waits as a reading does.
+    #[test]
+    fn a_worker_log_request_is_the_companion_s_shape_and_waits_as_a_reading_does() {
+        let json = |r: &Request| serde_json::to_string(r).unwrap();
+        let first = Request::WorkerLog { task: "t_0a1b2c3d".into(), after: None };
+        assert_eq!(json(&first), r#"{"verb":"worker-log","task":"t_0a1b2c3d","after":null}"#);
+        let next = Request::WorkerLog { task: "t_0a1b2c3d".into(), after: Some(42) };
+        assert_eq!(json(&next), r#"{"verb":"worker-log","task":"t_0a1b2c3d","after":42}"#);
+        assert_eq!(next.name(), "worker-log");
+        assert_eq!(next.limit(), Request::Reading { cursor: None }.limit());
+        assert_eq!(next.limit(), RPC_LIMIT);
     }
 
     /// Slice 3: each action is the shape the companion's validator accepts (cli/src/companion/validate.ts), word for word.

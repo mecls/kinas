@@ -138,6 +138,7 @@ pub fn run() {
             crew::remote_cmds::place_status,
             crew::crew_launch,
             crew::crew_task,
+            crew::engine::crew_worker_log,
             crew::crew_focus_pane,
             crew::crew_open_pr,
             crew::crew_answer,

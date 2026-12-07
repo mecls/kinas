@@ -11,6 +11,7 @@
 import { readFile } from "node:fs/promises";
 import { focusWorkspace, launchFirstMate, openWorkspace, viewNow } from "./actions.ts";
 import { answersForBundle, deliver } from "./answer.ts";
+import { setAllowlist } from "./allowlist.ts";
 import { decide } from "./decide.ts";
 import { detectEngine } from "./engine.ts";
 import { chunkSince } from "./factory.ts";
@@ -20,6 +21,7 @@ import type { Firstmate } from "./firstmate.ts";
 import type { Herdr } from "./herdr.ts";
 import { install } from "./install.ts";
 import type { MergeDeps } from "./merge.ts";
+import { submitTask, type SubmitDeps } from "./submit.ts";
 import { pairStart, phonesOf } from "./pair.ts";
 import type { Paths } from "./paths.ts";
 import { eventsAfter } from "./reading.ts";
@@ -55,6 +57,8 @@ export interface RpcDeps {
   phoneUrl?: string | null;
   /** What the Hermes engine's Approve needs: Kanban, GitHub's App and a pause. Absent on a machine that is not the Hermes engine. */
   merge?: MergeDeps;
+  /** What a task's submission needs: Kanban, the App's tokens, the project folders. Absent on a machine that is not the Hermes engine. */
+  submit?: SubmitDeps;
 }
 
 /** The first `major.minor.patch` in a version line (`herdr 0.9.5` → `0.9.5`), as the Mac's `tools::version_in`. */
@@ -109,6 +113,10 @@ async function answer(request: Request, deps: RpcDeps): Promise<RpcResult> {
       return workerLog(deps, request.task, request.after);
     case "decide":
       return decideNow(deps, request);
+    case "submit-task":
+      return submitNow(deps, request);
+    case "set-allowlist":
+      return allowlistNow(deps, request);
     case "refresh":
       try {
         await deps.readNow();
@@ -188,6 +196,41 @@ async function decideNow(deps: RpcDeps, request: Extract<Request, { verb: "decid
   } catch {
     deps.log("companion: decide failed");
     return { reply: { v: RPC_VERSION, error: "decide-failed" }, exit: 1 };
+  }
+}
+
+const ALLOWLIST_WHY = {
+  "bad-project": "That is not a project name.",
+  "allowlist-damaged": "The allow-list file can't be read, so it was not changed: it needs a person to look at it.",
+  "allowlist-full": "The allow-list is full.",
+  "allowlist-unwritable": "The allow-list file can't be written on the engine's machine.",
+} as const;
+
+/** The captain's task (PRD rules 6, 15, 18). Every outcome, a refusal included, is an answer with exit 0, and none carries the words. */
+async function submitNow(deps: RpcDeps, request: Extract<Request, { verb: "submit-task" }>): Promise<RpcResult> {
+  const engine = detectEngine(deps.paths);
+  if (engine !== "hermes") return { reply: { v: RPC_VERSION, error: "refused", why: `this machine is not the Hermes engine (${engine})` }, exit: 2 };
+  if (deps.submit === undefined) return { reply: { v: RPC_VERSION, error: "submit-unavailable" }, exit: 1 };
+  try {
+    const reply = await submitTask(deps.submit, { project: request.project, words: request.words, requestId: request.request_id });
+    return { reply: { v: RPC_VERSION, engine: "hermes", ...reply }, exit: 0 };
+  } catch {
+    deps.log("companion: submit failed");
+    return { reply: { v: RPC_VERSION, error: "submit-failed" }, exit: 1 };
+  }
+}
+
+/** The cloud allow-list, changed by the captain (PRD rule 6). A file that cannot be read is never overwritten. */
+function allowlistNow(deps: RpcDeps, request: Extract<Request, { verb: "set-allowlist" }>): RpcResult {
+  const engine = detectEngine(deps.paths);
+  if (engine !== "hermes") return { reply: { v: RPC_VERSION, error: "refused", why: `this machine is not the Hermes engine (${engine})` }, exit: 2 };
+  try {
+    const out = setAllowlist(deps.paths, request.project, request.on);
+    if ("refused" in out) return { reply: { v: RPC_VERSION, engine: "hermes", outcome: "refused", reason: out.refused, why: ALLOWLIST_WHY[out.refused] }, exit: 0 };
+    return { reply: { v: RPC_VERSION, engine: "hermes", outcome: out.outcome, allowlist: out.projects }, exit: 0 };
+  } catch {
+    deps.log("companion: allow-list failed");
+    return { reply: { v: RPC_VERSION, error: "allowlist-failed" }, exit: 1 };
   }
 }
 

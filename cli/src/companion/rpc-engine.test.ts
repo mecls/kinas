@@ -5,7 +5,9 @@ import { join } from "node:path";
 import { parseReading } from "@kinas/engine-contract";
 import { fakeMachine, NO_FIRSTMATE } from "./fake-machine.ts";
 import { rpc } from "./rpc.ts";
-import { ID, SHA, completes, goodAnswers, merged, rig, show, meta } from "./merge.test-support.ts";
+import { ID, REPO, SHA, appState, completes, github, goodAnswers, merged, rig, show, meta } from "./merge.test-support.ts";
+import type { SubmitDeps } from "./submit.ts";
+import { allowlistFile } from "./allowlist.ts";
 import { validate } from "./validate.ts";
 
 const FIX = join(import.meta.dir, "..", "..", "..", "fixtures", "engine", "reading.full.synthetic.json");
@@ -93,7 +95,7 @@ describe("the request", () => {
     expect(validate({ verb: "reading", cursor: { epoch: "e1", offset: -1, events: 0 } })).toHaveProperty("refused");
   });
   test("a verb of a later slice is refused, not guessed at", () => {
-    for (const verb of ["submit-task", "models", "set-default-model", "set-allowlist", "set-engine", "token"]) expect(validate({ verb }), verb).toEqual({ refused: "unknown verb" });
+    for (const verb of ["models", "set-default-model", "set-engine", "token"]) expect(validate({ verb }), verb).toEqual({ refused: "unknown verb" });
   });
 });
 
@@ -243,5 +245,135 @@ describe("the decide verb (ADR 0036, Slice 6: Approve)", () => {
     const out = await ask(w, request());
     expect(out.exit).toBe(1);
     expect(out.reply).toEqual({ v: 1, error: "decide-failed" });
+  });
+});
+
+
+describe("submit-task and set-allowlist (Slice 7)", () => {
+  const submit = (over: Record<string, unknown> = {}) => ({ verb: "submit-task", project: "scratch-repo", words: "Add a licence check.", request_id: "mac-1-0-ab12", ...over });
+  const allow = (over: Record<string, unknown> = {}) => ({ verb: "set-allowlist", project: "scratch-repo", on: true, confirm: true, ...over });
+  const CARD = "t_0a1b2c3d";
+
+  /** A Hermes companion whose submit deps are fakes: Kanban makes a card, GitHub is never reached (the project is not on the list or there is no App). */
+  function withSubmit(w: ReturnType<typeof world>, create: () => unknown = () => ({ id: CARD, tenant: "scratch-repo", assignee: "cto" })) {
+    const calls: unknown[] = [];
+    const sub = { paths: { state: w.paths.state, runnerDir: w.paths.runnerDir, projectRoots: w.paths.projectRoots }, uid: process.getuid!(), log: () => {}, clock: () => 1_796_590_700_000,
+      kanban: { async run(c: unknown) { calls.push(c); return { ok: true as const, json: create() }; } }, github: { paths: { state: w.paths.state }, uid: process.getuid!(), now: () => 0, fetch: async () => ({ status: 599, text: async () => "" }) } } as unknown as SubmitDeps;
+    return { w: { ...w, submit: sub }, calls };
+  }
+
+  test("a submit request is exactly these fields; a project, words or id that could do harm, or any extra field, is refused", () => {
+    expect(validate(submit())).toEqual({ verb: "submit-task", project: "scratch-repo", words: "Add a licence check.", request_id: "mac-1-0-ab12" });
+    for (const bad of [
+      submit({ extra: 1 }), submit({ project: "../x" }), submit({ project: "" }), submit({ project: 7 }), submit({ words: "" }), submit({ words: 7 }), submit({ words: "x".repeat(8193) }), submit({ words: "é".repeat(4097) }),
+      submit({ words: "a\0b" }), submit({ request_id: "../x" }), submit({ request_id: "" }), submit({ from: "phone" }), submit({ project: undefined }), submit({ words: undefined }),
+    ]) expect(validate(bad), JSON.stringify(bad).slice(0, 60)).toHaveProperty("refused");
+  });
+
+  test("an allow-list request is exactly these fields, and only with confirm: true", () => {
+    expect(validate(allow())).toEqual({ verb: "set-allowlist", project: "scratch-repo", on: true, confirm: true });
+    expect(validate(allow({ on: false }))).toEqual({ verb: "set-allowlist", project: "scratch-repo", on: false, confirm: true });
+    for (const bad of [allow({ confirm: false }), allow({ confirm: undefined }), allow({ confirm: "yes" }), allow({ on: "true" }), allow({ on: undefined }), allow({ project: "a b" }), allow({ extra: 1 })]) {
+      expect(validate(bad), JSON.stringify(bad)).toHaveProperty("refused");
+    }
+  });
+
+  /** A Hermes companion that can really take a task: the project's folder with its origin, the App placed, GitHub's installation answer, and a Kanban that makes the card. */
+  function ready(w: ReturnType<typeof world>) {
+    const state = appState();
+    const root = mkdtempSync(join(tmpdir(), "kinas-roots-"));
+    mkdirSync(join(root, "scratch-repo", ".git"), { recursive: true });
+    writeFileSync(join(root, "scratch-repo", ".git", "config"), `[remote "origin"]\n\turl = git@github.com:${REPO}.git\n`);
+    mkdirSync(join(state, "runner"), { recursive: true });
+    writeFileSync(join(state, "runner", "allowlist.json"), '{"v":1,"projects":["scratch-repo"]}');
+    const g = github(goodAnswers());
+    const creates: unknown[] = [];
+    const sub: SubmitDeps = {
+      paths: { state, runnerDir: join(state, "runner"), projectRoots: [root] }, uid: process.getuid!(), log: () => {}, clock: () => 1_796_590_700_000,
+      kanban: { async run(c) { creates.push(c); return { ok: true, json: { id: CARD, tenant: "scratch-repo", assignee: "cto" } }; } },
+      github: { paths: { state }, uid: process.getuid!(), now: () => 1_796_590_700_000, fetch: g.fetch },
+    };
+    return { w: { ...w, paths: { ...w.paths, state, runnerDir: join(state, "runner") }, submit: sub }, creates, seen: g.seen };
+  }
+
+  test("a Hermes companion that can take the task makes one card and says created, with the engine's name and exit 0; the same request id again is already, and nothing more is asked", async () => {
+    const { w, creates, seen } = ready(world({ hermes: true }));
+    const first = await ask(w, submit());
+    expect(first).toEqual({ exit: 0, reply: { v: 1, engine: "hermes", outcome: "created", task: CARD } });
+    expect(creates.length).toBe(1);
+    // the request id the Mac sent is the one Hermes dedupes on, and the one kept
+    expect(creates[0]).toMatchObject({ call: "create", key: "kinas-mac-1-0-ab12" });
+    const asked = { k: creates.length, g: seen.length };
+    expect(await ask(w, submit())).toEqual({ exit: 0, reply: { v: 1, engine: "hermes", outcome: "already", task: CARD } });
+    expect({ k: creates.length, g: seen.length }).toEqual(asked);
+  });
+
+  test("a refusal is an answer with its reason and sentence, exit 0, and never carries the words", async () => {
+    const { w } = withSubmit(world({ hermes: true }));
+    const out = await ask(w, submit({ words: "CANARY-WORDS-1234 do something" }));
+    expect(out.exit).toBe(0);
+    expect(out.reply).toMatchObject({ v: 1, engine: "hermes", outcome: "refused", reason: "allowlist-unreadable" });
+    expect(JSON.stringify(out.reply)).not.toContain("CANARY-WORDS-1234");
+  });
+
+  test("a Firstmate companion, and a machine with neither engine, refuse both verbs and touch nothing", async () => {
+    for (const opts of [{ firstmate: true }, {}]) {
+      const { w, calls } = withSubmit(world(opts));
+      for (const req of [submit(), allow()]) {
+        const out = await ask(w, req);
+        expect(out.exit).toBe(2);
+        expect(out.reply).toMatchObject({ v: 1, error: "refused" });
+      }
+      expect(calls.length).toBe(0);
+    }
+  });
+
+  test("a Hermes companion with no way to make a card says so and exits 1, never a silent success", async () => {
+    const out = await ask(world({ hermes: true }), submit());
+    expect(out.exit).toBe(1);
+    expect(out.reply).toEqual({ v: 1, error: "submit-unavailable" });
+  });
+
+  test("a failure in the middle of a submit is an error reply with exit 1, not a thrown door", async () => {
+    const { w } = ready(world({ hermes: true }));
+    w.submit.kanban = { async run() { throw new Error("boom"); } };
+    const out = await ask(w, submit());
+    expect(out).toEqual({ exit: 1, reply: { v: 1, error: "submit-failed" } });
+  });
+
+  test("a runner folder that is not a folder cannot be read, so the change is refused as damaged and nothing is written", async () => {
+    const w = world({ hermes: true });
+    writeFileSync(w.paths.runnerDir, "a file where the runner's folder should be");
+    const out = await ask(w, allow());
+    expect(out).toMatchObject({ exit: 0, reply: { v: 1, engine: "hermes", outcome: "refused", reason: "allowlist-damaged" } });
+    expect(readFileSync(w.paths.runnerDir, "utf8")).toBe("a file where the runner's folder should be");
+  });
+
+  test("an allow-list change that throws is an error reply with exit 1, not a thrown door", async () => {
+    const w = world({ hermes: true });
+    const paths = new Proxy(w.paths, { get: (t, k) => (k === "runnerDir" ? (() => { throw new Error("boom"); })() : (t as never)[k]) });
+    expect(await ask({ ...w, paths }, allow())).toEqual({ exit: 1, reply: { v: 1, error: "allowlist-failed" } });
+  });
+
+  test("set-allowlist on a Hermes companion changes the file the runner reads, and says changed, then unchanged", async () => {
+    const w = world({ hermes: true });
+    const first = await ask(w, allow());
+    expect(first).toEqual({ exit: 0, reply: { v: 1, engine: "hermes", outcome: "changed", allowlist: ["scratch-repo"] } });
+    expect(JSON.parse(readFileSync(allowlistFile(w.paths), "utf8"))).toEqual({ v: 1, projects: ["scratch-repo"] });
+    expect((await ask(w, allow())).reply).toEqual({ v: 1, engine: "hermes", outcome: "unchanged", allowlist: ["scratch-repo"] });
+    expect((await ask(w, allow({ project: "kinas" }))).reply).toEqual({ v: 1, engine: "hermes", outcome: "changed", allowlist: ["kinas", "scratch-repo"] });
+    expect((await ask(w, allow({ on: false }))).reply).toEqual({ v: 1, engine: "hermes", outcome: "changed", allowlist: ["kinas"] });
+  });
+
+  test("a damaged allow-list is not overwritten: the change is refused with its reason, exit 0, and the file is as it was", async () => {
+    const w = world({ hermes: true });
+    mkdirSync(w.paths.runnerDir, { recursive: true });
+    writeFileSync(allowlistFile(w.paths), "{the captain's own edit");
+    const out = await ask(w, allow());
+    expect(out.exit).toBe(0);
+    expect(out.reply).toMatchObject({ v: 1, engine: "hermes", outcome: "refused", reason: "allowlist-damaged" });
+    expect((out.reply as { allowlist?: unknown }).allowlist).toBeUndefined();
+    expect((out.reply as { why: string }).why).toBe("The allow-list file can't be read, so it was not changed: it needs a person to look at it.");
+    expect(readFileSync(allowlistFile(w.paths), "utf8")).toBe("{the captain's own edit");
   });
 });

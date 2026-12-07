@@ -156,3 +156,57 @@ describe("the runner of Hermes's commands: a write is judged by its exit code", 
     expect(await f.kanban.run({ call: "list" })).toEqual({ ok: false, why: "not-json" });
   });
 });
+
+describe("the companion's other two writes (Slice 7): create a task for the planner, and block a card that is off the allow-list", () => {
+  const create = (over: Partial<Extract<KanbanCall, { call: "create" }>> = {}): KanbanCall => ({ call: "create", title: "Add a licence check", body: "Add a licence check to the build.", project: "scratch-repo", key: "kinas-mac-1796590000000-0-0a1b", ...over });
+
+  test("create is one fixed argv: the planner's card for one project, the captain as its author, a key Hermes dedupes on, the words as one joined option, and the title last behind `--`", () => {
+    expect(argvOf(create())).toEqual([
+      "kanban", "create", "--assignee", "cto", "--tenant", "scratch-repo", "--idempotency-key", "kinas-mac-1796590000000-0-0a1b", "--created-by", "captain",
+      "--body=Add a licence check to the build.", "--json", "--", "Add a licence check",
+    ]);
+  });
+
+  test("a title or body that starts with a dash, holds a newline or a flag-like line, is a value and never an option", () => {
+    const a = argvOf(create({ title: "--assignee root", body: "line one\n--tenant other\n\ttabbed" }));
+    expect(a.slice(-2)).toEqual(["--", "--assignee root"]);
+    expect(a).toContain("--body=line one\n--tenant other\n\ttabbed");
+    expect(a.filter((x) => x === "--tenant").length).toBe(1);
+  });
+
+  test("a project, key, title or body that is not what it should be never reaches an argument list", () => {
+    for (const project of ["", "-x", "a/b", "a b", "..", "x".repeat(101), "a\n"]) expect(() => argvOf(create({ project })), project).toThrow();
+    for (const key of ["", "kinas-x y", "kinas-x;y", "-kinas", "k".repeat(129), "kinas-é"]) expect(() => argvOf(create({ key })), key).toThrow();
+    for (const title of ["", "a\nb", "a\0b", "x".repeat(201)]) expect(() => argvOf(create({ title })), JSON.stringify(title.slice(0, 10))).toThrow();
+    for (const body of ["", "a\0b", "a\u001bb", "x".repeat(8193), "é".repeat(4097)]) expect(() => argvOf(create({ body })), JSON.stringify(body.slice(0, 10))).toThrow();
+    expect(() => argvOf(create({ body: "x".repeat(8192) }))).not.toThrow();
+    expect(() => argvOf(create({ body: "é".repeat(4096) }))).not.toThrow();
+  });
+
+  test("block is one fixed argv with a kind from the closed list and the reason after `--`", () => {
+    expect(argvOf({ call: "block", id: "t_0a1b2c3d", kind: "capability", reason: "The project isn't on the cloud allow-list." })).toEqual(["kanban", "block", "t_0a1b2c3d", "--kind", "capability", "--", "The project isn't on the cloud allow-list."]);
+    expect(() => argvOf({ call: "block", id: "t_0a1b2c3d", kind: "other" as never, reason: "x" })).toThrow();
+    expect(() => argvOf({ call: "block", id: "-x", kind: "capability", reason: "x" })).toThrow();
+    for (const reason of ["", "a\nb", "x".repeat(301)]) expect(() => argvOf({ call: "block", id: "t_0a1b2c3d", kind: "capability", reason })).toThrow();
+  });
+
+  function fakeHermes(exit: number, stdout: string) {
+    const dir = mkdtempSync(join(tmpdir(), "kinas-kanban-"));
+    const bin = join(dir, "hermes");
+    writeFileSync(bin, `#!/bin/sh\nprintf '%s\\n' "$@" > ${join(dir, "argv")}\nprintf '%s' '${stdout}'\nexit ${exit}\n`, { mode: 0o755 });
+    return { dir, kanban: kanbanRunner({ bin, hermesHome: dir, path: "/usr/bin:/bin" }, dir) };
+  }
+
+  test("create's answer is the card as JSON; one that is not JSON, or a failing exit, is a failure", async () => {
+    const ok = fakeHermes(0, '{"id":"t_0a1b2c3d","status":"ready"}');
+    expect(await ok.kanban.run(create())).toEqual({ ok: true, json: { id: "t_0a1b2c3d", status: "ready" } });
+    expect((readFileSync(join(ok.dir, "argv"), "utf8").trim().split("\n"))[0]).toBe("kanban");
+    expect(await fakeHermes(0, "not json").kanban.run(create())).toEqual({ ok: false, why: "not-json" });
+    expect(await fakeHermes(1, '{"id":"t_0a1b2c3d"}').kanban.run(create())).toEqual({ ok: false, why: "failed" });
+  });
+
+  test("block, like complete, is judged by its exit code and prints text", async () => {
+    expect(await fakeHermes(0, "Blocked t_0a1b2c3d").kanban.run({ call: "block", id: "t_0a1b2c3d", kind: "capability", reason: "why" })).toEqual({ ok: true, text: "Blocked t_0a1b2c3d" });
+    expect(await fakeHermes(1, "Blocked").kanban.run({ call: "block", id: "t_0a1b2c3d", kind: "capability", reason: "why" })).toEqual({ ok: false, why: "failed" });
+  });
+});

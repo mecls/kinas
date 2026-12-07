@@ -7,7 +7,7 @@
 // `kanban.test.ts` holds the guard that no other source starts Hermes.
 
 import { run } from "@kinas/context";
-import { validCardId } from "@kinas/engine-contract";
+import { validCardId, validProject } from "@kinas/engine-contract";
 
 export type KanbanCall =
   | { call: "list" }
@@ -17,11 +17,21 @@ export type KanbanCall =
   | { call: "diagnostics" }
   | { call: "version" }
  /** The companion's one write: the captain's Approve ends the card after the merge. Prints text, not JSON; the exit code is the truth. */
- | { call: "complete"; id: string; summary: string };
+ | { call: "complete"; id: string; summary: string }
+ /** Slice 7: the captain's task for the planner, one card on one project. Hermes dedupes on `key`, and prints the card as JSON (the same card for a repeated key). */
+ | { call: "create"; title: string; body: string; project: string; key: string }
+ /** Slice 7: a card that is off the allow-list is held, with the reason. Prints text; the exit code is the truth. */
+ | { call: "block"; id: string; kind: "capability"; reason: string };
 
 /** Free text for an argument: 1 to `max` characters, no control character, no NUL. */
 function plain(text: string, max: number): string {
   if (typeof text !== "string" || text.length < 1 || text.length > max || /[\u0000-\u001f\u007f]/.test(text)) throw new Error("not plain text");
+  return text;
+}
+
+/** A task's words: 1 to `maxBytes` bytes of UTF-8, no NUL and no control character except a newline, a carriage return and a tab. */
+function words(text: string, maxBytes: number): string {
+  if (typeof text !== "string" || text.length < 1 || Buffer.byteLength(text, "utf8") > maxBytes || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(text)) throw new Error("not task words");
   return text;
 }
 
@@ -44,6 +54,17 @@ export function argvOf(c: KanbanCall): string[] {
       if (!validCardId(c.id)) throw new Error("not a card id");
       // Joined to its flag, so a summary that starts with a dash is a value and never an option.
       return ["kanban", "complete", c.id, `--summary=${plain(c.summary, 300)}`];
+    case "create":
+      // The project is the card's tenant (the allow-list is checked against it), the planner its assignee, the captain its author. Options first, then `--`
+      // and the title, so a title that starts with a dash is a value; the words are one joined option for the same reason.
+      if (!validProject(c.project) || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(c.key)) throw new Error("not a project or a key");
+      return [
+        "kanban", "create", "--assignee", "cto", "--tenant", c.project, "--idempotency-key", c.key, "--created-by", "captain",
+        `--body=${words(c.body, 8192)}`, "--json", "--", plain(c.title, 200),
+      ];
+    case "block":
+      if (!validCardId(c.id) || c.kind !== "capability") throw new Error("not a card or a kind");
+      return ["kanban", "block", c.id, "--kind", c.kind, "--", plain(c.reason, 300)];
   }
 }
 
@@ -76,7 +97,7 @@ export function kanbanRunner(d: KanbanDeps, home: string): Kanban {
       if (r.timedOut) return { ok: false, why: "timed-out" };
       if (r.code === null && r.error) return { ok: false, why: "not-installed" };
       if (r.code !== 0) return { ok: false, why: "failed" };
-      if (call.call === "version" || call.call === "complete") return { ok: true, text: r.stdout };
+      if (call.call === "version" || call.call === "complete" || call.call === "block") return { ok: true, text: r.stdout };
       try {
         return { ok: true, json: JSON.parse(r.stdout) };
       } catch {

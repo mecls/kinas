@@ -20,6 +20,7 @@ import { lastReading, loop, readOnce, type Deps } from "./run.ts";
 import type { SetupDeps } from "./setup.ts";
 import { tokenCommand } from "./engine-token.ts";
 import type { MergeDeps } from "./merge.ts";
+import type { SubmitDeps } from "./submit.ts";
 import { workerToken, type TokenDeps } from "./tokens.ts";
 import { answersMayFlow, REFUSED_EXIT, workerLaunch, type WorkerDeps } from "./worker.ts";
 
@@ -55,6 +56,20 @@ function mergeDeps(paths: Paths, log: (line: string) => void): MergeDeps | undef
     github: tokenDeps(paths),
     log,
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+  };
+}
+
+/** What a task's submission runs with (PRD rule 15): Kanban, the App's tokens and the project folders. Only the Hermes engine has it. */
+function submitDeps(paths: Paths, log: (line: string) => void): SubmitDeps | undefined {
+  if (detectEngine(paths) !== "hermes") return undefined;
+  const home = homedir();
+  return {
+    paths,
+    uid: process.getuid?.() ?? -1,
+    kanban: kanbanRunner({ bin: paths.hermes, hermesHome: paths.hermesHome, path: companionPath(home, executable) }, home),
+    github: tokenDeps(paths),
+    log,
+    clock: Date.now,
   };
 }
 
@@ -189,7 +204,7 @@ export async function companion(args: string[]): Promise<number> {
     };
     const herdr = herdrAt(paths.herdr, SESSION, companionPath(homedir(), executable));
     const reader = runDeps(paths);
-    const deps = { paths, version: COMPANION_VERSION, herdrVersion: () => versionOf(paths.herdr), readNow, now: Date.now, herdr, setup: setupDeps(paths, herdr), fm: reader.fm, log: reader.log, cloud: reader.cloud?.cloud ?? null, phoneUrl: reader.cloud?.phoneUrl ?? null, merge: mergeDeps(paths, reader.log) };
+    const deps = { paths, version: COMPANION_VERSION, herdrVersion: () => versionOf(paths.herdr), readNow, now: Date.now, herdr, setup: setupDeps(paths, herdr), fm: reader.fm, log: reader.log, cloud: reader.cloud?.cloud ?? null, phoneUrl: reader.cloud?.phoneUrl ?? null, merge: mergeDeps(paths, reader.log), submit: submitDeps(paths, reader.log) };
     const { reply, exit } = await rpc(await readStdin(MAX_REQUEST_BYTES), deps);
     process.stdout.write(`${JSON.stringify(reply)}\n`);
     return exit;

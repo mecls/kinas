@@ -2,9 +2,10 @@
 // document on stdin; anything that is not exactly one of these shapes — an unknown verb, an extra field, a field of the
 // wrong type, a string too long — is refused, and nothing runs. Verbs join as their slices land (§11.2).
 
-import { validCardId } from "@kinas/engine-contract";
+import { validCardId, validProject } from "@kinas/engine-contract";
 import { answerWords, decisionKey, requestId } from "./answer.ts";
 import { INSTALL_ITEMS, type InstallItem } from "./setup.ts";
+import { WORDS_MAX_BYTES } from "./submit.ts";
 import { validTaskId } from "./worker.ts";
 
 export interface Cursor {
@@ -22,6 +23,9 @@ export type Request =
   | { verb: "worker-log"; task: string; after: number | null }
   // Slice 6 (ADR 0036): the captain's Approve for the Hermes engine. An answer and a deny join with Slices 8 and 9; until then no other `kind` is accepted.
   | { verb: "decide"; task: string; key: string; kind: "approve"; request_id: string; from: "mac" }
+  // Slice 7 (PRD rules 6, 15; build spec §10): the captain's task, and the cloud allow-list. The phone's submission comes through the cloud store, never this door.
+  | { verb: "submit-task"; project: string; words: string; request_id: string }
+  | { verb: "set-allowlist"; project: string; on: boolean; confirm: true }
   | { verb: "refresh" }
   | { verb: "view" }
   | { verb: "launch-first-mate" }
@@ -131,6 +135,24 @@ export function validate(input: unknown): Validated {
       if (!requestId(input.request_id)) return { refused: "request_id is not a request id" };
       if (input.from !== "mac") return { refused: "from is not mac" };
       return { verb: "decide", task: input.task, key: input.key, kind: "approve", request_id: input.request_id, from: "mac" };
+    }
+    case "submit-task": {
+      const extra = onlyKeys(input, ["verb", "project", "words", "request_id"]);
+      if (extra) return { refused: extra };
+      if (!validProject(input.project)) return { refused: "project is not a project name" };
+      if (typeof input.words !== "string" || input.words.trim() === "" || Buffer.byteLength(input.words, "utf8") > WORDS_MAX_BYTES || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(input.words)) {
+        return { refused: "words are empty, hold a control character, or are over 8,192 bytes" };
+      }
+      if (!requestId(input.request_id)) return { refused: "request_id is not a request id" };
+      return { verb: "submit-task", project: input.project, words: input.words, request_id: input.request_id };
+    }
+    case "set-allowlist": {
+      const extra = onlyKeys(input, ["verb", "project", "on", "confirm"]);
+      if (extra) return { refused: extra };
+      if (!validProject(input.project)) return { refused: "project is not a project name" };
+      if (typeof input.on !== "boolean") return { refused: "on is true or false" };
+      if (input.confirm !== true) return { refused: "confirm must be true" };
+      return { verb: "set-allowlist", project: input.project, on: input.on, confirm: true };
     }
     case "focus-report": {
       const extra = onlyKeys(input, ["verb", "spans"]);

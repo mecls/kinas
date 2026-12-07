@@ -5,7 +5,6 @@ import {
   draftAfterAnswer,
   draftAfterDoorFailure,
   type Draft,
-  EMPTY_ALLOWLIST_LINE,
   nextRequestId,
   SHEET_NOTE,
   sendState,
@@ -26,6 +25,7 @@ const STOPS = 'select, textarea, button:not([disabled]):not([tabindex="-1"]), [t
 
 export function NewTaskSheet({
   projects,
+  noProjects,
   folders,
   draft,
   setDraft,
@@ -34,6 +34,8 @@ export function NewTaskSheet({
 }: {
   /** The projects on the cloud allow-list the Mac knows (crew/newTask.ts projectsToOffer); empty when none is. */
   projects: readonly string[];
+  /** What the picker's place says when `projects` is empty (crew/newTask.ts emptyLine). */
+  noProjects: string;
   folders: readonly SeatedFolder[];
   /** The project and words kept between openings until they are sent (App holds it). */
   draft: Draft;
@@ -46,6 +48,8 @@ export function NewTaskSheet({
   const dialog = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLTextAreaElement>(null);
   const alive = useRef(true);
+  /** Set at once, before React re-renders: two presses in one tick are one send, so one request id and one task. */
+  const inFlight = useRef(false);
   const [sending, setSending] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
 
@@ -54,6 +58,7 @@ export function NewTaskSheet({
 
   // The keys come here when the sheet opens, and go back where they were when it closes (the terminal included).
   useEffect(() => {
+    alive.current = true;
     const previous = document.activeElement;
     box.current?.focus({ preventScroll: true });
     return () => {
@@ -63,8 +68,12 @@ export function NewTaskSheet({
   }, []);
 
   const send = async () => {
-    if (!state.on || state.words === null || project === null) return;
+    if (inFlight.current || !state.on || state.words === null || project === null) return;
+    inFlight.current = true;
     const memo = nextRequestId(draft.memo, project, state.words, draft.last);
+    // Until the companion answers, the try is as good as a failed one: if the sheet is closed and reopened meanwhile, the same words
+    // reuse this id, and the companion dedupes (draftAfterAnswer replaces it once it answers).
+    setDraft((d) => draftAfterDoorFailure(d, memo));
     setSending(true);
     setProblem(null);
     try {
@@ -77,6 +86,7 @@ export function NewTaskSheet({
       setDraft((d) => draftAfterDoorFailure(d, memo));
       if (alive.current) setProblem(doorFailureLine(crewErrorCode(e), crewErrorOf(e)));
     } finally {
+      inFlight.current = false;
       if (alive.current) setSending(false);
     }
   };
@@ -90,7 +100,8 @@ export function NewTaskSheet({
       onClose();
     } else if (key === "send") {
       e.preventDefault();
-      void send();
+      // A held ⌘Enter repeats: only the first press sends.
+      if (!e.repeat) void send();
     } else {
       const stops = [...(dialog.current?.querySelectorAll<HTMLElement>(STOPS) ?? [])];
       const to = tabTarget(stops.length, stops.indexOf(document.activeElement as HTMLElement), key === "shift-tab");
@@ -118,7 +129,7 @@ export function NewTaskSheet({
         })}
         project={project}
         onProject={(name) => edit({ project: name })}
-        noProjects={EMPTY_ALLOWLIST_LINE}
+        noProjects={noProjects}
         words={draft.words}
         onWords={(words) => edit({ words })}
         wordsRef={box}

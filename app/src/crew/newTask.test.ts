@@ -5,6 +5,8 @@ import {
   draftAfterAnswer,
   draftAfterDoorFailure,
   doorFailureLine,
+  emptyLine,
+  NO_FOLDER_LINE,
   EMPTY_DRAFT,
   EMPTY_ALLOWLIST_LINE,
   makeRequestId,
@@ -42,6 +44,21 @@ describe("the projects the sheet offers (test 30: only the allow-list)", () => {
     const list = ["b", "a"];
     projectsToOffer(list, []);
     expect(list).toEqual(["b", "a"]);
+  });
+});
+
+describe("what the sheet says when it offers nothing", () => {
+  test("an empty allow-list says so, and where to add one", () => {
+    expect(emptyLine([], ["kinas"])).toBe(EMPTY_ALLOWLIST_LINE);
+    expect(emptyLine([], [])).toBe(EMPTY_ALLOWLIST_LINE);
+  });
+  test("a list none of whose projects is a folder this Mac knows says that instead: the list is not empty", () => {
+    expect(NO_FOLDER_LINE).toBe("None of the projects on the cloud allow-list is a project folder on this Mac.");
+    expect(emptyLine(["elsewhere"], ["kinas"])).toBe(NO_FOLDER_LINE);
+  });
+  test("when something is offered there is nothing to say", () => {
+    expect(emptyLine(["kinas"], ["kinas"])).toBeNull();
+    expect(emptyLine(["kinas"], [])).toBeNull();
   });
 });
 

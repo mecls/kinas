@@ -57,7 +57,7 @@ import { InboxPage, type AnswerKind, type InboxBox } from "./pages/Inbox.tsx";
 import { TaskDetail } from "./crew/TaskDetail.tsx";
 import { taskHidden } from "./crew/detail.ts";
 import { decideDone, decideNotice } from "./crew/engine.ts";
-import { type Draft, EMPTY_DRAFT, projectsToOffer } from "./crew/newTask.ts";
+import { type Draft, EMPTY_DRAFT, emptyLine, projectsToOffer } from "./crew/newTask.ts";
 import { sentDone, sentNotice } from "./crew/inbox.ts";
 import { useCrew } from "./crew/useCrew.ts";
 import { useMachine } from "./shell/useMachine.ts";
@@ -577,7 +577,11 @@ export function App() {
   const folders = useMemo(() => seatFolders(projects), [projects]);
   // The New task sheet's projects (test 30): only those on the cloud allow-list the Mac also knows as a folder. The sheet is the Hermes
   // engine's; if the engine changes under it, it closes — its words stay in the draft.
-  const taskProjects = useMemo(() => projectsToOffer(crew?.engine?.allowlist ?? [], listedFolders(folders).map((f) => f.name)), [crew, folders]);
+  const taskProjects = useMemo(() => {
+    const known = listedFolders(folders).map((f) => f.name);
+    const allowlist = crew?.engine?.allowlist ?? [];
+    return { offered: projectsToOffer(allowlist, known), none: emptyLine(allowlist, known) ?? "" };
+  }, [crew, folders]);
   useEffect(() => {
     if (crew && crew.engine == null) setSheet(false);
   }, [crew]);
@@ -908,7 +912,7 @@ export function App() {
           onClose={() => setUsagePopover(false)}
         />
       )}
-      {sheet && <NewTaskSheet projects={taskProjects} folders={folders} draft={draft} setDraft={setDraft} onClose={() => setSheet(false)} onSent={sentToHermes} />}
+      {sheet && <NewTaskSheet projects={taskProjects.offered} noProjects={taskProjects.none} folders={folders} draft={draft} setDraft={setDraft} onClose={() => setSheet(false)} onSent={sentToHermes} />}
       {palette && (
         <Palette
           onClose={() => setPalette(false)}

@@ -10,6 +10,7 @@ export const MAX_WORDS_BYTES = 8192;
 export const REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,95}$/;
 
 export const EMPTY_ALLOWLIST_LINE = "No project is on the cloud allow-list yet. Add one in Settings, The engine.";
+export const NO_FOLDER_LINE = "None of the projects on the cloud allow-list is a project folder on this Mac.";
 export const NOT_HERMES_LINE = "This machine isn't set to the Hermes engine.";
 /** What the sheet says about itself, once, in the quiet line under the box (the Gate 1 mockup). */
 export const SHEET_NOTE =
@@ -23,6 +24,12 @@ export const SHEET_NOTE =
 export function projectsToOffer(allowlist: readonly string[], known: readonly string[]): string[] {
   const here = new Set(known);
   return [...new Set(allowlist)].filter((p) => here.size === 0 || here.has(p)).sort((a, b) => a.localeCompare(b));
+}
+
+/** What the sheet says in the picker's place when it offers nothing: the list is empty, or none of its projects is a folder this Mac knows (the list is not empty, and Settings shows it). Null when something is offered. */
+export function emptyLine(allowlist: readonly string[], known: readonly string[]): string | null {
+  if (allowlist.length === 0) return EMPTY_ALLOWLIST_LINE;
+  return projectsToOffer(allowlist, known).length === 0 ? NO_FOLDER_LINE : null;
 }
 
 const bytes = (s: string) => new TextEncoder().encode(s).length;

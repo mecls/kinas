@@ -144,7 +144,9 @@ describe("the Crew page with the Hermes engine", () => {
     const footer = await waitInPage(
       () => {
         const approve = [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim().startsWith("Approve"));
-        return { has: approve !== undefined, disabled: approve?.disabled ?? null, off: document.querySelector('[data-testid="engine-approve-off"]')?.textContent ?? null };
+        // The panel of THIS task, not the one open before it (that one has an Approve too, and it is off).
+        const mine = [...document.querySelectorAll("h1, h2, h3, .ui-panel-title, [data-testid]")].some((e) => e.textContent?.trim() === "A hard task, sent to the cloud");
+        return { has: approve !== undefined && mine, disabled: approve?.disabled ?? null, off: document.querySelector('[data-testid="engine-approve-off"]')?.textContent ?? null };
       },
       (p) => p.has,
       "the task's Approve never drew",
@@ -210,13 +212,36 @@ describe("the Crew page with the Hermes engine", () => {
   });
 
   it("a send the engine refuses comes back in the engine's own words, and the sheet keeps the words", async () => {
-    await browser.keys(["Meta", "Enter"]);
+    // ⌘Enter, as the page receives it from the keyboard: WebDriver's chord for Meta+Enter does not reach a textarea's own handler in WebKit, so the same event is dispatched.
+    await browser.execute(() => {
+      const box = document.querySelector<HTMLElement>('[data-testid="new-task-words"]')!;
+      box.focus();
+      box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true, cancelable: true }));
+    });
     const refused = await waitInPage(sheet, (p) => p.problem !== null, "the refusal never showed");
-    // The fake machine has the project's folder and its origin but no GitHub App: the companion stops there, in its own sentence.
-    expect(refused.problem).toBe("The GitHub App isn't set up on the engine's machine, so no pull request could be made.");
+    // The sheet starts on the first project on the list, kinas, and the fake machine has no folder for it: the companion says so in its own sentence.
+    expect(refused.project).toContain("kinas");
+    expect(refused.problem).toBe("That project has no folder with a git repository on the engine's machine.");
     expect(refused.words).toBe(WORDS);
     expect(refused.open).toBe(true);
     await browser.saveScreenshot(join(shots, "engine-new-task-refused.png"));
+  });
+
+  it("another project on the list, with its folder but no GitHub App on the machine, is refused at the App in the engine's words, the words still kept", async () => {
+    await browser.execute(async () => {
+      document.querySelector<HTMLButtonElement>('[data-testid="new-task-project"]')!.click();
+      await new Promise((r) => setTimeout(r, 300));
+      [...document.querySelectorAll<HTMLElement>('[role="menu"] [role="menuitem"]')].find((i) => i.textContent?.trim() === "scratch-repo")!.click();
+    });
+    await waitInPage(sheet, (p) => (p.project ?? "").includes("scratch-repo"), "the project never changed");
+    await browser.execute(() => {
+      const box = document.querySelector<HTMLElement>('[data-testid="new-task-words"]')!;
+      box.focus();
+      box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true, cancelable: true }));
+    });
+    const refused = await waitInPage(sheet, (p) => p.problem !== null && p.problem.includes("GitHub App"), "the App refusal never showed");
+    expect(refused.problem).toBe("The GitHub App isn't set up on the engine's machine, so no pull request could be made.");
+    expect(refused.words).toBe(WORDS);
   });
 
   it("with the engine's machine unreachable a send is refused at once, in the door's words, and the words are kept (rule 18)", async () => {
@@ -256,6 +281,8 @@ describe("the Crew page with the Hermes engine", () => {
     );
     expect(card.list.join(" ")).toContain("scratch-repo");
     expect(card.note).toContain("cloud");
+    await browser.execute(() => document.querySelector('[data-testid="allowlist-list"]')?.scrollIntoView({ block: "center" }));
+    await browser.pause(400);
     await browser.saveScreenshot(join(shots, "engine-allowlist.png"));
     await browser.execute(() => {
       const rows = [...document.querySelectorAll('[data-testid="allowlist-list"] li, [data-testid="allowlist-list"] tr')];

@@ -119,3 +119,18 @@ export function doorFailureLine(code: string | null, message: string): string {
   const said = message.trim();
   return said !== "" ? said : "Can't reach the home lab. Nothing was queued; your words are kept.";
 }
+
+/** What a key does in the sheet (keymap.md): ⌘Enter sends, Esc closes, Tab and ⇧Tab move between its stops; Enter and ⇧Enter are new lines in the box, so they are nothing here. */
+export function sheetKey(e: { key: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean }): "send" | "close" | "tab" | "shift-tab" | null {
+  if (e.key === "Escape") return "close";
+  if (e.key === "Enter") return e.metaKey && !e.ctrlKey && !e.altKey ? "send" : null;
+  if (e.key === "Tab" && !e.metaKey && !e.ctrlKey && !e.altKey) return e.shiftKey ? "shift-tab" : "tab";
+  return null;
+}
+
+/** The stop Tab lands on, wrapping at both ends so focus never leaves the sheet; -1 when there is no stop. `current` is -1 when focus is on none of them. */
+export function tabTarget(count: number, current: number, backwards: boolean): number {
+  if (count <= 0) return -1;
+  if (current < 0) return backwards ? count - 1 : 0;
+  return (current + (backwards ? -1 : 1) + count) % count;
+}

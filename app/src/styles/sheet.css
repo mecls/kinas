@@ -1,0 +1,86 @@
+/* The New task sheet (DESIGN.md 1.15; mockup new-task.html): a --surface card on --shadow-float, centred over the scrim at the top of the
+   window (overlay.css). The card, buttons, chip and tag are the library's; this is where they sit. Tokens only. */
+
+.sheet.ui-card {
+  display: grid;
+  gap: var(--space-3);
+  width: min(calc(var(--panel-w) + var(--space-7) * 3), calc(100vw - var(--space-7)));
+  max-height: 80vh;
+  overflow-y: auto;
+  align-self: flex-start;
+  box-shadow: var(--shadow-float);
+}
+
+.sheet-title {
+  margin: 0;
+  font-size: var(--fs-lg);
+  line-height: var(--lh-lg);
+  font-weight: 600;
+}
+
+.sheet-project .ui-field-label {
+  margin-bottom: var(--space-1h);
+}
+
+.sheet-picker {
+  position: relative;
+}
+
+.sheet-pick.ui-button {
+  width: 100%;
+  justify-content: space-between;
+}
+
+.sheet-pick-name {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+/* The library's Menu under the picker, above the card's own content, below the palette (20). */
+.sheet-menu {
+  position: absolute;
+  top: calc(100% + var(--space-1));
+  left: 0;
+  right: 0;
+  z-index: 1;
+}
+
+.sheet-words {
+  width: 100%;
+  min-height: calc(var(--row-h) * 4);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  resize: vertical;
+}
+.sheet-words::placeholder {
+  color: var(--ink-3);
+}
+
+.sheet-quiet {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+}
+
+.sheet-actions {
+  order: 2;
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+
+/* After the buttons in Tab order, above them on screen: the refusal is reachable, and the words stay in the box above it. */
+.sheet-problem {
+  order: 1;
+  margin: 0;
+  color: var(--danger);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+}

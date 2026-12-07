@@ -1,5 +1,5 @@
 import { SearchIcon } from "../ui/icons.tsx";
-import { SECTIONS, type SettingsGroup } from "./index.ts";
+import { type SettingsGroup, visibleSections } from "./index.ts";
 
 // Settings' left column (tasks/interface-polish, rules 32 and 34; DESIGN.md §5 Settings, 1.13): a search field, then
 // the groups under their group labels, each with its sections. A click scrolls the page to the section; the section
@@ -13,6 +13,7 @@ export function SettingsNav({
   current,
   matching,
   onSection,
+  hermes = false,
 }: {
   query: string;
   onQuery: (q: string) => void;
@@ -21,6 +22,8 @@ export function SettingsNav({
   /** The sections with a matching row while something is typed; null otherwise. */
   matching: ReadonlySet<string> | null;
   onSection: (id: string) => void;
+  /** The Hermes engine is the engine: its sections (the cloud allow-list) are listed too. */
+  hermes?: boolean;
 }) {
   return (
     <nav className="settings-nav" aria-label="Settings sections">
@@ -31,7 +34,7 @@ export function SettingsNav({
       {GROUPS.map((group) => (
         <div key={group} className="settings-nav-group" data-group={group.toLowerCase()}>
           <h3 className="settings-nav-label ui-group-label">{group}</h3>
-          {SECTIONS.filter((s) => s.group === group).map((s) => (
+          {visibleSections(hermes).filter((s) => s.group === group).map((s) => (
             <button
               key={s.id}
               type="button"

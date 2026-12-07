@@ -63,6 +63,8 @@ export function CrewPage({
   onLaunch,
   onInbox = () => {},
   onReload = () => {},
+  onNewTask,
+  newTaskChord,
 }: {
   crew: CrewSnapshot | null;
   /** The crew's reading itself failed (crew/useCrew.ts): the page keeps the last one and says so. */
@@ -77,6 +79,9 @@ export function CrewPage({
   onInbox?: () => void;
   /** A fresh crew reading, asked when the page comes on screen: a new load (done work clears). */
   onReload?: () => void;
+  /** The Hermes engine's New task sheet (⌘N), and the chord bound to it now; the button shows only while Hermes is the engine. */
+  onNewTask?: () => void;
+  newTaskChord?: string;
 }) {
   const [settings, setSettings] = useState<CrewSettings | null>(null);
   const [copied, setCopied] = useState(false);
@@ -101,6 +106,11 @@ export function CrewPage({
         {!!crew?.waiting && (
           <Button data-testid="crew-waiting" onClick={onInbox}>
             {crew.waiting} waiting on you
+          </Button>
+        )}
+        {crew?.engine && onNewTask && (
+          <Button data-testid="crew-new-task" hint={newTaskChord} onClick={onNewTask}>
+            New task
           </Button>
         )}
         {page === "running" && !crew?.engine && (

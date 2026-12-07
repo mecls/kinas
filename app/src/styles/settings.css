@@ -429,3 +429,13 @@
 .place-phones {
   min-width: 0;
 }
+
+/* The cloud allow-list (DESIGN.md 1.15): a project's chip beside its name in the list, and the picker beside Add. */
+.allowlist-name {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.allowlist-add {
+  margin-top: var(--space-3);
+}

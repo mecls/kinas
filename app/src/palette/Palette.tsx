@@ -177,6 +177,7 @@ export function Palette({
         },
         toggleSidebar: () => dispatchAppAction("sidebar"),
         openSettings: () => dispatchAppAction("settings"),
+        newTask: () => dispatchAppAction("new.task"),
       });
       if (out.result) {
         setOutput(statusLines(out.result, false));
@@ -241,9 +242,11 @@ export function Palette({
       });
       out.push({ all: rows, group: { id: "recent", label: GROUP_LABEL.recent, items: rows, more: 0, state: "ready" } });
     }
+    // New task and the cloud allow-list are the Hermes engine's: with Firstmate as the engine neither is offered.
+    const hermes = crew?.engine != null;
     add(
       "command",
-      commandItems(query, shortcuts, (c) => void acts.current.run(c)),
+      commandItems(query, shortcuts, (c) => void acts.current.run(c), hermes),
     );
     if (typed) add("open", openItems(query, tabs, folders, open));
     if (files?.indexing) line("file", "loading", NOTE.indexing);
@@ -259,7 +262,7 @@ export function Palette({
       if (workspaces.state === "ready") add("workspace", workspaceItems(query, workspaces.list, folders, (w) => focusWorkspace(w.id, w.label)));
       else if (workspaces.state === "loading") line("workspace", "loading", NOTE.readingHerdr);
       else line("workspace", "failed", NOTE.noHerdr);
-      add("setting", settingItems(query, then((id: string) => acts.current.onSetting(id))));
+      add("setting", settingItems(query, then((id: string) => acts.current.onSetting(id)), hermes));
     }
     return out.filter(({ group: g }) => g.items.length > 0 || g.state !== "ready");
     // `focusWorkspace` reads only refs and setters.

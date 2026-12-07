@@ -42,7 +42,7 @@ describe("the registry (R36, CLI v0)", () => {
   test("New task (2026-12-06, keymap.md) follows Go to Factory, opens the sheet through its door's hook, and is the Hermes engine's only", async () => {
     const command = commands.find((c) => c.id === "new.task")!;
     expect(command.title).toBe("New task");
-    expect(commandsFor("palette").map((c) => c.id).slice(8, 11)).toEqual(["go.factory", "new.task", "go.work"]);
+    expect(commandsFor("palette").map((c) => c.id).slice(5, 8)).toEqual(["go.factory", "new.task", "go.work"]);
     expect(paletteMatches("new task").map((c) => c.id)).toEqual(["new.task"]);
     let opened = 0;
     expect(await command.run({ now: 0, newTask: () => opened++ })).toEqual({});

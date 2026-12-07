@@ -14,7 +14,9 @@ import {
   projectsToOffer,
   REQUEST_ID,
   sendState,
+  sheetKey,
   submittedLine,
+  tabTarget,
   type RequestMemo,
 } from "./newTask.ts";
 
@@ -214,4 +216,46 @@ describe("the words are kept until they are sent", () => {
   test("a door failure keeps the words, the project and the id it used", () => {
     expect(draftAfterDoorFailure({ ...draft }, memo)).toEqual({ project: "kinas", words: "do it", memo, last: "door-failed" });
   });
+});
+
+describe("the sheet's keys (keymap.md, The New task sheet)", () => {
+  const key = (k: string, mods: Partial<{ metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean }> = {}) => sheetKey({ key: k, metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, ...mods });
+  test("⌘Enter sends", () => expect(key("Enter", { metaKey: true })).toBe("send"));
+  test("Enter and ⇧Enter make new lines: the sheet does nothing with them", () => {
+    expect(key("Enter")).toBeNull();
+    expect(key("Enter", { shiftKey: true })).toBeNull();
+  });
+  test("Esc closes, with or without a modifier", () => {
+    expect(key("Escape")).toBe("close");
+    expect(key("Escape", { shiftKey: true })).toBe("close");
+  });
+  test("Tab and ⇧Tab move inside the sheet", () => {
+    expect(key("Tab")).toBe("tab");
+    expect(key("Tab", { shiftKey: true })).toBe("shift-tab");
+  });
+  test("⌃Tab, ⌥Tab and ⌘Tab are not the sheet's", () => {
+    expect(key("Tab", { ctrlKey: true })).toBeNull();
+    expect(key("Tab", { altKey: true })).toBeNull();
+    expect(key("Tab", { metaKey: true })).toBeNull();
+  });
+  test("a letter, an arrow and a ⌘ chord that is not Enter are not the sheet's", () => {
+    expect(key("a")).toBeNull();
+    expect(key("ArrowDown")).toBeNull();
+    expect(key("k", { metaKey: true })).toBeNull();
+    expect(key("Enter", { ctrlKey: true })).toBeNull();
+  });
+});
+
+describe("Tab stays inside the sheet", () => {
+  test("forward from the last stop wraps to the first", () => expect(tabTarget(4, 3, false)).toBe(0));
+  test("backward from the first wraps to the last", () => expect(tabTarget(4, 0, true)).toBe(3));
+  test("in the middle it moves one", () => {
+    expect(tabTarget(4, 1, false)).toBe(2);
+    expect(tabTarget(4, 2, true)).toBe(1);
+  });
+  test("focus outside every stop (-1) goes to the first, or the last backwards", () => {
+    expect(tabTarget(4, -1, false)).toBe(0);
+    expect(tabTarget(4, -1, true)).toBe(3);
+  });
+  test("with no stop there is nowhere to go", () => expect(tabTarget(0, -1, false)).toBe(-1));
 });

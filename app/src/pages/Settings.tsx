@@ -17,12 +17,14 @@ import {
   setOrgName,
   setProjectsRoot,
   setReaderEditor,
+  type EngineHeaderView,
   type LinkStatus,
   type SettingsView,
 } from "../api.ts";
 import { chordFromEvent } from "../settings/chord.ts";
 import { writeClipboard } from "../terminal/clipboard.ts";
 import { ConvexSection } from "../settings/ConvexSection.tsx";
+import { AllowlistSection } from "../settings/AllowlistSection.tsx";
 import { CrewSection } from "../settings/CrewSection.tsx";
 import { PlaceSection } from "../settings/PlaceSection.tsx";
 import { HostingerSection } from "../settings/HostingerSection.tsx";
@@ -94,6 +96,8 @@ export function SettingsPage({
   projects,
   onProjectsChange,
   target = null,
+  engine = null,
+  onEngineChange = () => {},
 }: {
   active: boolean;
   shortcuts: Shortcuts;
@@ -103,6 +107,10 @@ export function SettingsPage({
   onProjectsChange: () => void;
   /** A setting the palette chose (settings/index.ts): scrolled to, its control focused. `seq` makes a repeat new. */
   target?: { id: string; seq: number } | null;
+  /** The Hermes engine's header while it is the engine (App's crew reading); the cloud allow-list shows only then (2026-12-06). */
+  engine?: EngineHeaderView | null;
+  /** The crew reading, asked again after an allow-list change. */
+  onEngineChange?: () => void;
 }) {
   const [settings, setSettings] = useState<SettingsView | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -116,7 +124,7 @@ export function SettingsPage({
   const body = useRef<HTMLDivElement>(null);
   /** Settings' own search (rule 34): the rows whose label or description matches, and the sections that hold them. */
   const [query, setQuery] = useState("");
-  const matchingIds = useMemo(() => (query.trim() === "" ? null : new Set(settingMatches(query).map((s) => s.id))), [query]);
+  const matchingIds = useMemo(() => (query.trim() === "" ? null : new Set(settingMatches(query, engine !== null).map((s) => s.id))), [query, engine]);
   const matchingSections = useMemo(() => (matchingIds === null ? null : new Set(SETTINGS.filter((s) => matchingIds.has(s.id)).map((s) => s.section))), [matchingIds]);
   /** The section in view, marked in the list (rule 32). */
   const [current, setCurrent] = useState(SECTIONS[0]!.id);
@@ -255,7 +263,7 @@ export function SettingsPage({
         <p className="settings-help">{failedRead("settings", loadError, false) ?? "Reading settings…"}</p>
       ) : (
         <div className="settings-cols">
-          <SettingsNav query={query} onQuery={setQuery} current={current} matching={matchingSections} onSection={showSection} />
+          <SettingsNav query={query} onQuery={setQuery} current={current} matching={matchingSections} onSection={showSection} hermes={engine !== null} />
           <SettingsMatch.Provider value={matchingIds}>
             <div className="settings-body" ref={body}>
               {matchingIds !== null && matchingIds.size === 0 && (
@@ -345,6 +353,7 @@ export function SettingsPage({
               <div className="settings-group" data-group="crew">
                 <PlaceSection active={active} />
                 <CrewSection active={active} />
+                {engine && <AllowlistSection engine={engine} projects={projects} onChanged={onEngineChange} />}
               </div>
 
               <div className="settings-group" data-group="workspace">

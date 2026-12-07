@@ -29,6 +29,7 @@ export const SECTIONS: readonly SettingsSection[] = [
   { id: "hostinger", group: "Providers", title: "Hostinger VPS" },
   { id: "place", group: "Crew", title: "Where agents run" },
   { id: "crew", group: "Crew", title: "Firstmate" },
+  { id: "allowlist", group: "Crew", title: "Cloud allow-list" },
   { id: "projects", group: "Workspace", title: "Projects folder" },
   { id: "folders", group: "Workspace", title: "Client folders" },
   { id: "org", group: "Workspace", title: "Organisation" },
@@ -50,6 +51,7 @@ const SHORTCUT_NOTES: Record<AppAction, string> = {
   "go.usage": "Every provider's quotas, the chart and the VPS.",
   "go.inbox": "The decisions waiting on you.",
   "go.factory": "The week in numbers: what shipped, how fast, how long it waited on you.",
+  "new.task": "Hand the Hermes engine a task, as words, for a project it may work on. Only while Hermes is the engine.",
   sidebar: "Remembered across launches.",
   settings: "This page.",
 };
@@ -108,6 +110,12 @@ export const SETTINGS: readonly SettingEntry[] = [
     description: "Each phone Kinas knows, when it last looked, and whether it takes notifications. Send a test notification, or Remove one.",
   },
   { id: "crew.firstmate", section: "crew", label: "Firstmate", description: "Its pinned commit, home, backend, tools and projects." },
+  {
+    id: "allowlist.projects",
+    section: "allowlist",
+    label: "Cloud allow-list",
+    description: "The projects whose task text and code excerpts Hermes may send to a cloud model. Add one, or remove one.",
+  },
   { id: "projects.root", section: "projects", label: "Projects folder", description: "Where kinas open and the palette look for files. The CLI reads it too." },
   { id: "folders.list", section: "folders", label: "Client folders", description: "Their colours, which are in the sidebar, which are internal, and adding one." },
   { id: "org.name", section: "org", label: "Organisation name", description: "Your organisation's name in Kinas." },
@@ -121,11 +129,17 @@ export const SETTINGS: readonly SettingEntry[] = [
   { id: "cli.link", section: "cli", label: "kinas CLI", description: "Where ~/.local/bin/kinas points." },
 ];
 
+/** The sections only the Hermes engine has: the cloud allow-list (2026-12-06). With Firstmate the page has no such card, so nothing lists or finds it. */
+const HERMES_ONLY: ReadonlySet<string> = new Set(["allowlist"]);
+
+/** The sections the page draws under an engine. */
+export const visibleSections = (hermes: boolean): readonly SettingsSection[] => SECTIONS.filter((s) => hermes || !HERMES_ONLY.has(s.id));
+
 export const sectionOf = (s: SettingEntry): SettingsSection => SECTIONS.find((x) => x.id === s.section)!;
 
 /** The settings whose label or description — or its section's title — matches `q`, best first (rule 34). */
-export function settingMatches(q: string): SettingEntry[] {
-  return SETTINGS.map((s, i) => ({ s, i, score: score(q, s.label, `${sectionOf(s).title} ${s.description}`) }))
+export function settingMatches(q: string, hermes = false): SettingEntry[] {
+  return SETTINGS.filter((s) => hermes || !HERMES_ONLY.has(s.section)).map((s, i) => ({ s, i, score: score(q, s.label, `${sectionOf(s).title} ${s.description}`) }))
     .filter((x): x is { s: SettingEntry; i: number; score: number } => x.score !== null)
     .sort((a, b) => b.score - a.score || a.i - b.i)
     .map((x) => x.s);

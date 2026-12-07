@@ -47,3 +47,15 @@ export function changeLine(c: AllowlistChange, project: string, on: boolean): { 
   const why = c.why === null ? "" : oneLine(c.why);
   return { text: why !== "" ? why : c.reason ? `Hermes refused that change (${oneLine(c.reason)}).` : "Hermes refused that change.", error: true };
 }
+
+/** What an answer leaves on the card until the next reading: its list, and the reading it arrived beside. A refusal leaves nothing (its list is empty). */
+export const heldAfter = (c: AllowlistChange, seenAt: number): { list: string[]; seenAt: number } | null => (c.outcome === "refused" ? null : { list: [...c.allowlist], seenAt });
+
+/**
+ * The list the card draws. The engine's reading comes through the mirror and may lag an answer by a poll, so an answer's list shows
+ * until a reading newer than the one it arrived beside comes in — then the reading is the truth again.
+ */
+export function shownAllowlist(engine: { allowlist: readonly string[]; observed_at: number } | null, held: { list: readonly string[]; seenAt: number } | null): string[] {
+  if (held && (engine === null || engine.observed_at <= held.seenAt)) return [...held.list];
+  return engine ? [...engine.allowlist] : [];
+}

@@ -1,4 +1,4 @@
-import { commandsFor, type Command } from "@kinas/commands";
+import { availableOn, commandsFor, type Command } from "@kinas/commands";
 import type { CrewDecision, CrewTask, FileSearch, HerdrWorkspace, RecentItem } from "../api.ts";
 import { BADGE_OF, largestUnit } from "../crew/board.ts";
 import { ageText, titleOf } from "../crew/inbox.ts";
@@ -84,8 +84,8 @@ const COMMAND_ACTION: Readonly<Record<string, AppAction>> = Object.fromEntries(
 
 /** The palette's commands that match `q`, best first — all of them, in the registry's order, when nothing is typed —
  * each with the chord it is bound to now (a rebound chord shows as rebound). */
-export function commandItems(q: string, shortcuts: Shortcuts, run: (c: Command) => void): PaletteItem[] {
-  const all = commandsFor("palette");
+export function commandItems(q: string, shortcuts: Shortcuts, run: (c: Command) => void, hermes = false): PaletteItem[] {
+  const all = commandsFor("palette").filter((c) => availableOn(c, hermes ? "hermes" : "firstmate"));
   const matched = q.trim() === "" ? all : ranked(all, (c) => score(q, c.title));
   return matched.map((c) => {
     const action = COMMAND_ACTION[c.id];
@@ -199,8 +199,8 @@ export function inboxItems(q: string, decisions: readonly CrewDecision[], folder
 }
 
 /** Every Settings row whose label or description matches (rules 13, 34), with its section beside it. */
-export function settingItems(q: string, openSetting: (id: string) => void): PaletteItem[] {
-  return settingMatches(q).map((s) => ({
+export function settingItems(q: string, openSetting: (id: string) => void, hermes = false): PaletteItem[] {
+  return settingMatches(q, hermes).map((s) => ({
     kind: "setting",
     key: `setting:${s.id}`,
     title: s.label,

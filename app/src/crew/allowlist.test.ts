@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { AllowlistChange } from "../api.ts";
-import { ADD_LABEL, addable, addButton, ALLOWLIST_NOTE, changeLine, CONFIRM_LABEL, IDLE, pressAdd, pressRemove, shownStep } from "./allowlist.ts";
+import { ADD_LABEL, addable, addButton, ALLOWLIST_NOTE, changeLine, CONFIRM_LABEL, heldAfter, IDLE, pressAdd, pressRemove, shownAllowlist, shownStep } from "./allowlist.ts";
 
 // The cloud allow-list card in Settings (PRD rule 6; DESIGN.md 1.15): what it offers, what each button does, and what the
 // confirm step is. Removing is safe and takes one press; adding sends task text to a cloud model, so it takes two.
@@ -86,5 +86,26 @@ describe("what the card says about the quiet line and each answer", () => {
   });
   test("a sentence is one line of at most 240 characters", () => {
     expect(changeLine(change({ outcome: "refused", why: `a\n${"b".repeat(300)}` }), "p", true).text).toHaveLength(240);
+  });
+});
+
+describe("the list the card shows while the reading catches up", () => {
+  const change = (over: Partial<AllowlistChange>): AllowlistChange => ({ outcome: "changed", allowlist: ["kinas", "scratch-repo"], reason: null, why: null, ...over });
+  test("the engine's reading, when nothing was answered", () => {
+    expect(shownAllowlist({ allowlist: ["kinas"], observed_at: 10 }, null)).toEqual(["kinas"]);
+  });
+  test("an answer's list stands in for the reading it was given beside, until a newer reading arrives", () => {
+    const held = heldAfter(change({}), 10);
+    expect(held).toEqual({ list: ["kinas", "scratch-repo"], seenAt: 10 });
+    expect(shownAllowlist({ allowlist: ["kinas"], observed_at: 10 }, held)).toEqual(["kinas", "scratch-repo"]);
+    expect(shownAllowlist({ allowlist: ["kinas", "scratch-repo", "example-owner"], observed_at: 11 }, held)).toEqual(["kinas", "scratch-repo", "example-owner"]);
+  });
+  test("an unchanged answer holds its list too; a refusal holds nothing (its list is empty, not the engine's)", () => {
+    expect(heldAfter(change({ outcome: "unchanged" }), 10)).not.toBeNull();
+    expect(heldAfter(change({ outcome: "refused", allowlist: [] }), 10)).toBeNull();
+  });
+  test("with no reading at all, the held list still shows", () => {
+    expect(shownAllowlist(null, { list: ["kinas"], seenAt: 0 })).toEqual(["kinas"]);
+    expect(shownAllowlist(null, null)).toEqual([]);
   });
 });

@@ -45,7 +45,8 @@ import { SIDE_DEFAULT } from "./reader/side.ts";
 import { actionForEvent, chordLabel, DEFAULT_SHORTCUTS, withDefaults, type Shortcuts } from "./settings/shortcuts.ts";
 import { focusTerminal, terminalHasFocus } from "./shell/focus.ts";
 import { back, canBack, canForward, EMPTY_HISTORY, forward, type History, patchScroll, type Place, readerAtOf, record, samePlace } from "./shell/history.ts";
-import { addedLine, seatFolders } from "./shell/folders.ts";
+import { addedLine, listedFolders, seatFolders } from "./shell/folders.ts";
+import { NewTaskSheet } from "./shell/NewTaskSheet.tsx";
 import { folderStates, type FolderState } from "./shell/folderState.ts";
 import { SETTINGS } from "./settings/index.ts";
 import type { Notice } from "./shell/notice.ts";
@@ -56,6 +57,7 @@ import { InboxPage, type AnswerKind, type InboxBox } from "./pages/Inbox.tsx";
 import { TaskDetail } from "./crew/TaskDetail.tsx";
 import { taskHidden } from "./crew/detail.ts";
 import { decideDone, decideNotice } from "./crew/engine.ts";
+import { type Draft, EMPTY_DRAFT, projectsToOffer } from "./crew/newTask.ts";
 import { sentDone, sentNotice } from "./crew/inbox.ts";
 import { useCrew } from "./crew/useCrew.ts";
 import { useMachine } from "./shell/useMachine.ts";
@@ -99,6 +101,9 @@ interface PanelState {
 export function App() {
   const [page, setPage] = useState<Page>("home");
   const [palette, setPalette] = useState(false);
+  /** The New task sheet (⌘N; the Hermes engine only) and what it keeps between openings until the words are sent. */
+  const [sheet, setSheet] = useState(false);
+  const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT);
   const [sidebar, setSidebar] = useState(true);
   const [shortcuts, setShortcuts] = useState<Shortcuts>(DEFAULT_SHORTCUTS);
   const [reader, setReader] = useState<PanelState>({ open: false, expanded: false, request: null, occupant: "reader", task: null });
@@ -220,6 +225,13 @@ export function App() {
       else if (action === "go.crew") goTo("crew");
       else if (action === "go.inbox") goTo("inbox");
       else if (action === "palette") setPalette(true);
+      else if (action === "new.task") {
+        // A task is submitted to Hermes only (keymap.md): with the first mate as the engine the chord does nothing.
+        if (crewRef.current?.engine != null) {
+          setPalette(false);
+          setSheet(true);
+        }
+      }
       else if (action === "settings") {
         setPalette(false);
         goTo("settings");
@@ -563,6 +575,20 @@ export function App() {
   );
 
   const folders = useMemo(() => seatFolders(projects), [projects]);
+  // The New task sheet's projects (test 30): only those on the cloud allow-list the Mac also knows as a folder. The sheet is the Hermes
+  // engine's; if the engine changes under it, it closes — its words stay in the draft.
+  const taskProjects = useMemo(() => projectsToOffer(crew?.engine?.allowlist ?? [], listedFolders(folders).map((f) => f.name)), [crew, folders]);
+  useEffect(() => {
+    if (crew && crew.engine == null) setSheet(false);
+  }, [crew]);
+  const sentToHermes = useCallback(
+    (toast: string) => {
+      setSheet(false);
+      say(toast);
+      reloadCrew();
+    },
+    [say, reloadCrew],
+  );
   // Each client folder's crew state for the sidebar (rules 20–21), from the one crew reading the board shows.
   const folderStateMap = useMemo(() => (crew ? folderStates(crew.tasks, folders, crew.now) : new Map<string, FolderState>()), [crew, folders]);
 
@@ -790,6 +816,8 @@ export function App() {
               onLaunch={() => void firstMate()}
               onInbox={() => goTo("inbox")}
               onReload={reloadCrew}
+              onNewTask={() => run("new.task")}
+              newTaskChord={chordLabel(shortcuts["new.task"])}
             />
           </section>
           <section className="page" data-page="inbox" hidden={page !== "inbox"}>
@@ -812,6 +840,8 @@ export function App() {
               projects={projects}
               onProjectsChange={loadProjects}
               target={settingsTarget}
+              engine={crew?.engine ?? null}
+              onEngineChange={reloadCrew}
             />
           </section>
         </main>
@@ -878,6 +908,7 @@ export function App() {
           onClose={() => setUsagePopover(false)}
         />
       )}
+      {sheet && <NewTaskSheet projects={taskProjects} folders={folders} draft={draft} setDraft={setDraft} onClose={() => setSheet(false)} onSent={sentToHermes} />}
       {palette && (
         <Palette
           onClose={() => setPalette(false)}

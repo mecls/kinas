@@ -26,6 +26,8 @@ export interface CommandContext {
   refreshFiles?: () => Promise<number | null>;
   toggleSidebar?: () => void;
   openSettings?: () => void;
+  /** Palette only: opens the New task sheet over the current page (the Hermes engine's only). */
+  newTask?: () => void;
 }
 
 export interface CommandOutput {
@@ -44,7 +46,14 @@ export interface Command {
   /** The CLI subcommand, when the command has a CLI door. */
   cliName?: string;
   doors: readonly Door[];
+  /** Offered only while this is the engine; a command with none is on both. */
+  engine?: "hermes";
   run(ctx: CommandContext): Promise<CommandOutput>;
+}
+
+/** Whether a command is offered under an engine: New task is the Hermes engine's, everything else is on both. */
+export function availableOn(command: Command, engine: "firstmate" | "hermes"): boolean {
+  return command.engine === undefined || command.engine === engine;
 }
 
 function need<T>(value: T | undefined, what: string): T {
@@ -154,6 +163,17 @@ export const commands: readonly Command[] = [
     doors: ["palette"],
     async run(ctx) {
       need(ctx.navigate, "navigation")("factory");
+      return {};
+    },
+  },
+  {
+    // The Hermes engine's New task sheet (keymap.md, 2026-12-06): follows Go to Factory; hidden while the engine is Firstmate.
+    id: "new.task",
+    title: "New task",
+    doors: ["palette"],
+    engine: "hermes",
+    async run(ctx) {
+      need(ctx.newTask, "the New task sheet")();
       return {};
     },
   },

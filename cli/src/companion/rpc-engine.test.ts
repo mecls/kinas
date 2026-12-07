@@ -92,6 +92,82 @@ describe("the request", () => {
     expect(validate({ verb: "reading", cursor: { epoch: "e1", offset: -1, events: 0 } })).toHaveProperty("refused");
   });
   test("a verb of a later slice is refused, not guessed at", () => {
-    for (const verb of ["submit-task", "decide", "worker-log", "models", "set-default-model", "set-allowlist", "set-engine", "token"]) expect(validate({ verb }), verb).toEqual({ refused: "unknown verb" });
+    for (const verb of ["submit-task", "decide", "models", "set-default-model", "set-allowlist", "set-engine", "token"]) expect(validate({ verb }), verb).toEqual({ refused: "unknown verb" });
+  });
+});
+
+describe("the worker-log verb", () => {
+  const TASK = "t_0a1b2c3d";
+  const feed = (w: ReturnType<typeof world>, lines: string[]) => {
+    mkdirSync(w.paths.runnerDir, { recursive: true });
+    writeFileSync(join(w.paths.runnerDir, `${TASK}.events.jsonl`), lines.join("\n") + "\n");
+  };
+  const line = (n: number, text = `step ${n}`, kind = "tool") => JSON.stringify({ at: 1_796_590_000_000 + n, kind, text });
+  type Reply = { v: number; engine: string; task: string; lines: { at: number; kind: string; text: string }[]; next: number; skipped: number };
+
+  test("a Hermes companion answers with the feed's lines and where to continue", async () => {
+    const w = world({ hermes: true });
+    feed(w, [line(1), line(2), line(3)]);
+    const r = await ask(w, { verb: "worker-log", task: TASK, after: null });
+    expect(r.exit).toBe(0);
+    const reply = r.reply as Reply;
+    expect(reply).toMatchObject({ v: 1, engine: "hermes", task: TASK, next: 3, skipped: 0 });
+    expect(reply.lines.map((l) => l.text)).toEqual(["step 1", "step 2", "step 3"]);
+  });
+
+  test("after is the count the Mac has already seen: only the newer lines come back", async () => {
+    const w = world({ hermes: true });
+    feed(w, [line(1), line(2), line(3), line(4)]);
+    const reply = (await ask(w, { verb: "worker-log", task: TASK, after: 2 })).reply as Reply;
+    expect(reply.lines.map((l) => l.text)).toEqual(["step 3", "step 4"]);
+    expect(reply.next).toBe(4);
+    const none = (await ask(w, { verb: "worker-log", task: TASK, after: 4 })).reply as Reply;
+    expect(none.lines).toEqual([]);
+    expect(none.next).toBe(4);
+  });
+
+  test("a first read of a long feed returns only the last 200 lines, and next is the true total", async () => {
+    const w = world({ hermes: true });
+    feed(w, Array.from({ length: 250 }, (_, i) => line(i)));
+    const reply = (await ask(w, { verb: "worker-log", task: TASK, after: null })).reply as Reply;
+    expect(reply.lines).toHaveLength(200);
+    expect(reply.lines[0]!.text).toBe("step 50");
+    expect(reply.next).toBe(250);
+  });
+
+  test("a Mac that is 250 lines behind gets the newest 200: an answer stays small, and the panel shows a tail", async () => {
+    const w = world({ hermes: true });
+    feed(w, Array.from({ length: 250 }, (_, i) => line(i)));
+    const reply = (await ask(w, { verb: "worker-log", task: TASK, after: 0 })).reply as Reply;
+    expect(reply.lines).toHaveLength(200);
+    expect(reply.lines.at(-1)!.text).toBe("step 249");
+    expect(reply.next).toBe(250);
+  });
+
+  test("a damaged line is skipped and counted, never an error; the text passes the scrub", async () => {
+    const w = world({ hermes: true });
+    feed(w, [line(1), "{not json", JSON.stringify({ at: 1, kind: "shout", text: "x" }), line(2, "uses key sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789")]);
+    const reply = (await ask(w, { verb: "worker-log", task: TASK, after: null })).reply as Reply;
+    expect(reply.lines).toHaveLength(2);
+    expect(reply.skipped).toBe(2);
+    expect(reply.lines[1]!.text).not.toContain("sk-ant-api03");
+  });
+
+  test("no feed yet is an empty answer", async () => {
+    const reply = (await ask(world({ hermes: true }), { verb: "worker-log", task: TASK, after: null })).reply as Reply;
+    expect(reply).toMatchObject({ lines: [], next: 0 });
+  });
+
+  test("a task that is not a card id is refused before any file is touched (no path can be named)", async () => {
+    for (const task of ["../state", "t_../../etc", "t_0A1B2C3D", "", "t_0a1b2c3"]) expect(validate({ verb: "worker-log", task, after: null }), task).toHaveProperty("refused");
+    expect(validate({ verb: "worker-log", task: TASK, after: -1 })).toHaveProperty("refused");
+    expect(validate({ verb: "worker-log", task: TASK, after: null, extra: 1 })).toHaveProperty("refused");
+    expect(validate({ verb: "worker-log", task: TASK, after: null })).toEqual({ verb: "worker-log", task: TASK, after: null });
+  });
+
+  test("a machine that is not the Hermes engine refuses it", async () => {
+    const r = await ask(world({ firstmate: true }), { verb: "worker-log", task: TASK, after: null });
+    expect(r.exit).toBe(2);
+    expect(r.reply).toMatchObject({ error: "refused" });
   });
 });

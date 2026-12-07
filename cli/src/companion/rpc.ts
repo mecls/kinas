@@ -21,8 +21,9 @@ import { install } from "./install.ts";
 import { pairStart, phonesOf } from "./pair.ts";
 import type { Paths } from "./paths.ts";
 import { eventsAfter } from "./reading.ts";
-import { parseReading } from "@kinas/engine-contract";
+import { parseActivity, parseReading } from "@kinas/engine-contract";
 import { ledgerSince } from "./run.ts";
+import { scrub } from "./scrub.ts";
 import { checks, folders, type SetupDeps } from "./setup.ts";
 import { validate, type Cursor, type Request } from "./validate.ts";
 
@@ -100,6 +101,8 @@ async function answer(request: Request, deps: RpcDeps): Promise<RpcResult> {
       return bundle(deps, request.cursor);
     case "reading":
       return reading(deps, request.cursor);
+    case "worker-log":
+      return workerLog(deps, request.task, request.after);
     case "refresh":
       try {
         await deps.readNow();
@@ -200,4 +203,42 @@ async function reading(deps: RpcDeps, cursor: Cursor | null): Promise<RpcResult>
   const parsed = parseReading(text);
   if ("refused" in parsed) return { reply: { v: RPC_VERSION, error: "bad-reading" }, exit: 1 };
   return { reply: { v: RPC_VERSION, engine: "hermes", reading: { ...parsed, events: eventsAfter(parsed.events, cursor === null ? null : { epoch: cursor.epoch, offset: cursor.offset }) } }, exit: 0 };
+}
+
+/** Most lines one answer carries: a first read of a long feed is its tail, and `next` is the true total so the Mac's next ask is cheap. */
+const WORKER_LOG_MAX = 200;
+
+/**
+ * A task's feed from the runner (`<runnerDir>/<card id>.events.jsonl`, one `ActivityLine` per line). The card id was validated
+ * before this runs, so no path can be named; every line is parsed by the contract's parser and its text passes `scrub` again here,
+ * because this is the door (rule 12). A damaged line is skipped and counted: a half-written last line never fails the read.
+ * `after` counts the raw lines the Mac already holds, so a skipped line never shifts what comes next.
+ */
+async function workerLog(deps: RpcDeps, task: string, after: number | null): Promise<RpcResult> {
+  const engine = detectEngine(deps.paths);
+  if (engine !== "hermes") return { reply: { v: RPC_VERSION, error: "refused", why: `this machine is not the Hermes engine (${engine})` }, exit: 2 };
+  let text = "";
+  try {
+    text = await readFile(`${deps.paths.runnerDir}/${task}.events.jsonl`, "utf8");
+  } catch {
+    // No feed yet is an answer, not an error.
+  }
+  const raw = text.split("\n").filter((l) => l !== "");
+  const start = after === null ? Math.max(0, raw.length - WORKER_LOG_MAX) : Math.min(after, raw.length);
+  const lines: { at: number; kind: string; text: string }[] = [];
+  let skipped = 0;
+  raw.forEach((l, i) => {
+    let one: ReturnType<typeof parseActivity>;
+    try {
+      one = parseActivity([JSON.parse(l)]);
+    } catch {
+      one = { refused: "not json" };
+    }
+    if ("refused" in one) {
+      skipped += 1;
+      return;
+    }
+    if (i >= start) for (const a of one) lines.push({ at: a.at, kind: a.kind, text: scrub(a.text) });
+  });
+  return { reply: { v: RPC_VERSION, engine: "hermes", task, lines: lines.slice(-WORKER_LOG_MAX), next: raw.length, skipped }, exit: 0 };
 }

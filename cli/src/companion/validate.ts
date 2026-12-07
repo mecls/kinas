@@ -2,6 +2,7 @@
 // document on stdin; anything that is not exactly one of these shapes — an unknown verb, an extra field, a field of the
 // wrong type, a string too long — is refused, and nothing runs. Verbs join as their slices land (§11.2).
 
+import { validCardId } from "@kinas/engine-contract";
 import { answerWords, decisionKey, requestId } from "./answer.ts";
 import { INSTALL_ITEMS, type InstallItem } from "./setup.ts";
 import { validTaskId } from "./worker.ts";
@@ -17,6 +18,8 @@ export type Request =
   | { verb: "bundle"; cursor: Cursor | null }
   // The Hermes engine (ADR 0041): the neutral reading. A Firstmate companion has no such verb and refuses it as unknown.
   | { verb: "reading"; cursor: Cursor | null }
+  // A task's feed from the runner (ADR 0034): `after` is the count of lines the Mac already holds; null is a first read.
+  | { verb: "worker-log"; task: string; after: number | null }
   | { verb: "refresh" }
   | { verb: "view" }
   | { verb: "launch-first-mate" }
@@ -109,6 +112,13 @@ export function validate(input: unknown): Validated {
       if (extra) return { refused: extra };
       const cursor = cursorOf(input.cursor);
       return typeof cursor === "string" ? { refused: cursor } : { verb: input.verb, cursor };
+    }
+    case "worker-log": {
+      const extra = onlyKeys(input, ["verb", "task", "after"]);
+      if (extra) return { refused: extra };
+      if (!validCardId(input.task)) return { refused: "task is not a card id" };
+      if (input.after !== null && !count(input.after)) return { refused: "after is a count of lines or null" };
+      return { verb: "worker-log", task: input.task, after: input.after };
     }
     case "focus-report": {
       const extra = onlyKeys(input, ["verb", "spans"]);

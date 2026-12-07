@@ -87,17 +87,30 @@ describe("a worker's question is a block, and its key is the run and the time (H
     const d = normalizeShow(json("show.blocked.synthetic.json"));
     if ("refused" in d) throw new Error(d.refused);
     const b = latestBlock(d);
-    expect(b).toEqual({ key: "b1-1796588258", reason: "Should the check cover docs?", run_id: 1, at: 1796588258 * 1000 });
+    expect(b).toEqual({ key: "b1-1796588258", reason: "Should the check cover docs?", kind: "needs_input", run_id: 1, at: 1796588258 * 1000 });
   });
   test("a card that is not blocked has no open block, even if it once had one (a stale answer cannot land)", () => {
     const d = normalizeShow(json("show.review.synthetic.json"));
     if ("refused" in d) throw new Error(d.refused);
     expect(latestBlock(d)).toBeNull();
   });
+  test("the block's kind is the one Hermes recorded; a kind this build does not know, or none, is unknown, never a question", () => {
+    const kindOf = (payloadKind: unknown): string => {
+      const raw = json("show.blocked.synthetic.json");
+      const ev = raw.events.find((e: { kind: string }) => e.kind === "blocked");
+      if (payloadKind === undefined) delete ev.payload.kind;
+      else ev.payload.kind = payloadKind;
+      const d = normalizeShow(raw);
+      if ("refused" in d) throw new Error(d.refused);
+      return latestBlock(d)!.kind;
+    };
+    for (const k of ["needs_input", "capability", "transient", "dependency"]) expect(kindOf(k), k).toBe(k);
+    for (const k of [undefined, "other", "", 7, null, "NEEDS_INPUT", "needs_input "] as unknown[]) expect(kindOf(k), String(k)).toBe("unknown");
+  });
   test("a newer block has a different key", () => {
     const d = normalizeShow(json("show.blocked.synthetic.json"));
     if ("refused" in d) throw new Error(d.refused);
-    d.events.push({ kind: "blocked", at: 1796588300000, run_id: 3, reason: "Another question?" });
+    d.events.push({ kind: "blocked", at: 1796588300000, run_id: 3, reason: "Another question?", block_kind: "needs_input" });
     expect(latestBlock(d)!.key).toBe("b3-1796588300");
   });
 });

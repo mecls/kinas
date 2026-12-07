@@ -152,12 +152,17 @@ export interface KanbanRun {
   worker_pid: number | null;
 }
 
+export const BLOCK_KINDS = ["needs_input", "capability", "transient", "dependency"] as const;
+export type BlockKind = (typeof BLOCK_KINDS)[number] | "unknown";
+
 export interface KanbanEvent {
   kind: string;
   at: number;
   run_id: number | null;
-  /** A block's reason, and nothing else of an event's payload: the rest holds a workspace path and the host's name, which stop here. */
+  /** A block's reason and its kind, and nothing else of an event's payload: the rest holds a workspace path and the host's name, which stop here. */
   reason: string | null;
+  /** Only a `blocked` event has one: what the block asks of a person (`needs_input` is a question to answer; the others are held), or `unknown`. */
+  block_kind: BlockKind | null;
 }
 
 export interface KanbanComment { author: string; body: string; at: number }
@@ -281,7 +286,8 @@ export function normalizeShow(raw: unknown): KanbanDetail | Refusal {
       if (!isObj(e)) throw new Error("an event: not an object");
       const kind = reqStr(e, "kind", 60);
       const reason = kind === "blocked" && isObj(e.payload) && typeof e.payload.reason === "string" ? e.payload.reason.slice(0, 2000) : null;
-      return { kind, at: ms(reqNum(e, "created_at")), run_id: optNum(e, "run_id"), reason };
+      const block_kind: BlockKind | null = kind !== "blocked" ? null : isObj(e.payload) && typeof e.payload.kind === "string" && (BLOCK_KINDS as readonly string[]).includes(e.payload.kind) ? (e.payload.kind as BlockKind) : "unknown";
+      return { kind, at: ms(reqNum(e, "created_at")), run_id: optNum(e, "run_id"), reason, block_kind };
     });
     const runs = normalizeRuns(raw.runs ?? []);
     if ("refused" in runs) throw new Error(runs.refused);
@@ -290,6 +296,8 @@ export function normalizeShow(raw: unknown): KanbanDetail | Refusal {
 }
 
 export interface Block {
+  /** What the block asks of a person: only `needs_input` is a question the captain can answer. */
+  kind: BlockKind;
   /** `b<run id>-<seconds>`: Hermes gives an event no id, so the run and the time stand for it. A newer block has a new key. */
   key: string;
   reason: string;
@@ -303,5 +311,5 @@ export function latestBlock(d: KanbanDetail): Block | null {
   let best: KanbanEvent | null = null;
   for (const e of d.events) if (e.kind === "blocked" && (best === null || e.at >= best.at)) best = e;
   if (best === null) return null;
-  return { key: `b${best.run_id ?? 0}-${Math.floor(best.at / 1000)}`, reason: best.reason ?? "", run_id: best.run_id, at: best.at };
+  return { key: `b${best.run_id ?? 0}-${Math.floor(best.at / 1000)}`, reason: best.reason ?? "", kind: best.block_kind ?? "unknown", run_id: best.run_id, at: best.at };
 }

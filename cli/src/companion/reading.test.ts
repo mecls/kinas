@@ -131,6 +131,28 @@ describe("the reading is built from Kanban's own JSON, and validated by the cont
     expect(r.reading.tasks.find((x) => x.id === "t_b2000002")!.word).toBe("needs-you");
   });
 
+  // Slice 8 (D1): only a block that asks for a human DECISION is a question the captain can answer. A publish failure, a refusal and a limit the
+  // runner hit are held with their one-line reason: no answer box.
+  test("a block's kind decides what the Inbox offers: needs_input is a question; capability, transient, dependency and an unknown kind are held", async () => {
+    const decisionFor = async (kind: string | undefined) => {
+      const show = fx("show.blocked.synthetic.json");
+      show.task.tenant = "scratch-repo";
+      const ev = show.events.find((e: { kind: string }) => e.kind === "blocked");
+      if (kind === undefined) delete ev.payload.kind;
+      else ev.payload.kind = kind;
+      ev.payload.reason = "publish failed at push: git could not push";
+      const r = await buildReading(deps({ kanban: fakeKanban({ list: listWith({ t_b2000002: { status: "blocked", tenant: "scratch-repo" } }), show: { t_b2000002: show } }) }));
+      if (!r.ok) throw new Error(r.why);
+      return { d: r.reading.decisions.find((x) => x.task === "t_b2000002")!, word: r.reading.tasks.find((x) => x.id === "t_b2000002")!.word };
+    };
+    expect((await decisionFor("needs_input")).d).toMatchObject({ kind: "question", key: "b1-1796588258" });
+    for (const k of ["capability", "transient", "dependency", "surprise", undefined]) {
+      const { d, word } = await decisionFor(k);
+      expect(d, String(k)).toMatchObject({ kind: "failed-needs-you", key: "b1-1796588258", summary: "publish failed at push: git could not push" });
+      expect(word, String(k)).toBe("needs-you");
+    }
+  });
+
   test("a title with a path or a branch is scrubbed before it is a title", async () => {
     const list = fx("list.synthetic.json");
     list[2].title = "Fix /home/example-user/app/src/pay.ts on branch fm/pay-fix";

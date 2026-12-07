@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { SECTIONS, SETTINGS, sectionOf, settingMatches } from "./index.ts";
+import { SECTIONS, SETTINGS, sectionOf, settingMatches, visibleSections } from "./index.ts";
 import { SHORTCUT_ACTIONS } from "./shortcuts.ts";
 
 // The registry the palette searches is the page as built: every id it lists is a row on Settings, and every row on
@@ -40,6 +40,7 @@ describe("the settings registry", () => {
       "Providers",
       "Crew",
       "Crew",
+      "Crew",
       "Workspace",
       "Workspace",
       "Workspace",
@@ -51,6 +52,16 @@ describe("the settings registry", () => {
       "System",
       "System",
     ]);
+  });
+
+  test("the cloud allow-list is a section of the Hermes engine only (2026-12-06)", () => {
+    expect(SECTIONS.find((x) => x.id === "allowlist")).toEqual({ id: "allowlist", group: "Crew", title: "Cloud allow-list" });
+    expect(visibleSections(false).map((x) => x.id)).not.toContain("allowlist");
+    expect(visibleSections(true).map((x) => x.id)).toEqual(SECTIONS.map((x) => x.id));
+    expect(visibleSections(false)).toHaveLength(SECTIONS.length - 1);
+    expect(settingMatches("allow-list").map((s) => s.id)).toEqual([]);
+    expect(settingMatches("allow-list", true).map((s) => s.id)).toEqual(["allowlist.projects"]);
+    expect(settingMatches("ollama key", true).map((s) => s.id)).toEqual(["ollama.key"]);
   });
 
   test("a setting is found by its label, its description or its section's title (Journey D)", () => {

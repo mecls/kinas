@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { cliCommand, commands, commandsFor, paletteMatches } from "./registry.ts";
+import { availableOn, cliCommand, commands, commandsFor, paletteMatches } from "./registry.ts";
 
 describe("the registry (R36, CLI v0)", () => {
   test("holds exactly these commands and doors", () => {
@@ -14,6 +14,7 @@ describe("the registry (R36, CLI v0)", () => {
       ["go.home", ["palette"]],
       ["go.usage", ["palette"]],
       ["go.factory", ["palette"]],
+      ["new.task", ["palette"]],
       ["go.work", ["palette"]],
       ["go.crew", ["palette"]],
       ["go.inbox", ["palette"]],
@@ -30,12 +31,28 @@ describe("the registry (R36, CLI v0)", () => {
   });
 
   test("palette filtering by title", () => {
-    expect(paletteMatches("").map((c) => c.id)).toEqual(["status", "refresh", "files.refresh", "go.home", "go.usage", "go.factory", "go.work", "go.crew", "go.inbox", "go.firstmate", "sidebar", "settings"]);
+    expect(paletteMatches("").map((c) => c.id)).toEqual(["status", "refresh", "files.refresh", "go.home", "go.usage", "go.factory", "new.task", "go.work", "go.crew", "go.inbox", "go.firstmate", "sidebar", "settings"]);
     expect(paletteMatches("go to").map((c) => c.id)).toEqual(["go.home", "go.usage", "go.factory", "go.work", "go.crew", "go.inbox", "go.firstmate"]);
     expect(paletteMatches("REFR").map((c) => c.id)).toEqual(["refresh", "files.refresh"]);
     expect(paletteMatches("files").map((c) => c.id)).toEqual(["files.refresh"]);
     expect(paletteMatches("sidebar").map((c) => c.id)).toEqual(["sidebar"]);
     expect(paletteMatches("nothing like this")).toEqual([]);
+  });
+
+  test("New task (2026-12-06, keymap.md) follows Go to Factory, opens the sheet through its door's hook, and is the Hermes engine's only", async () => {
+    const command = commands.find((c) => c.id === "new.task")!;
+    expect(command.title).toBe("New task");
+    expect(commandsFor("palette").map((c) => c.id).slice(8, 11)).toEqual(["go.factory", "new.task", "go.work"]);
+    expect(paletteMatches("new task").map((c) => c.id)).toEqual(["new.task"]);
+    let opened = 0;
+    expect(await command.run({ now: 0, newTask: () => opened++ })).toEqual({});
+    expect(opened).toBe(1);
+    await expect(command.run({ now: 0 })).rejects.toThrow("the New task sheet is not available here");
+    // Hidden while the engine is Firstmate: every other command is on both engines.
+    expect(availableOn(command, "firstmate")).toBe(false);
+    expect(availableOn(command, "hermes")).toBe(true);
+    expect(commands.filter((c) => !availableOn(c, "firstmate")).map((c) => c.id)).toEqual(["new.task"]);
+    expect(commands.every((c) => availableOn(c, "hermes"))).toBe(true);
   });
 
   test("a command whose context is missing says so", async () => {

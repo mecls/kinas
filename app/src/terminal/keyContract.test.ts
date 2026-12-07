@@ -53,6 +53,7 @@ describe("⌘ chords", () => {
     expect(decide(key("5", { metaKey: true }))).toEqual({ kind: "app", action: "go.inbox" });
     expect(decide(key("6", { metaKey: true }))).toEqual({ kind: "app", action: "go.factory" }); // 2026-11-28, the Factory page
     expect(decide(key("7", { metaKey: true }))).toEqual({ kind: "native" });
+    expect(decide(key("n", { metaKey: true, code: "KeyN" }))).toEqual({ kind: "app", action: "new.task" }); // 2026-12-06, the New task sheet
     expect(decide(key("s", { metaKey: true, code: "KeyS" }))).toEqual({ kind: "app", action: "sidebar" });
     expect(decide(key(",", { metaKey: true }))).toEqual({ kind: "app", action: "settings" });
   });

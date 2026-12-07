@@ -78,6 +78,17 @@ describe("commandItems", () => {
     expect(keys("readme")).toEqual([]);
   });
 
+  test("New task is on the palette only while the engine is Hermes, right after Go to Factory, with its chord (keymap.md 2026-12-06)", () => {
+    const keys = (q: string, hermes?: boolean) => commandItems(q, DEFAULT_SHORTCUTS, () => {}, hermes).map((i) => i.key.replace("command:", ""));
+    expect(keys("")).not.toContain("new.task");
+    expect(keys("new task")).toEqual([]);
+    expect(keys("", true)).toEqual(["status", "refresh", "files.refresh", "go.home", "go.usage", "go.factory", "new.task", "go.work", "go.crew", "go.inbox", "go.firstmate", "sidebar", "settings"]);
+    expect(keys("new task", true)).toEqual(["new.task"]);
+    expect(commandItems("", DEFAULT_SHORTCUTS, () => {}, true).find((i) => i.key === "command:new.task")?.chord).toBe("⌘N");
+    const rebound = { ...DEFAULT_SHORTCUTS, "new.task": "Cmd+Shift+N" };
+    expect(commandItems("", rebound, () => {}, true).find((i) => i.key === "command:new.task")?.chord).toBe("⌘⇧N");
+  });
+
   test("a row runs its command", () => {
     const ran: string[] = [];
     commandItems("status", DEFAULT_SHORTCUTS, (c) => ran.push(c.id))[0]!.act();
@@ -181,6 +192,12 @@ describe("the in-window sources", () => {
     expect(items.map((i) => [i.title, i.detail])).toEqual([["API key", "Ollama Cloud"]]);
     items[0]!.act();
     expect(opened).toEqual(["ollama.key"]);
+  });
+
+  test("the cloud allow-list is a setting only while the engine is Hermes", () => {
+    expect(settingItems("allow-list", () => {})).toEqual([]);
+    const items = settingItems("allow-list", () => {}, true);
+    expect(items.map((i) => [i.title, i.detail])).toEqual([["Cloud allow-list", "Cloud allow-list"]]);
   });
 
   test("open tabs by name, then folders hidden ones marked, removed ones left out", () => {

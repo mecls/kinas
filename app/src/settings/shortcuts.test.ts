@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { ChordKey } from "./chord.ts";
-import { actionForEvent, chordLabel, DEFAULT_SHORTCUTS, shortcutProblem, withDefaults } from "./shortcuts.ts";
+import { actionForEvent, chordLabel, DEFAULT_SHORTCUTS, SHORTCUT_ACTIONS, SHORTCUT_TITLES, shortcutProblem, withDefaults } from "./shortcuts.ts";
 
 const press = (key: string, code: string, mods: Partial<ChordKey> = {}): ChordKey => ({
   key,
@@ -24,6 +24,15 @@ describe("the default shortcuts (keymap.md)", () => {
     expect(actionForEvent(press("7", "Digit7"), DEFAULT_SHORTCUTS)).toBeNull();
     expect(actionForEvent(press("s", "KeyS"), DEFAULT_SHORTCUTS)).toBe("sidebar");
     expect(actionForEvent(press(",", "Comma"), DEFAULT_SHORTCUTS)).toBe("settings");
+  });
+
+  test("⌘N raises New task (2026-12-06, the crew becomes Hermes and Pi; the defaults are ten, New task after Go to Factory)", () => {
+    expect(actionForEvent(press("n", "KeyN"), DEFAULT_SHORTCUTS)).toBe("new.task");
+    expect(SHORTCUT_ACTIONS).toHaveLength(10);
+    expect(Object.keys(DEFAULT_SHORTCUTS)).toHaveLength(10);
+    expect(SHORTCUT_ACTIONS.slice(SHORTCUT_ACTIONS.indexOf("go.factory"), SHORTCUT_ACTIONS.indexOf("go.factory") + 2)).toEqual(["go.factory", "new.task"]);
+    expect(SHORTCUT_TITLES["new.task"]).toBe("New task");
+    expect(chordLabel(DEFAULT_SHORTCUTS["new.task"])).toBe("⌘N");
   });
 
   test("an extra modifier, or no ⌘, is a different chord", () => {

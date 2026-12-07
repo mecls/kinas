@@ -3,6 +3,7 @@ import {
   EMPTY_DRAFT,
   EMPTY_LIST_LINE,
   MAX_WORDS_BYTES,
+  NO_PROJECT_LINE,
   SEND_NOTE,
   chosenProject,
   checkWords,
@@ -55,7 +56,8 @@ describe("whether Send is on", () => {
   test("no project on the list: off, and it says why", () => {
     const s = sendState({ ...ok, projects: [], project: null });
     expect(s.on).toBe(false);
-    expect(s.off).toBe(EMPTY_LIST_LINE);
+    expect(s.off).toBe(NO_PROJECT_LINE);
+    expect(NO_PROJECT_LINE).toBe("No project is on the allow-list yet.");
   });
   test("a project that is not on the list, or none chosen: off", () => {
     expect(sendState({ ...ok, project: "other" }).on).toBe(false);

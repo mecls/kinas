@@ -1,7 +1,7 @@
 // What the phone says, as pure functions of what the store holds (build spec §4 "The phone", §11.2; DESIGN.md 3.3). No
 // rendering and no network: the views read these, and a test holds the words.
 
-import type { Summary, SummaryItem, SummaryTask } from "../../convex/lib/summary.ts";
+import { projectNameOk, type Summary, type SummaryItem, type SummaryTask } from "../../convex/lib/summary.ts";
 import type { AnswerFacts, InboxItem } from "../../convex/lib/waiting.ts";
 import { COMPANION_FRESH_MS } from "../../convex/lib/answers.ts";
 import { normalizeCode } from "../../convex/lib/auth.ts";
@@ -14,6 +14,23 @@ export type Kind = AnswerFacts["kind"];
 export const TABS = ["home", "inbox", "crew", "factory"] as const;
 export type Tab = (typeof TABS)[number];
 export const TAB_WORDS: Record<Tab, string> = { home: "Home", inbox: "Inbox", crew: "Crew", factory: "Factory" };
+
+// The New task tab (Hermes and Pi, slice 8) is a fifth, there only while the summary carries an allow-list: a Firstmate-era
+// companion sends none, so its phone shows the four it always had.
+export const NEW_TAB = "new" as const;
+export type AnyTab = Tab | typeof NEW_TAB;
+export const tabWord = (t: AnyTab): string => (t === NEW_TAB ? "New task" : TAB_WORDS[t]);
+
+/** The project names the phone may submit a task to: the summary's allow-list, sorted, once each, and only names a project can have. */
+export function allowlistOf(summary: Summary | null): string[] {
+  return [...new Set((summary?.allowlist ?? []).filter(projectNameOk))].sort((a, b) => a.localeCompare(b));
+}
+
+/** The tabs this summary has: the four, and New task after them when there is a project to send a task to. */
+export const tabsFor = (summary: Summary | null): AnyTab[] => (allowlistOf(summary).length > 0 ? [...TABS, NEW_TAB] : [...TABS]);
+
+/** The tab to show: the one asked for while it exists, else Home (the list emptied while New task was open). */
+export const tabShown = (tab: AnyTab, tabs: readonly AnyTab[]): AnyTab => (tabs.includes(tab) ? tab : "home");
 
 const two = (n: number) => String(n).padStart(2, "0");
 /** `14:05`: this phone's own clock, 24 hours. */

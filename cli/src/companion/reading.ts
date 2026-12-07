@@ -132,7 +132,7 @@ export async function buildReading(d: EngineReadDeps): Promise<BuildResult> {
     if (card.status === "running" && open && lane !== "cto") {
       workers.push({
         run_id: open.id, task: card.id, model: card.model_override ?? meta?.model ?? "unknown", kind: lane === "pi-local" ? "local" : "cloud",
-        harness: meta ? `pi ${meta.harness.version}` : "unknown", sandbox: meta?.sandbox.kind ?? "unknown",
+        harness: meta ? `pi ${meta.harness.version}` : "unknown", sandbox: meta?.sandbox.kind === "bwrap" ? "bwrap" : "unknown",
         status: !holds ? "claimed" : runner!.phase === "waiting-model" ? "waiting-model" : runner!.phase === "claimed" || runner!.phase === "idle" ? "claimed" : "working",
         worktree: meta?.worktree ?? "unknown", activity: holds && runner!.activity ? cap(d.scrub(runner!.activity), 300) : "unknown", started_at: open.started_at, ended_at: null,
       });

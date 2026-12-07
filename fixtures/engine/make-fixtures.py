@@ -137,6 +137,9 @@ w("runner-metadata.refused.passed-zero.synthetic.json", zero)
 differs = json.loads(json.dumps(meta))
 differs["tested_sha"] = "b" * 40
 w("runner-metadata.ok.head-differs.synthetic.json", differs)
+nosandbox = json.loads(json.dumps(meta))
+nosandbox["sandbox"] = {"kind": "none", "proven_at": None}
+w("runner-metadata.ok.no-sandbox.synthetic.json", nosandbox)
 w("activity.ok.synthetic.json", [
     {"at": 1796590001000, "kind": "prompt", "text": "brief sent"},
     {"at": 1796590100000, "kind": "tool", "text": "read a file"},
@@ -145,7 +148,7 @@ w("activity.ok.synthetic.json", [
 
 manifest = []
 for f in sorted(os.listdir(D)):
-    if f in ("manifest.json", "make-fixtures.py"):
+    if not f.endswith(".synthetic.json"):  # manifest.json, this script, the recorded kanban/ folder and the old-path lock are not contract fixtures
         continue
     kind = "runner-metadata" if f.startswith("runner-metadata") else "activity" if f.startswith("activity") else "reading"
     manifest.append({"file": f, "kind": kind, "ok": ".refused." not in f and not f.startswith("refused.")})

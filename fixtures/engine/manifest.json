@@ -55,6 +55,11 @@
     "ok": true
   },
   {
+    "file": "runner-metadata.ok.no-sandbox.synthetic.json",
+    "kind": "runner-metadata",
+    "ok": true
+  },
+  {
     "file": "runner-metadata.ok.synthetic.json",
     "kind": "runner-metadata",
     "ok": true

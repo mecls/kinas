@@ -99,6 +99,19 @@ describe("the runner's report (rule 4 lives in the runner)", () => {
     expect(parseRunnerMetadata(JSON.parse(text("runner-metadata.ok.head-differs.synthetic.json")))).not.toHaveProperty("refused");
   });
 
+  test("a run with no sandbox says so: kind none and no proof time; it parses, and a proof time with no sandbox does not", () => {
+    expect(parseRunnerMetadata(JSON.parse(text("runner-metadata.ok.no-sandbox.synthetic.json")))).not.toHaveProperty("refused");
+    const withTime = ok();
+    withTime.sandbox = { kind: "none", proven_at: 1_796_589_000_000 };
+    expect(parseRunnerMetadata(withTime)).toHaveProperty("refused");
+    const bwrapNoTime = ok();
+    bwrapNoTime.sandbox = { kind: "bwrap", proven_at: null };
+    expect(parseRunnerMetadata(bwrapNoTime)).toHaveProperty("refused");
+    const other = ok();
+    other.sandbox = { kind: "docker", proven_at: 1 };
+    expect(parseRunnerMetadata(other)).toHaveProperty("refused");
+  });
+
   test("a sha that is not 40 hex digits is refused", () => {
     const m = ok();
     m.head_sha = "abc";

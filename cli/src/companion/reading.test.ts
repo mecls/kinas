@@ -170,4 +170,16 @@ describe("the reading is built from Kanban's own JSON, and validated by the cont
     expect(from.reading.events.items).toHaveLength(1);
     expect(from.reading.events.offset).toBe(all.reading.events.offset);
   });
+
+  test("a run with no sandbox is served as an unknown sandbox, so the reading still parses: the contract's worker names only a proven one", async () => {
+    const meta = { ...goodMeta, sandbox: { kind: "none" as const, proven_at: null } };
+    const show = withMeta(meta);
+    show.task.status = "running";
+    show.runs[1].ended_at = null;
+    const r = await buildReading(deps({ kanban: fakeKanban({ list: listWith({ t_b2000002: { tenant: "scratch-repo", status: "running" } }), show: { t_b2000002: show } }) }));
+    if (!r.ok) throw new Error(r.why);
+    expect(parseReading(JSON.stringify(r.reading))).not.toHaveProperty("refused");
+    const w = r.reading.workers.find((x) => x.task === "t_b2000002");
+    expect(w?.sandbox).toBe("unknown");
+  });
 });

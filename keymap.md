@@ -20,7 +20,7 @@ registers it (PRD rule 5). A binding in code that is not listed here is a bug.
 | ⌘4 | Go to the Usage page |
 | ⌘5 | Go to the Inbox page (since 2026-09-25, the first mate) |
 | ⌘6 | Go to the Factory page (2026-11-17, the factory in the cloud; lands with its slice 12) |
-| ⌘N | Open the New task sheet over the current page (2026-12-06, the crew becomes Hermes and Pi; lands with its slice 7) |
+| ⌘N | Open the New task sheet over the current page (2026-12-06, the crew becomes Hermes and Pi; landed 2026-12-07, slice 7) |
 | ⌘S | Hide or show the sidebar (remembered across launches) |
 | ⌘, | Open the Settings page (also the gear at the foot of the sidebar) |
 | ⌘W | Hide the window (the app, readers and terminal keep running) |
@@ -69,7 +69,7 @@ the New task sheet from any page, a default Settings can rebind, so the defaults
 and the rules above hold for all ten. ⌘N is not a macOS menu chord in the list above and is not used by the terminal, which never
 receives a ⌘ chord. With the first mate (Firstmate) as the engine the chord does nothing and its palette command is hidden:
 a task is submitted to Hermes only. The palette gains one command, **New task**, which follows Go to Factory; it opens the same sheet.
-The phone has no keys.
+The phone has no keys. *Landed 2026-12-07 (slice 7):* `new.task` is the action's name (Settings' list shows it after Go to Factory, as New task), the terminal pane raises it as an app action like ⌘K, and the Crew page's **New task** button, drawn only while the engine is Hermes, does what the chord does and shows the chord bound now; it is click-only otherwise.
 
 ### The New task sheet (since 2026-12-06)
 
@@ -78,9 +78,17 @@ The phone has no keys.
 | typing | The task's words, in the one text box (⇧Enter and Enter make new lines) |
 | ⌘Enter | Send; refused with its reason in the sheet, the words kept, when the project is not eligible or the lab is unreachable |
 | Esc | Close the sheet; the words are kept for the next time it opens until they are sent |
-| Tab / ⇧Tab | Move between the project picker, the text box, Cancel and Send; a refusal's line is reachable |
+| Tab / ⇧Tab | Move between the project picker, the text box, Cancel, Send and, last, a refusal's line, wrapping inside the sheet; Send is skipped while it is off |
 
-Opening the sheet puts the keys in the text box. No key in the sheet reaches the terminal, and nothing is typed into any worker.
+| Key, in the project picker's open menu | Action |
+|---|---|
+| ↑ / ↓, Home / End | Move between the projects on the cloud allow-list (the Menu's keys, as under Reader) |
+| Enter, Space | Choose the project |
+| Esc, Tab | Close the menu only; the sheet stays open and the words are kept |
+
+Opening the sheet puts the keys in the text box. No key in the sheet reaches the terminal, and nothing is typed into any worker. While the
+sheet is open the ⌘ chords of the window still work (⌘K, ⌘1 to ⌘6, ⌘S, ⌘,), and ⌘N does nothing; when the sheet closes, focus goes back where it
+was, the terminal included. With no project on the cloud allow-list the picker is replaced by a line and ⌘Enter does nothing.
 
 ## Command palette
 
@@ -123,6 +131,7 @@ The only ⌘ chords the app handles in the pane:
 | ⌘C | Copy the selection, if there is one; otherwise nothing |
 | ⌘V | Paste (bracketed when the running program enabled bracketed paste) |
 | ⌘1 / ⌘2 / ⌘3 / ⌘4 / ⌘5 / ⌘6 | Switch pages (⌘3 since 2026-09-24; ⌘5 since 2026-09-25; ⌘6 with the factory's slice 12) |
+| ⌘N | Open the New task sheet, while the engine is Hermes (since 2026-12-07); with Firstmate it does nothing |
 | ⌘S | Hide or show the sidebar |
 | ⌘, | Open Settings |
 | ⌘W ⌘H ⌘M ⌘Q | Standard macOS meanings, as above |

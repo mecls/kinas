@@ -3,6 +3,7 @@ import { highlight } from "../../palette/match.ts";
 import { PaletteFoot, PaletteGroupView, type PaletteRowGroup } from "../PaletteRow.tsx";
 import { LineCounts } from "../LineCounts.tsx";
 import { SettingsRow } from "../SettingsRow.tsx";
+import { Sheet } from "../Sheet.tsx";
 import { StatusBar } from "../StatusBar.tsx";
 import { UsagePopover } from "../UsagePopover.tsx";
 import {
@@ -1028,6 +1029,52 @@ export const STORIES: Story[] = [
       { name: "modified", node: <LineCounts added={11} removed={173} /> },
       { name: "added", node: <LineCounts added={42} /> },
       { name: "deleted", node: <LineCounts removed={7} /> },
+    ],
+  },
+  {
+    // DESIGN.md §4 Sheet (1.15): the New task card, as the shell draws it over the scrim. A story shows the card alone.
+    component: "Sheet",
+    states: [
+      {
+        name: "new-task",
+        node: (
+          <Sheet
+            title="New task"
+            projects={[{ name: "kinas", cat: 3, internal: true }, { name: "scratch-repo", cat: 5 }]}
+            project="kinas"
+            onProject={noop}
+            noProjects="No project is on the cloud allow-list yet. Add one in Settings, The engine."
+            words="The reader crashes when it opens a zero-byte file. Make it show an empty state instead, and add a test that opens an empty file."
+            onWords={noop}
+            placeholder="What do you want?"
+            note="Goes to Hermes through the home lab. Words only: no code leaves this window. Local model work is slow: expect queued first, then minutes to hours."
+            problem={null}
+            sendOn
+            onSend={noop}
+            onCancel={noop}
+          />
+        ),
+      },
+      {
+        name: "refused",
+        node: (
+          <Sheet
+            title="New task"
+            projects={[{ name: "kinas", cat: 3, internal: true }, { name: "scratch-repo", cat: 5 }]}
+            project="scratch-repo"
+            onProject={noop}
+            noProjects="No project is on the cloud allow-list yet. Add one in Settings, The engine."
+            words="Add a dark mode toggle."
+            onWords={noop}
+            placeholder="What do you want?"
+            note="Goes to Hermes through the home lab. Words only: no code leaves this window. Local model work is slow: expect queued first, then minutes to hours."
+            problem="Can't reach the home lab (unreachable since 09:12). Nothing was queued; your words are kept."
+            sendOn
+            onSend={noop}
+            onCancel={noop}
+          />
+        ),
+      },
     ],
   },
 ];

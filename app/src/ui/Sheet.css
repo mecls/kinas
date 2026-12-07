@@ -1,7 +1,7 @@
-/* The New task sheet (DESIGN.md 1.15; mockup new-task.html): a --surface card on --shadow-float, centred over the scrim at the top of the
-   window (overlay.css). The card, buttons, chip and tag are the library's; this is where they sit. Tokens only. */
+/* Sheet (DESIGN.md §4, 1.15; mockup new-task.html): the New task sheet's card — a --surface card on --shadow-float. The shell centres it
+   over the scrim at the top of the window (styles/overlay.css). The buttons, chip, tag and menu are the library's; this is where they sit. */
 
-.sheet.ui-card {
+.ui-sheet {
   display: grid;
   gap: var(--space-3);
   width: min(calc(var(--panel-w) + var(--space-7) * 3), calc(100vw - var(--space-7)));
@@ -11,27 +11,27 @@
   box-shadow: var(--shadow-float);
 }
 
-.sheet-title {
+.ui-sheet-title {
   margin: 0;
   font-size: var(--fs-lg);
   line-height: var(--lh-lg);
   font-weight: 600;
 }
 
-.sheet-project .ui-field-label {
+.ui-sheet-project .ui-field-label {
   margin-bottom: var(--space-1h);
 }
 
-.sheet-picker {
+.ui-sheet-picker {
   position: relative;
 }
 
-.sheet-pick.ui-button {
+.ui-sheet-pick.ui-button {
   width: 100%;
   justify-content: space-between;
 }
 
-.sheet-pick-name {
+.ui-sheet-pick-name {
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);
@@ -39,7 +39,7 @@
 }
 
 /* The library's Menu under the picker, above the card's own content, below the palette (20). */
-.sheet-menu {
+.ui-sheet-menu {
   position: absolute;
   top: calc(100% + var(--space-1));
   left: 0;
@@ -47,7 +47,7 @@
   z-index: 1;
 }
 
-.sheet-words {
+.ui-sheet-words {
   width: 100%;
   min-height: calc(var(--row-h) * 4);
   padding: var(--space-2) var(--space-3);
@@ -58,18 +58,18 @@
   font: inherit;
   resize: vertical;
 }
-.sheet-words::placeholder {
+.ui-sheet-words::placeholder {
   color: var(--ink-3);
 }
 
-.sheet-quiet {
+.ui-sheet-quiet {
   margin: 0;
   color: var(--ink-2);
   font-size: var(--fs-sm);
   line-height: var(--lh-sm);
 }
 
-.sheet-actions {
+.ui-sheet-actions {
   order: 2;
   display: flex;
   justify-content: flex-end;
@@ -77,7 +77,7 @@
 }
 
 /* After the buttons in Tab order, above them on screen: the refusal is reachable, and the words stay in the box above it. */
-.sheet-problem {
+.ui-sheet-problem {
   order: 1;
   margin: 0;
   color: var(--danger);

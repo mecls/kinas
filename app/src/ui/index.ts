@@ -32,3 +32,4 @@ export { StatusBar, type StatusReading, type StatusCrewPart, type StatusVps } fr
 export { UsagePopover, type UsagePopoverBlock, type UsagePopoverWindow } from "./UsagePopover.tsx";
 export { SettingsRow } from "./SettingsRow.tsx";
 export { LineCounts, countsText } from "./LineCounts.tsx";
+export { Sheet, type SheetProject } from "./Sheet.tsx";

@@ -22,7 +22,14 @@ export const CAPS = {
   words: 4_096,
   deviceName: 60,
   version: 40,
+  /** The allow-list's names: how many, and each one's length (the project-name pattern's own `{1,100}`). */
+  allowlist: 100,
 } as const;
+
+/** A project's name as a folder and as a task's project: letters, digits, `_`, `.`, `-`; never leading with a dot or a dash, never a path. */
+export const PROJECT_NAME = /^[A-Za-z0-9_][A-Za-z0-9._-]*$/;
+/** Whether `name` is a project's name: 1 to 100 characters of the pattern. */
+export const projectNameOk = (name: string): boolean => name.length >= 1 && name.length <= CAPS.project && PROJECT_NAME.test(name);
 
 /** `packages/commands`'s CrewWord, as strings: the phone draws the same words. */
 export const WORDS = ["queued", "working", "needs decision", "blocked", "in review", "CI red", "PR open", "ready", "done", "failed", "paused", "unknown", "gone"] as const;
@@ -62,6 +69,8 @@ export const summary = v.object({
   host: v.object({ cpu: v.number(), memPct: v.number(), diskPct: v.number() }),
   heartbeatAt: v.number(),
   lanes: nullable(v.object({ free: nullable(v.number()), cap: nullable(v.number()) })),
+  /** Names of the projects a task may be submitted to from a phone, at most 100; absent means no list is known (an older companion), and the phone offers no New task. Names only. */
+  allowlist: v.optional(v.array(v.string())),
 });
 
 export type Summary = Infer<typeof summary>;
@@ -74,7 +83,15 @@ export function capsViolation(s: Summary): string | null {
   const first = (...xs: (string | null)[]) => xs.find((x) => x !== null) ?? null;
   const items = s.waiting.map((w) => first(over(w.key, CAPS.key, "key"), over(w.task, CAPS.task, "task"), over(w.project, CAPS.project, "project"), over(w.title, CAPS.title, "title"), over(w.question, CAPS.question, "question"), over(w.recommendation, CAPS.recommendation, "recommendation")));
   const tasks = s.board.map((t) => first(over(t.task, CAPS.task, "task"), over(t.project, CAPS.project, "project"), over(t.title, CAPS.title, "title"), over(t.kind, CAPS.kind, "kind"), over(t.harness, CAPS.harness, "harness"), over(t.checks, CAPS.checks, "checks")));
-  return first(over(s.label, CAPS.label, "label"), ...items, ...tasks);
+  return first(over(s.label, CAPS.label, "label"), ...items, ...tasks, allowlistViolation(s.allowlist));
+}
+
+/** At most 100 names, each a project's name, so what rides in the list can only ever be one. */
+export function allowlistViolation(list: readonly string[] | undefined): string | null {
+  if (list === undefined) return null;
+  if (list.length > CAPS.allowlist) return `allowlist is over ${CAPS.allowlist} names`;
+  const bad = list.findIndex((name) => !projectNameOk(name));
+  return bad === -1 ? null : `allowlist[${bad}] is not a project's name`;
 }
 
 type Json = { type: string; value?: unknown; fieldType?: Json; optional?: boolean };

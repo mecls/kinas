@@ -122,6 +122,15 @@ describe("the Crew page with the Hermes engine", () => {
     );
     expect(panel.approveOff).toBe("Approve is off: The tests were not run.");
     expect(panel.advisory).toContain("Hermes has not reviewed yet.");
+    // The runner's feed, read live through the door (the companion's worker-log), oldest first, as text.
+    const feed = await waitInPage(
+      () => document.querySelector('[data-testid="engine-feed"]')?.textContent ?? "",
+      (t) => t.includes("12 passed, 0 failed"),
+      "the worker's activity feed never drew",
+    );
+    expect(feed.indexOf("brief sent")).toBeGreaterThanOrEqual(0);
+    expect(feed.indexOf("brief sent")).toBeLessThan(feed.indexOf("read a file"));
+    expect(feed.indexOf("read a file")).toBeLessThan(feed.indexOf("12 passed, 0 failed"));
     mkdirSync(shots, { recursive: true });
     await browser.saveScreenshot(join(shots, "engine-crew-panel.png"));
   });

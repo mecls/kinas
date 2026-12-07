@@ -128,7 +128,7 @@ export function mergeFeed(held: { lines: FeedLine[]; next: number }, reply: { li
   return { lines: lines.slice(-FEED_MAX), next: reply.next };
 }
 
-const FEED_LABEL: Record<FeedLine["kind"], string> = { prompt: "brief", tool: "tool", text: "worker", test: "tests", note: "note", question: "question", state: "state" };
+const FEED_LABEL: Record<FeedLine["kind"], string> = { prompt: "prompt", tool: "tool", text: "worker", test: "tests", note: "note", question: "question", state: "state" };
 export const feedLabel = (k: FeedLine["kind"]): string => FEED_LABEL[k];
 
 /** The clock time of a feed line, in the viewer's zone; a time that is not one reads as dashes, never as midnight. */

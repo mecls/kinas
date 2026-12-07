@@ -153,7 +153,7 @@ describe("the worker feed (DESIGN.md 1.15, the worker panel's activity)", () => 
   test("the words a line shows: a kind the panel names, a time that is the clock's and never a guess", () => {
     expect(feedLabel("test")).toBe("tests");
     expect(feedLabel("question")).toBe("question");
-    expect(feedLabel("prompt")).toBe("brief");
+    expect(feedLabel("prompt")).toBe("prompt");
     expect(feedTime(Date.UTC(2026, 11, 7, 9, 5, 7))).toMatch(/^\d{2}:\d{2}:\d{2}$/);
     expect(feedTime(Number.NaN)).toBe("--:--:--");
   });

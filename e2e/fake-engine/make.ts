@@ -1,4 +1,4 @@
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { FakeVps } from "../fake-vps/make.ts";
@@ -75,6 +75,12 @@ export function makeFakeEngine(dataDir: string, vps: FakeVps | null, opts: { rea
   const held = opts.reading ?? "full";
   if (held === "full") copyFileSync(join(fixtures, "reading.full.synthetic.json"), join(root, "state", "engine-reading.json"));
   if (held === "minimal") copyFileSync(join(fixtures, "reading.minimal.synthetic.json"), join(root, "state", "engine-reading.json"));
+
+  // The runner's feed for the task the spec opens (the worker that says it is done): the activity fixture, one line each, where the
+  // companion's `worker-log` reads it (<state>/runner/<card id>.events.jsonl).
+  const feed = JSON.parse(readFileSync(join(fixtures, "activity.ok.synthetic.json"), "utf8")) as unknown[];
+  mkdirSync(join(root, "state", "runner"), { recursive: true });
+  writeFileSync(join(root, "state", "runner", "t_000000f1.events.jsonl"), feed.map((l) => JSON.stringify(l)).join("\n") + "\n");
 
   const inner = join(dir, "ssh-engine");
   script(

@@ -986,3 +986,34 @@ export interface EngineDecision {
 }
 /** The captain's Approve for a Hermes task: the decision's key names the commit that was tested, and nothing is merged unless it still is that commit. */
 export const decideCrew = (task: string, key: string) => invoke<EngineDecision>("crew_decide", { task, key });
+
+/**
+ * What the Hermes engine's companion answered to a New task (`crew_submit`; PRD §3.1, rules 6, 15, 18): one card made, the same request
+ * seen before, or a refusal with its reason and one sentence (at most 240 characters). The words go and nothing else: no code leaves this window.
+ */
+export interface Submitted {
+  outcome: "created" | "already" | "refused";
+  /** The card's id, for `created` and `already`. */
+  task: string | null;
+  /** A refusal's reason: bad-request, not-on-allowlist, allowlist-unreadable, no-project-folder, not-github, no-app, app-not-installed, github-unavailable, create-failed. */
+  reason: string | null;
+  /** The sentence a refusal shows as it is. */
+  why: string | null;
+}
+/**
+ * The captain's task for a project, as words and a request id. The page makes the id and reuses it for the same project and words after a
+ * door failure, so the companion and Hermes see one task; a CrewError (`bad_project`, `bad_words`, `bad_request`, `engine_not_ready`,
+ * `no_engine_address`, `unreachable`, `not_hermes`) means nothing reached the engine.
+ */
+export const submitCrew = (project: string, words: string, requestId: string) => invoke<Submitted>("crew_submit", { project, words, requestId });
+
+/** What the companion answered to switching a project on or off the cloud allow-list (`crew_set_allowlist`; PRD rule 6). */
+export interface AllowlistChange {
+  outcome: "changed" | "unchanged" | "refused";
+  /** The list as it stands after the answer. */
+  allowlist: string[];
+  /** A refusal's reason: bad-project, allowlist-damaged, allowlist-full, allowlist-unwritable. */
+  reason: string | null;
+  why: string | null;
+}
+export const setCrewAllowlist = (project: string, on: boolean) => invoke<AllowlistChange>("crew_set_allowlist", { project, on });

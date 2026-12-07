@@ -21,6 +21,8 @@ export interface Proc {
   /** 0 off, 1 strict, 2 filter. */
   seccomp: number | null;
   noNewPrivs: number | null;
+  /** When the process started, in clock ticks since boot (field 22 of `stat`): with the pid, it tells one process from a later one that reused the number. */
+  startTicks: number | null;
 }
 
 function readOr(path: string): string | null {
@@ -42,6 +44,18 @@ function linkOr(path: string): string | null {
 function field(status: string, name: string): number | null {
   const m = new RegExp(`^${name}:\\s*(\\d+)`, "m").exec(status);
   return m ? Number(m[1]) : null;
+}
+
+/**
+ * Field 22 of a `stat` line. The name (field 2) sits in parentheses and may hold spaces and parentheses itself, so the fields
+ * are counted from after the LAST closing parenthesis, where field 3 comes first.
+ */
+export function startTicksOf(stat: string): number | null {
+  const close = stat.lastIndexOf(")");
+  if (close < 0) return null;
+  const rest = stat.slice(close + 1).trim().split(/\s+/);
+  const ticks = rest[19];
+  return ticks !== undefined && /^\d+$/.test(ticks) ? Number(ticks) : null;
 }
 
 /** NUL-separated, as cmdline and environ are; a trailing NUL is not an empty last entry. */
@@ -84,6 +98,7 @@ export function readProcs(procRoot: string, uid: number): Proc[] {
     const cmd = readOr(join(dir, "cmdline"));
     const env = readOr(join(dir, "environ"));
     const exe = linkOr(join(dir, "exe"));
+    const stat = readOr(join(dir, "stat"));
     out.push({
       pid: Number(name),
       ppid: field(status, "PPid") ?? -1,
@@ -95,6 +110,7 @@ export function readProcs(procRoot: string, uid: number): Proc[] {
       pidNs: linkOr(join(dir, "ns", "pid")),
       seccomp: field(status, "Seccomp"),
       noNewPrivs: field(status, "NoNewPrivs"),
+      startTicks: stat === null ? null : startTicksOf(stat),
     });
   }
   return out;

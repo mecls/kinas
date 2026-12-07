@@ -21,6 +21,8 @@ export interface FakeProc {
   noNewPrivs?: number;
   /** Leave `environ` unreadable, as /proc does for a process that is not the reader's. */
   noEnviron?: boolean;
+  /** Writes a `stat` file whose field 22 is this; without it the process has none. */
+  startTicks?: number;
 }
 
 function link(target: string, at: string): void {
@@ -39,6 +41,7 @@ export function fakeProc(root: string, procs: FakeProc[], uid = 1001): void {
       join(dir, "status"),
       [`Name:\t${p.exe.split("/").pop()}`, `PPid:\t${p.ppid}`, `Uid:\t${p.uid ?? uid}\t${p.uid ?? uid}\t${p.uid ?? uid}\t${p.uid ?? uid}`, `NoNewPrivs:\t${p.noNewPrivs ?? 0}`, `Seccomp:\t${p.seccomp ?? 0}`, ""].join("\n"),
     );
+    if (p.startTicks !== undefined) writeFileSync(join(dir, "stat"), `${p.pid} (${p.exe.split("/").pop()}) S ${p.ppid} 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 ${p.startTicks} 1 1\n`);
     writeFileSync(join(dir, "cmdline"), p.cmdline.map((a) => `${a}\0`).join(""));
     if (!p.noEnviron) {
       writeFileSync(

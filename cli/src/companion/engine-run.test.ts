@@ -5,7 +5,9 @@ import { join } from "node:path";
 import { parseReading } from "@kinas/engine-contract";
 import { HERMES_PIN, healthNow, pinnedVersion, readEngineOnce, readRunnerStatus, type EngineLoopDeps } from "./engine-run.ts";
 import type { Kanban, KanbanCall, KanbanResult } from "./kanban.ts";
+import { fakeProc } from "./fake-proc.ts";
 import { companionPaths } from "./paths.ts";
+import { NOW as S_NOW, UID, record, tree, idleTree } from "./runner-link.test-support.ts";
 
 const FIX = join(import.meta.dir, "..", "..", "..", "fixtures", "engine", "kanban");
 const fx = (f: string) => JSON.parse(readFileSync(join(FIX, f), "utf8"));
@@ -215,5 +217,95 @@ describe("a long silence is waiting for the model only while the model is busy (
     expect(await wordOf(model(false))).toBe("stuck");
     expect(await wordOf(model("unknown"))).toBe("waiting-model");
     expect(await wordOf(null)).toBe("waiting-model");
+  });
+});
+
+describe("the sandbox check in the reading (build spec test 21, slice 5)", () => {
+  const id = "t_c3000003";
+  const RUN_S = S_NOW / 1000 - 600; // the run began ten minutes ago, in the seconds Kanban keeps
+  function running(other = false): Kanban {
+    const list = fx("list.synthetic.json").map((c: { id: string }) => (c.id === id ? { ...c, status: "running", started_at: RUN_S } : other && c.id === "t_b2000002" ? { ...c, status: "running", started_at: RUN_S - 7200 } : c));
+    const show = fx("show.ready.synthetic.json");
+    show.task = { ...show.task, status: "running", started_at: RUN_S };
+    show.runs = [{ id: 7, profile: "pi-local", step_key: null, status: "running", outcome: null, summary: null, error: null, metadata: null, worker_pid: null, started_at: RUN_S, ended_at: null }];
+    const second = fx("show.review.synthetic.json");
+    second.task = { ...second.task, status: "running", started_at: RUN_S - 7200 };
+    second.runs = [{ id: 6, profile: "pi-local", step_key: null, status: "running", outcome: null, summary: null, error: null, metadata: null, worker_pid: null, started_at: RUN_S - 7200, ended_at: null }];
+    const base = kanban();
+    return {
+      async run(call) {
+        if (call.call === "list") return { ok: true, json: list };
+        if (call.call === "show" && call.id === id) return { ok: true, json: show };
+        if (call.call === "show" && other && call.id === "t_b2000002") return { ok: true, json: second };
+        return base.run(call);
+      },
+    };
+  }
+  async function sandboxCheck(opts: { record?: (home: string) => unknown; procs?: ReturnType<typeof tree>; holding?: boolean; second?: boolean }) {
+    const w = world(opts.holding ? running(opts.second) : kanban());
+    try {
+      const deps = { ...w.deps, clock: () => S_NOW, uid: UID, home: join(w.dir, "home") };
+      mkdirSync(w.paths.runnerDir, { recursive: true });
+      if (opts.record !== undefined) writeFileSync(join(w.paths.runnerDir, "pi-local.sandbox.json"), JSON.stringify(opts.record(join(w.dir, "home"))));
+      if (opts.holding) writeFileSync(join(w.paths.runnerDir, "pi-local.status.json"), JSON.stringify({ v: 1, lane: "pi-local", task: id, phase: "working", last_event_at: S_NOW - 5_000, heartbeat_at: S_NOW - 2_000, activity: "x" }));
+      fakeProc(w.paths.proc, opts.procs ?? [], UID);
+      expect(await readEngineOnce(deps, S_NOW - 3_600_000, null)).toMatchObject({ ok: true });
+      const r = parseReading(readFileSync(w.paths.engineReading, "utf8"));
+      if ("refused" in r) throw new Error(r.refused);
+      return { checks: r.engine.checks, status: r.engine.status };
+    } finally {
+      w.done();
+    }
+  }
+  const sandbox = (checks: { id: string; why: string | null }[]) => checks.find((c) => c.id === "sandbox");
+  const whyOf = (checks: { id: string; why: string | null }[]) => sandbox(checks)?.why ?? "";
+
+  test("with no record the reading says so, as a failed check beside the release check, and the engine stays up", async () => {
+    const { checks, status } = await sandboxCheck({});
+    expect(sandbox(checks)).toMatchObject({ id: "sandbox", ok: false });
+    expect(whyOf(checks)).toMatch(/no sandbox record/);
+    expect(checks.find((c) => c.id === "hermes")).toMatchObject({ ok: true });
+    expect(status).toBe("up");
+  });
+
+  test("a proven record and a runner holding nothing is a passing check with no reason", async () => {
+    const { checks } = await sandboxCheck({ record: () => record(), procs: idleTree() });
+    expect(sandbox(checks)).toMatchObject({ id: "sandbox", ok: true, why: null });
+  });
+
+  // Kanban keeps seconds and the record keeps milliseconds: a proof made a second before the run began is good, one made a minute after is not.
+  test("a card in flight is judged by when its run began, in the right unit", async () => {
+    const good = await sandboxCheck({ record: () => record({ proven_at: RUN_S * 1000 - 1000 }), procs: tree(), holding: true });
+    expect(sandbox(good.checks)).toMatchObject({ ok: true, why: null });
+    const late = await sandboxCheck({ record: () => record({ proven_at: RUN_S * 1000 + 60_000 }), procs: tree(), holding: true });
+    expect(sandbox(late.checks)).toMatchObject({ ok: false });
+    expect(whyOf(late.checks)).toMatch(/after the run began/);
+  });
+
+  test("a Pi outside the box makes the check fail with the reason, and the rest of the reading is untouched", async () => {
+    const procs = [...tree(), { pid: 4900, ppid: 4001, exe: "/opt/node/bin/node", cmdline: ["node", "pi.js", "--mode", "rpc"], env: {} }];
+    const { checks } = await sandboxCheck({ record: () => record({ proven_at: RUN_S * 1000 - 1000 }), procs, holding: true });
+    expect(sandbox(checks)).toMatchObject({ ok: false });
+    expect(whyOf(checks)).toMatch(/pid 4900.*outside the box/);
+    expect(checks.find((c) => c.id === "hermes")).toMatchObject({ ok: true });
+  });
+
+  test("the reason is one line of at most 200 characters", async () => {
+    const { checks } = await sandboxCheck({ record: () => ({ ...record(), v: 2, junk: "x".repeat(500) }) });
+    const why = whyOf(checks);
+    expect(why.length).toBeLessThanOrEqual(200);
+    expect(why).not.toContain("\n");
+  });
+
+  test("the run that counts is the one the runner holds, not another running card's", async () => {
+    // A second local card shows a run that began two hours before the runner's own: a proof made between the two is good for the runner's and would be late for the other's.
+    const r = await sandboxCheck({ record: () => record({ proven_at: RUN_S * 1000 - 1000 }), procs: tree(), holding: true, second: true });
+    expect(sandbox(r.checks)).toMatchObject({ ok: true, why: null });
+  });
+
+  test("the user's home is the one the box may not write: a pattern that reaches its .ssh is too wide", async () => {
+    const esc = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const r = await sandboxCheck({ record: (home) => record({ roles: { ...record().roles, gitdir: `^${esc(`${home}/.ssh`)}$` } }), procs: idleTree() });
+    expect(whyOf(r.checks)).toMatch(/roles\.gitdir matches .*too wide/);
   });
 });

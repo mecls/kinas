@@ -3,13 +3,14 @@
 // log gets one line per event and never a card, a title or a path. The cloud store is not touched here: until the cut-over the
 // old companion is its only consumer (the captain, 2026-12-06, option A).
 
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { cpus, freemem, totalmem } from "node:os";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { cpus, freemem, homedir, totalmem } from "node:os";
 import { parseReading, parseRunnerStatus, type CrewReading, type Known, type Lane, type RunnerStatus } from "@kinas/engine-contract";
 import type { Kanban, KanbanDetail } from "./kanban.ts";
 import type { Paths } from "./paths.ts";
 import { buildReading } from "./reading.ts";
 import { readModelBusy, readRecentTaskSeconds } from "./runner-files.ts";
+import { runnerCheck } from "./runner-link.ts";
 import { scrub } from "./scrub.ts";
 
 /** The one Hermes release this build reads (ADR 0012: pinned; a bump is a lab update and a re-recorded fixture). */
@@ -52,6 +53,10 @@ export interface EngineLoopDeps {
   clock: () => number;
   log: (line: string) => void;
   kanban: Kanban;
+  /** The dedicated user the runner and this companion run as: what the sandbox's proof is read against. Default: this process's. */
+  uid?: number;
+  /** That user's home, which no box may write. Default: this process's. */
+  home?: string;
 }
 
 export interface EngineLoopState { cache: Map<string, { key: string; detail: KanbanDetail }>; cpu: CpuSample | null }
@@ -73,6 +78,25 @@ function lastGood(paths: Paths): CrewReading | null {
   }
 }
 
+const SANDBOX_LANES = ["pi-local", "pi-cloud"] as const;
+
+/**
+ * The `sandbox` check (build spec test 21): the runner's own proof, read against /proc. The local lane is always asked about; the cloud
+ * lane only once the runner has a file for it. The first lane that fails names itself and why; the reason is one line.
+ */
+function sandboxCheck(d: EngineLoopDeps, now: number, reading: CrewReading): CrewReading["engine"]["checks"][number] {
+  const uid = d.uid ?? process.getuid?.() ?? -1;
+  const home = d.home ?? homedir();
+  const lanes = SANDBOX_LANES.filter((l) => l === "pi-local" || existsSync(`${d.paths.runnerDir}/${l}.sandbox.json`) || existsSync(`${d.paths.runnerDir}/${l}.status.json`));
+  for (const lane of lanes) {
+    const held = readRunnerStatus(d.paths, lane)?.task ?? null;
+    const run = held === null ? undefined : reading.workers.find((w) => w.task === held && w.ended_at === null);
+    const r = runnerCheck({ paths: d.paths, uid, home, now, lane, runStartedAt: run?.started_at ?? null });
+    if (!r.ok) return { id: "sandbox", ok: false, why: `${lane === "pi-local" ? "" : `${lane}: `}${r.why}`.slice(0, 200) };
+  }
+  return { id: "sandbox", ok: true, why: null };
+}
+
 export async function readEngineOnce(d: EngineLoopDeps, since: number, state: EngineLoopState | null): Promise<{ ok: true } | { ok: false; why: string }> {
   const st = state ?? freshEngineState();
   const now = d.clock();
@@ -89,7 +113,8 @@ export async function readEngineOnce(d: EngineLoopDeps, since: number, state: En
     models: [], allowlist: [], recentTaskSeconds: readRecentTaskSeconds(d.paths, "pi-local"), scrub, cursor: null, cache: st.cache,
   });
   if (built.ok) {
-    writeWhole(d.paths, built.reading);
+    const engine = { ...built.reading.engine, checks: [...built.reading.engine.checks, sandboxCheck(d, now, built.reading)] };
+    writeWhole(d.paths, { ...built.reading, engine });
     return { ok: true };
   }
   // One line, no card and no path: the reason is a fixed phrase from the normalizers.

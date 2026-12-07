@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { AllowlistChange } from "../api.ts";
-import { ADD_LABEL, addable, addButton, ALLOWLIST_NOTE, changeLine, CONFIRM_LABEL, heldAfter, IDLE, pressAdd, pressRemove, shownAllowlist, shownStep } from "./allowlist.ts";
+import { ADD_LABEL, addable, addButton, ALLOWLIST_NOTE, changeLine, CONFIRM_LABEL, ALLOW_REPLY_MS, type AllowReply, effectiveAllowlist, IDLE, pressAdd, pressRemove, replyFrom, settleReply, shownStep } from "./allowlist.ts";
 
 // The cloud allow-list card in Settings (PRD rule 6; DESIGN.md 1.15): what it offers, what each button does, and what the
 // confirm step is. Removing is safe and takes one press; adding sends task text to a cloud model, so it takes two.
@@ -89,23 +89,42 @@ describe("what the card says about the quiet line and each answer", () => {
   });
 });
 
-describe("the list the card shows while the reading catches up", () => {
-  const change = (over: Partial<AllowlistChange>): AllowlistChange => ({ outcome: "changed", allowlist: ["kinas", "scratch-repo"], reason: null, why: null, ...over });
-  test("the engine's reading, when nothing was answered", () => {
-    expect(shownAllowlist({ allowlist: ["kinas"], observed_at: 10 }, null)).toEqual(["kinas"]);
+describe("the list in force while the reading catches up (the reading is rewritten every 15 s)", () => {
+  const reply = (over: Partial<AllowReply> = {}): AllowReply => ({ list: ["kinas", "scratch-repo"], at: 1_000, readingAtThatTime: ["kinas"], ...over });
+  test("the reading, when nothing was answered", () => expect(effectiveAllowlist(["kinas"], null, 2_000)).toEqual(["kinas"]));
+  test("the reply's list, while the reading is what it was when the reply came", () => {
+    expect(effectiveAllowlist(["kinas"], reply(), 2_000)).toEqual(["kinas", "scratch-repo"]);
   });
-  test("an answer's list stands in for the reading it was given beside, until a newer reading arrives", () => {
-    const held = heldAfter(change({}), 10);
-    expect(held).toEqual({ list: ["kinas", "scratch-repo"], seenAt: 10 });
-    expect(shownAllowlist({ allowlist: ["kinas"], observed_at: 10 }, held)).toEqual(["kinas", "scratch-repo"]);
-    expect(shownAllowlist({ allowlist: ["kinas", "scratch-repo", "example-owner"], observed_at: 11 }, held)).toEqual(["kinas", "scratch-repo", "example-owner"]);
+  test("the same names in another order are the same reading", () => {
+    expect(effectiveAllowlist(["b", "a"], reply({ readingAtThatTime: ["a", "b"], list: ["a"] }), 2_000)).toEqual(["a"]);
   });
-  test("an unchanged answer holds its list too; a refusal holds nothing (its list is empty, not the engine's)", () => {
-    expect(heldAfter(change({ outcome: "unchanged" }), 10)).not.toBeNull();
-    expect(heldAfter(change({ outcome: "refused", allowlist: [] }), 10)).toBeNull();
+  test("the reading wins once it has changed, to anything", () => {
+    expect(effectiveAllowlist(["kinas", "other"], reply(), 2_000)).toEqual(["kinas", "other"]);
+    expect(effectiveAllowlist([], reply(), 2_000)).toEqual([]);
   });
-  test("with no reading at all, the held list still shows", () => {
-    expect(shownAllowlist(null, { list: ["kinas"], seenAt: 0 })).toEqual(["kinas"]);
-    expect(shownAllowlist(null, null)).toEqual([]);
+  test("settling drops a reply once the reading changed, so a reading that changes back does not bring it back", () => {
+    const r = reply();
+    expect(settleReply(["kinas"], r, 2_000)).toBe(r);
+    expect(settleReply(["kinas", "other"], r, 2_000)).toBeNull();
+    // the reading went back to what it was: the reply was dropped when it changed, so the reading stands
+    expect(effectiveAllowlist(["kinas"], settleReply(["kinas", "other"], r, 2_000), 3_000)).toEqual(["kinas"]);
+  });
+  test("after 60 s the reading wins again, whatever it says", () => {
+    expect(effectiveAllowlist(["kinas"], reply(), 1_000 + ALLOW_REPLY_MS - 1)).toEqual(["kinas", "scratch-repo"]);
+    expect(effectiveAllowlist(["kinas"], reply(), 1_000 + ALLOW_REPLY_MS)).toEqual(["kinas"]);
+    expect(ALLOW_REPLY_MS).toBe(60_000);
+    expect(settleReply(["kinas"], reply(), 1_000 + ALLOW_REPLY_MS)).toBeNull();
+  });
+  test("with no reading (the engine is Firstmate) there is no list, and a reply is ignored", () => {
+    expect(effectiveAllowlist(undefined, reply(), 2_000)).toBeUndefined();
+    expect(effectiveAllowlist(undefined, null, 2_000)).toBeUndefined();
+    expect(settleReply(undefined, reply(), 2_000)).toBeNull();
+  });
+  test("a reply is made from an answer that held: a refusal makes none", () => {
+    const change = (over: Partial<AllowlistChange>): AllowlistChange => ({ outcome: "changed", allowlist: ["kinas"], reason: null, why: null, ...over });
+    expect(replyFrom(change({}), ["x"], 5)).toEqual({ list: ["kinas"], at: 5, readingAtThatTime: ["x"] });
+    expect(replyFrom(change({ outcome: "unchanged" }), ["x"], 5)).not.toBeNull();
+    expect(replyFrom(change({ outcome: "refused", allowlist: [] }), ["x"], 5)).toBeNull();
+    expect(replyFrom(change({}), undefined, 5)).toBeNull();
   });
 });

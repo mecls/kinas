@@ -3,6 +3,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { allowlistArgs, submitArgs } from "./crew/doorArgs.ts";
 
 export type ReadingState = "fresh" | "stale" | "dead" | "reset";
 export type Subscription = "claude-plan" | "ollama-cloud";
@@ -1005,7 +1006,7 @@ export interface Submitted {
  * door failure, so the companion and Hermes see one task; a CrewError (`bad_project`, `bad_words`, `bad_request`, `engine_not_ready`,
  * `no_engine_address`, `unreachable`, `not_hermes`) means nothing reached the engine.
  */
-export const submitCrew = (project: string, words: string, requestId: string) => invoke<Submitted>("crew_submit", { project, words, requestId });
+export const submitCrew = (project: string, words: string, requestId: string) => invoke<Submitted>("crew_submit", submitArgs(project, words, requestId));
 
 /** What the companion answered to switching a project on or off the cloud allow-list (`crew_set_allowlist`; PRD rule 6). */
 export interface AllowlistChange {
@@ -1016,4 +1017,4 @@ export interface AllowlistChange {
   reason: string | null;
   why: string | null;
 }
-export const setCrewAllowlist = (project: string, on: boolean) => invoke<AllowlistChange>("crew_set_allowlist", { project, on });
+export const setCrewAllowlist = (project: string, on: boolean) => invoke<AllowlistChange>("crew_set_allowlist", allowlistArgs(project, on));

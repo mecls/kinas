@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
-import { crewErrorOf, setCrewAllowlist, type EngineHeaderView, type ProjectRow } from "../api.ts";
-import { ADD_LABEL, addable, addButton, ALLOWLIST_NOTE, changeLine, heldAfter, IDLE, pressAdd, pressRemove, shownAllowlist, type AddStep } from "../crew/allowlist.ts";
+import { crewErrorOf, setCrewAllowlist, type AllowlistChange, type ProjectRow } from "../api.ts";
+import { ADD_LABEL, addable, addButton, ALLOWLIST_NOTE, changeLine, IDLE, pressAdd, pressRemove, type AddStep } from "../crew/allowlist.ts";
 import { listedFolders, seatFolders } from "../shell/folders.ts";
 import { Button, Card, Chip, Table } from "../ui/index.ts";
 import { Block, Row } from "./Row.tsx";
@@ -14,14 +14,16 @@ const COLUMNS = [
   { key: "action", label: "" },
 ];
 
-export function AllowlistSection({ engine, projects, onChanged }: { engine: EngineHeaderView; projects: readonly ProjectRow[]; onChanged: () => void }) {
-  const [held, setHeld] = useState<ReturnType<typeof heldAfter>>(null);
+/**
+ * `list`: the allow-list in force (crew/allowlist.ts effectiveAllowlist: the reading, overlaid by the last reply until the reading catches up —
+ * App holds it, so the New task sheet offers the same list). `onReply`: hands App each answer; `onChanged`: the crew reading, asked again.
+ */
+export function AllowlistSection({ list, projects, onReply, onChanged }: { list: readonly string[]; projects: readonly ProjectRow[]; onReply: (answer: AllowlistChange) => void; onChanged: () => void }) {
   const [picked, setPicked] = useState<string | null>(null);
   const [step, setStep] = useState<AddStep>(IDLE);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ text: string; error: boolean } | null>(null);
 
-  const list = useMemo(() => shownAllowlist(engine, held), [engine, held]);
   const folders = useMemo(() => seatFolders(projects), [projects]);
   const cat = (name: string) => folders.find((f) => f.name === name)?.cat;
   const offered = useMemo(
@@ -40,7 +42,7 @@ export function AllowlistSection({ engine, projects, onChanged }: { engine: Engi
     setMessage(null);
     try {
       const answer = await setCrewAllowlist(project, on);
-      setHeld(heldAfter(answer, engine.observed_at));
+      onReply(answer);
       setMessage(changeLine(answer, project, on));
     } catch (e) {
       // A CrewError in the door's own words: nothing changed.

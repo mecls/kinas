@@ -17,6 +17,7 @@ import {
   setOrgName,
   setProjectsRoot,
   setReaderEditor,
+  type AllowlistChange,
   type EngineHeaderView,
   type LinkStatus,
   type SettingsView,
@@ -97,6 +98,8 @@ export function SettingsPage({
   onProjectsChange,
   target = null,
   engine = null,
+  allowlist = [],
+  onAllowlistReply = () => {},
   onEngineChange = () => {},
 }: {
   active: boolean;
@@ -109,6 +112,9 @@ export function SettingsPage({
   target?: { id: string; seq: number } | null;
   /** The Hermes engine's header while it is the engine (App's crew reading); the cloud allow-list shows only then (2026-12-06). */
   engine?: EngineHeaderView | null;
+  /** The allow-list in force: the reading, overlaid by the last answer until the reading catches up (crew/allowlist.ts). */
+  allowlist?: readonly string[];
+  onAllowlistReply?: (answer: AllowlistChange) => void;
   /** The crew reading, asked again after an allow-list change. */
   onEngineChange?: () => void;
 }) {
@@ -353,7 +359,7 @@ export function SettingsPage({
               <div className="settings-group" data-group="crew">
                 <PlaceSection active={active} />
                 <CrewSection active={active} />
-                {engine && <AllowlistSection engine={engine} projects={projects} onChanged={onEngineChange} />}
+                {engine && <AllowlistSection list={allowlist} projects={projects} onReply={onAllowlistReply} onChanged={onEngineChange} />}
               </div>
 
               <div className="settings-group" data-group="workspace">

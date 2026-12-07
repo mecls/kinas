@@ -17,6 +17,7 @@ import {
   onAppNavigate,
   onOpenPalette,
   onReaderShow,
+  type AllowlistChange,
   type PinView,
   type ProjectRow,
   readerAllowClick,
@@ -57,6 +58,7 @@ import { InboxPage, type AnswerKind, type InboxBox } from "./pages/Inbox.tsx";
 import { TaskDetail } from "./crew/TaskDetail.tsx";
 import { taskHidden } from "./crew/detail.ts";
 import { decideDone, decideNotice } from "./crew/engine.ts";
+import { ALLOW_REPLY_MS, type AllowReply, effectiveAllowlist, replyFrom, settleReply } from "./crew/allowlist.ts";
 import { type Draft, EMPTY_DRAFT, emptyLine, projectsToOffer } from "./crew/newTask.ts";
 import { sentDone, sentNotice } from "./crew/inbox.ts";
 import { useCrew } from "./crew/useCrew.ts";
@@ -577,11 +579,23 @@ export function App() {
   const folders = useMemo(() => seatFolders(projects), [projects]);
   // The New task sheet's projects (test 30): only those on the cloud allow-list the Mac also knows as a folder. The sheet is the Hermes
   // engine's; if the engine changes under it, it closes — its words stay in the draft.
+  // The allow-list in force: the engine's reading is rewritten every 15 s, so an answer's list stands in for it until the reading changes or a
+  // minute passes (crew/allowlist.ts). The Settings card and this sheet read the same one, so ⌘N right after a Remove offers the new list.
+  const reading = crew?.engine?.allowlist;
+  const [allowReply, setAllowReply] = useState<AllowReply | null>(null);
+  useEffect(() => setAllowReply((r) => settleReply(reading, r, Date.now())), [reading]);
+  useEffect(() => {
+    if (!allowReply) return;
+    const wait = Math.max(0, allowReply.at + ALLOW_REPLY_MS - Date.now()) + 50;
+    const timer = window.setTimeout(() => setAllowReply((r) => settleReply(reading, r, Date.now())), wait);
+    return () => window.clearTimeout(timer);
+  }, [allowReply, reading]);
+  const allowlist = useMemo(() => effectiveAllowlist(reading, allowReply, Date.now()), [reading, allowReply]);
+  const onAllowlistReply = useCallback((answer: AllowlistChange) => setAllowReply((r) => replyFrom(answer, reading, Date.now()) ?? r), [reading]);
   const taskProjects = useMemo(() => {
     const known = listedFolders(folders).map((f) => f.name);
-    const allowlist = crew?.engine?.allowlist ?? [];
-    return { offered: projectsToOffer(allowlist, known), none: emptyLine(allowlist, known) ?? "" };
-  }, [crew, folders]);
+    return { offered: projectsToOffer(allowlist ?? [], known), none: emptyLine(allowlist ?? [], known) ?? "" };
+  }, [allowlist, folders]);
   useEffect(() => {
     if (crew && crew.engine == null) setSheet(false);
   }, [crew]);
@@ -845,6 +859,8 @@ export function App() {
               onProjectsChange={loadProjects}
               target={settingsTarget}
               engine={crew?.engine ?? null}
+              allowlist={allowlist ?? []}
+              onAllowlistReply={onAllowlistReply}
               onEngineChange={reloadCrew}
             />
           </section>

@@ -197,7 +197,7 @@ mod tests {
         let (_dir, store) = open();
         let mut conn = store.conn();
         let applied = take(&mut conn, store.org_id(), "lab", 1_796_590_650_000, Ok(envelope(|_| {}))).unwrap();
-        assert_eq!((applied.tasks, applied.runs, applied.new_events), (16, 2, 3));
+        assert_eq!((applied.tasks, applied.runs, applied.new_events), (16, 3, 3));
         assert_eq!(reader(&conn), ("ok".into(), None, Some(1_796_590_650_000)));
         assert_eq!(reach(&conn), (None, Some(1_796_590_650_000)));
         let heartbeat: i64 = conn.query_row("SELECT companion_heartbeat_at FROM vps_reachability", [], |r| r.get(0)).unwrap();

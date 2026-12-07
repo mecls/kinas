@@ -146,6 +146,20 @@ export async function buildReading(d: EngineReadDeps): Promise<BuildResult> {
       });
     }
 
+    // A card waiting for review, or done, has no open run, and the Mac reads a task's sandbox from its newest run: the finished run is told too, from its
+    // report, so a ready task's sandbox is known (an unproven or absent one is `unknown`, never a guess). Rust keeps a run by its id, so this is the same run
+    // that was open while the worker worked, now ended.
+    else if ((card.status === "review" || card.status === "done") && lane !== "cto") {
+      const done = reviewOf(detail);
+      if (done !== null && done.meta !== null) {
+        workers.push({
+          run_id: done.run.id, task: card.id, model: card.model_override ?? done.meta.model, kind: lane === "pi-local" ? "local" : "cloud",
+          harness: `pi ${done.meta.harness.version}`, sandbox: done.meta.sandbox.kind === "bwrap" ? "bwrap" : "unknown", status: "finished",
+          worktree: done.meta.worktree || "unknown", activity: "unknown", started_at: done.run.started_at, ended_at: done.run.ended_at ?? done.meta.ended_at,
+        });
+      }
+    }
+
     const block: Block | null = latestBlock(detail);
     if (block) decisions.push({ task: card.id, key: block.key, kind: "question", summary: cap(d.scrub(block.reason), 2000) || "A worker has a question", opened_at: block.at });
     else if (word === "ready") decisions.push({ task: card.id, key: meta ? readyKey(meta) : "ready", kind: "ready-to-merge", summary: "A pull request is ready to merge", opened_at: meta?.ended_at ?? card.completed_at ?? now });

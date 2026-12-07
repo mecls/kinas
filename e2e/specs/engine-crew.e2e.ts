@@ -135,6 +135,33 @@ describe("the Crew page with the Hermes engine", () => {
     await browser.saveScreenshot(join(shots, "engine-crew-panel.png"));
   });
 
+  // Slice 6, through the real door to the real companion CLI against the fake Hermes: the ready task's Approve is on (its tests passed, its sandbox was proven),
+  // the press goes out as one typed request, and the companion, finding no GitHub App placed on this fake machine, refuses at the first boundary in its own
+  // sentence. Nothing reaches GitHub, nothing is merged, and the card is not completed. The merge itself is proven in the companion's tests and, once, on the lab.
+  it("Approve on the ready task goes through the door, and the engine's own sentence comes back when it cannot merge", async () => {
+    const id = reading.tasks.find((t) => t.id === "t_000000f0")!.id;
+    await browser.execute((task: string) => document.querySelector<HTMLElement>(`.crew-card[data-task="${task}"]`)!.click(), id);
+    const footer = await waitInPage(
+      () => {
+        const approve = [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim().startsWith("Approve"));
+        return { has: approve !== undefined, disabled: approve?.disabled ?? null, off: document.querySelector('[data-testid="engine-approve-off"]')?.textContent ?? null };
+      },
+      (p) => p.has,
+      "the task's Approve never drew",
+    );
+    expect(footer.off).toBeNull();
+    expect(footer.disabled).toBe(false);
+    await browser.execute(() => [...document.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim().startsWith("Approve"))!.click());
+    const said = await waitInPage(
+      () => document.querySelector(".sidebar-notice")?.textContent ?? null,
+      (t) => t !== null && t.startsWith("Not merged"),
+      "the engine's refusal never came back",
+    );
+    expect(said).toBe("Not merged: No GitHub token could be made for this repository.");
+    mkdirSync(shots, { recursive: true });
+    await browser.saveScreenshot(join(shots, "engine-crew-approve.png"));
+  });
+
   it("keeps the last readings when the engine's machine stops answering, and says so (ADR 0004; rule 18)", async () => {
     mkdirSync(shots, { recursive: true });
     await browser.saveScreenshot(join(shots, "engine-crew.png"));

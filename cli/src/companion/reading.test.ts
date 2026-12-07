@@ -83,6 +83,30 @@ describe("the reading is built from Kanban's own JSON, and validated by the cont
     expect(`ready-${goodMeta.head_sha}`).not.toBe(`ready-${"f".repeat(40)}`);
   });
 
+  // The Mac reads a task's sandbox from its newest run. A card waiting for review has no open run, so the finished one is told too, from its report:
+  // otherwise Approve would be off for every task for ever (Slice 6).
+  test("a review card's finished run is a worker row of its own, with the report's sandbox, model and times, and the reading still validates", async () => {
+    const r = await buildReading(deps({ kanban: fakeKanban({ list: listWith({ t_b2000002: { tenant: "scratch-repo" } }), show: { t_b2000002: withMeta(goodMeta) } }) }));
+    if (!r.ok) throw new Error(r.why);
+    const w = r.reading.workers.find((x) => x.task === "t_b2000002");
+    expect(w).toEqual({
+      run_id: 2, task: "t_b2000002", model: "local-default", kind: "local", harness: "pi 0.85.1", sandbox: "bwrap", status: "finished", worktree: "wt-x", activity: "unknown",
+      started_at: 1_796_588_260_000, ended_at: 1_796_588_261_000,
+    });
+    expect(parseReading(JSON.stringify(r.reading))).not.toHaveProperty("refused");
+  });
+
+  test("a report that says no sandbox, or no report at all, never claims bubblewrap: the finished run's sandbox is unknown, and a card without a report has no finished row", async () => {
+    const none = { ...goodMeta, sandbox: { kind: "none", proven_at: null } };
+    const a = await buildReading(deps({ kanban: fakeKanban({ list: listWith({ t_b2000002: { tenant: "scratch-repo" } }), show: { t_b2000002: withMeta(none) } }) }));
+    if (!a.ok) throw new Error(a.why);
+    expect(a.reading.workers.find((x) => x.task === "t_b2000002")).toMatchObject({ sandbox: "unknown", status: "finished" });
+    const bad = { ...goodMeta, tests: { state: "passed", passed: null, failed: null, command_id: "x" } };
+    const b = await buildReading(deps({ kanban: fakeKanban({ list: listWith({ t_b2000002: { tenant: "scratch-repo" } }), show: { t_b2000002: withMeta(bad) } }) }));
+    if (!b.ok) throw new Error(b.why);
+    expect(b.reading.workers.find((x) => x.task === "t_b2000002")).toBeUndefined();
+  });
+
   test("a report that is refused by the contract is no report: the task is reviewing and its tests are unknown, never invented", async () => {
     const bad = { ...goodMeta, tests: { state: "passed", passed: null, failed: null, command_id: "x" } };
     const r = await buildReading(deps({ kanban: fakeKanban({ list: listWith({ t_b2000002: { tenant: "scratch-repo" } }), show: { t_b2000002: withMeta(bad) } }) }));

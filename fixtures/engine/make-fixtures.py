@@ -85,12 +85,15 @@ tasks.append(task(
 workers = [
     {"run_id": 3, "task": "t_00000002", "model": "local-default", "kind": "local", "harness": "pi 0.85.1", "sandbox": "bwrap",
      "status": "working", "worktree": "wt-0a1b", "activity": "editing a test file", "started_at": 1796590000000, "ended_at": None},
+    # A task waiting for review has no open run; its finished run is told too, from the runner's report, so its sandbox is known.
+    {"run_id": 9, "task": "t_000000f0", "model": "cloud-strong", "kind": "cloud", "harness": "pi 0.85.1", "sandbox": "bwrap",
+     "status": "finished", "worktree": "wt-0a1b", "activity": UNKNOWN, "started_at": 1796588500000, "ended_at": 1796589000000},
     {"run_id": 4, "task": "t_00000003", "model": UNKNOWN, "kind": "local", "harness": UNKNOWN, "sandbox": UNKNOWN,
      "status": "claimed", "worktree": UNKNOWN, "activity": UNKNOWN, "started_at": 1796590100000, "ended_at": None},
 ]
 decisions = [
     {"task": "t_00000006", "key": "57", "kind": "question", "summary": "Should the licence check also cover the docs folder?", "opened_at": 1796590300000},
-    {"task": "t_000000f0", "key": "ready", "kind": "ready-to-merge", "summary": "A pull request is ready to merge", "opened_at": 1796590400000},
+    {"task": "t_000000f0", "key": "ready-" + "a" * 40, "kind": "ready-to-merge", "summary": "A pull request is ready to merge", "opened_at": 1796590400000},
 ]
 events = {"epoch": "e1", "offset": 3, "items": [
     {"task": "t_00000002", "project": "scratch-repo", "word": "submitted", "at": 1796589900000, "value": None},
@@ -154,3 +157,20 @@ for f in sorted(os.listdir(D)):
     manifest.append({"file": f, "kind": kind, "ok": ".refused." not in f and not f.startswith("refused.")})
 w("manifest.json", manifest)
 print(len(manifest), "fixtures")
+
+# The card the e2e's Approve is pressed on: the recorded review card, as the ready task t_000000f0 (the reading's ready decision), with the runner's report in
+# its newest run. The fake Hermes prints it for `kanban show t_000000f0 --json`. The report's sandbox was proven before the run began.
+review = json.load(open(os.path.join(D, "kanban", "show.review.synthetic.json")))
+review["task"]["id"] = "t_000000f0"
+review["task"]["status"] = "review"
+review["task"]["tenant"] = "kinas"
+report = json.loads(json.dumps(meta))
+report["head_sha"] = "a" * 40
+report["tested_sha"] = "a" * 40
+report["pr"] = {"url": "https://github.com/example-owner/kinas/pull/12", "number": 12}
+report["sandbox"] = {"kind": "bwrap", "proven_at": 1796587000000}
+review["runs"][1]["metadata"] = report
+review["runs"][1]["started_at"] = 1796588500
+review["runs"][1]["ended_at"] = 1796589000
+with open(os.path.join(D, "kanban", "show.merge.synthetic.json"), "w") as f:
+    f.write(json.dumps(review, indent=2) + "\n")

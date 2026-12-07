@@ -570,6 +570,19 @@
       "ended_at": null
     },
     {
+      "run_id": 9,
+      "task": "t_000000f0",
+      "model": "cloud-strong",
+      "kind": "cloud",
+      "harness": "pi 0.85.1",
+      "sandbox": "bwrap",
+      "status": "finished",
+      "worktree": "wt-0a1b",
+      "activity": "unknown",
+      "started_at": 1796588500000,
+      "ended_at": 1796589000000
+    },
+    {
       "run_id": 4,
       "task": "t_00000003",
       "model": "unknown",
@@ -593,7 +606,7 @@
     },
     {
       "task": "t_000000f0",
-      "key": "ready",
+      "key": "ready-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "kind": "ready-to-merge",
       "summary": "A pull request is ready to merge",
       "opened_at": 1796590400000

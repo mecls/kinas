@@ -68,6 +68,8 @@ export function makeFakeEngine(dataDir: string, vps: FakeVps | null, opts: { rea
       `  "kanban show t_a1000001 --json") cat "$W/show.cto.synthetic.json";;`,
       `  "kanban show t_b2000002 --json") cat "$W/show.review.synthetic.json";;`,
       `  "kanban show t_c3000003 --json") cat "$W/show.ready.synthetic.json";;`,
+      // The task the reading calls ready: the Approve path reads it fresh, as the merge gate does.
+      `  "kanban show t_000000f0 --json") cat "$W/show.merge.synthetic.json";;`,
       `  *) echo "the fake Hermes answers only the recorded calls" >&2; exit 2;;`,
       `esac`,
     ].join("\n"),

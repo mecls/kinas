@@ -287,8 +287,9 @@ describe("Settings' section list and search", () => {
         desc: r.querySelector(".ui-setting-desc")?.textContent ?? "",
       })),
     );
-    // Where agents run's seven rows (where, target, label, reachable; since slice 4 bootstrap, setup, clones) among them.
-    expect(rows).toHaveLength(34);
+    // Where agents run's seven rows (where, target, label, reachable; since slice 4 bootstrap, setup, clones) among them. 28 rows and ten shortcuts: the tenth is
+    // New task (⌘N, slice 7 of the Hermes redirect). The Cloud allow-list is a row only while Hermes is the engine, so this page has none.
+    expect(rows).toHaveLength(38);
     expect(rows.every((r) => r.label !== "" && r.desc !== "")).toBe(true);
     // Rule 35: the connection is never seen here, so the three lines are open, not folded.
     const lines = await browser.execute(() => ({

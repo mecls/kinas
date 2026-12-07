@@ -1,0 +1,12 @@
+import type { AllowlistChange } from "../api.ts";
+export const ALLOWLIST_NOTE = "";
+export const ADD_LABEL = "";
+export const CONFIRM_LABEL = "";
+export type AddStep = { step: "idle" } | { step: "confirm"; project: string };
+export const IDLE: AddStep = { step: "confirm", project: "x" };
+export const addable = (_k: readonly string[], _a: readonly string[]): string[] => ["x"];
+export const shownStep = (s: AddStep, _p: string | null): AddStep => s;
+export const pressAdd = (s: AddStep, _p: string | null, _o: readonly string[]): { step: AddStep; call: { project: string; on: true } | null } => ({ step: s, call: null });
+export const addButton = (_s: AddStep, _p: string | null, _b: boolean): { label: string; disabled: boolean; kind: "primary" | "secondary" } => ({ label: "", disabled: false, kind: "secondary" });
+export const pressRemove = (_p: string, _a: readonly string[]): { project: string; on: false } | null => ({ project: "x", on: false });
+export const changeLine = (_c: AllowlistChange, _p: string, _on: boolean): { text: string; error: boolean } => ({ text: "", error: false });

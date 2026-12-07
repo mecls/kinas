@@ -7,7 +7,7 @@ import {
   parseReading, parseRunnerMetadata, type CrewReading, type DecisionOut, type EngineCheck, type EngineInfo, type EventOut, type EventWord, type Known, type Lane, type ModelOut,
   type RunnerMetadata, type RunnerStatus, type TaskOut, type WorkerOut,
 } from "@kinas/engine-contract";
-import { latestBlock, normalizeCard, normalizeShow, type Block, type Kanban, type KanbanCard, type KanbanDetail } from "./kanban.ts";
+import { latestBlock, normalizeCard, normalizeShow, type Block, type Kanban, type KanbanCard, type KanbanDetail, type KanbanRun } from "./kanban.ts";
 import { queuePosition, waitEstimate } from "./queue.ts";
 import { isShown, taskWord } from "./words.ts";
 
@@ -49,13 +49,18 @@ const DAY = 86_400_000;
 const cacheKey = (c: KanbanCard) => `${c.status}|${c.started_at}|${c.completed_at}`;
 const always = (c: KanbanCard) => c.status === "running" || (c.assignee === "cto" && (c.status === "ready" || c.status === "blocked"));
 
-function metaOf(d: KanbanDetail): RunnerMetadata | null {
+/** The newest run that carries a report, and the report if the contract accepts it; `meta` is null for a report it refused. */
+export function reviewOf(d: KanbanDetail): { run: KanbanRun; meta: RunnerMetadata | null } | null {
   for (const r of [...d.runs].sort((a, b) => b.id - a.id)) {
     if (r.metadata === null || r.metadata === undefined) continue;
     const m = parseRunnerMetadata(r.metadata);
-    return "refused" in m ? null : m;
+    return { run: r, meta: "refused" in m ? null : m };
   }
   return null;
+}
+
+function metaOf(d: KanbanDetail): RunnerMetadata | null {
+  return reviewOf(d)?.meta ?? null;
 }
 
 const cap = (s: string, n: number) => (s.length > n ? s.slice(0, n) : s);

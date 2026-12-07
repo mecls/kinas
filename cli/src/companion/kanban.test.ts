@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { readdirSync, readFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { argvOf, latestBlock, normalizeCard, normalizeShow, normalizeRuns, spawnsHermes, type KanbanCall } from "./kanban.ts";
+import { argvOf, kanbanRunner, latestBlock, normalizeCard, normalizeShow, normalizeRuns, spawnsHermes, type KanbanCall } from "./kanban.ts";
 
 const FIX = join(import.meta.dir, "..", "..", "..", "fixtures", "engine", "kanban");
 const json = (f: string) => JSON.parse(readFileSync(join(FIX, f), "utf8"));
@@ -115,5 +116,43 @@ describe("hermes is started in kanban.ts and nowhere else (ADR 0034)", () => {
     expect(violations({ "x.ts": "Bun.spawn([paths.hermes, 'kanban'])" })).toEqual(["x.ts: starts hermes"]);
     expect(violations({ "x.ts": 'run([hermesBin, ...argv], o)' })).toEqual(["x.ts: starts hermes"]);
     expect(violations({ "x.ts": "// the hermes engine is described here" })).toEqual([]);
+  });
+});
+
+describe("the companion's one write: complete (Slice 6, Approve)", () => {
+  test("is one fixed argv, with the summary joined to its flag so text that starts with a dash is never an option", () => {
+    expect(argvOf({ call: "complete", id: "t_0a1b2c3d", summary: "merged at abc" })).toEqual(["kanban", "complete", "t_0a1b2c3d", "--summary=merged at abc"]);
+    expect(argvOf({ call: "complete", id: "t_0a1b2c3d", summary: "--approve --force" })).toEqual(["kanban", "complete", "t_0a1b2c3d", "--summary=--approve --force"]);
+  });
+
+  test("an id that is not a card id, and a summary that is empty, too long or holds a control character, never reach an argument list", () => {
+    for (const id of ["", "-x", "t_0A1B2C3D", "t_0a1b2c3d; ls", "--json"]) expect(() => argvOf({ call: "complete", id, summary: "ok" }), id).toThrow();
+    for (const summary of ["", "x".repeat(301), "a\nb", "a\0b", "a\u001bb"]) expect(() => argvOf({ call: "complete", id: "t_0a1b2c3d", summary }), JSON.stringify(summary.slice(0, 10))).toThrow();
+    expect(() => argvOf({ call: "complete", id: "t_0a1b2c3d", summary: "x".repeat(300) })).not.toThrow();
+  });
+});
+
+describe("the runner of Hermes's commands: a write is judged by its exit code", () => {
+  function fakeHermes(exit: number, stdout: string) {
+    const dir = mkdtempSync(join(tmpdir(), "kinas-kanban-"));
+    const bin = join(dir, "hermes");
+    writeFileSync(bin, `#!/bin/sh\nprintf '%s\\n' "$@" > ${join(dir, "argv")}\nprintf '%s' '${stdout}'\nexit ${exit}\n`, { mode: 0o755 });
+    return { dir, kanban: kanbanRunner({ bin, hermesHome: dir, path: "/usr/bin:/bin" }, dir) };
+  }
+
+  test("complete that exits 0 is ok with the text it printed, and the argv is the one asked for", async () => {
+    const f = fakeHermes(0, "Completed t_0a1b2c3d");
+    expect(await f.kanban.run({ call: "complete", id: "t_0a1b2c3d", summary: "merged" })).toEqual({ ok: true, text: "Completed t_0a1b2c3d" });
+    expect(readFileSync(join(f.dir, "argv"), "utf8").trim().split("\n")).toEqual(["kanban", "complete", "t_0a1b2c3d", "--summary=merged"]);
+  });
+
+  test("complete that exits non-zero is failed, whatever it printed", async () => {
+    const f = fakeHermes(1, "Completed t_0a1b2c3d");
+    expect(await f.kanban.run({ call: "complete", id: "t_0a1b2c3d", summary: "merged" })).toEqual({ ok: false, why: "failed" });
+  });
+
+  test("a read still has to be JSON, and a bad one is not-json", async () => {
+    const f = fakeHermes(0, "not json");
+    expect(await f.kanban.run({ call: "list" })).toEqual({ ok: false, why: "not-json" });
   });
 });

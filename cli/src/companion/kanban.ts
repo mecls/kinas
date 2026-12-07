@@ -15,7 +15,15 @@ export type KanbanCall =
   | { call: "runs"; id: string }
   | { call: "stats" }
   | { call: "diagnostics" }
-  | { call: "version" };
+  | { call: "version" }
+ /** The companion's one write: the captain's Approve ends the card after the merge. Prints text, not JSON; the exit code is the truth. */
+ | { call: "complete"; id: string; summary: string };
+
+/** Free text for an argument: 1 to `max` characters, no control character, no NUL. */
+function plain(text: string, max: number): string {
+  if (typeof text !== "string" || text.length < 1 || text.length > max || /[\u0000-\u001f\u007f]/.test(text)) throw new Error("not plain text");
+  return text;
+}
 
 /** The argument list of one call, after `hermes`. Pure; the only place one is built. A bad id throws before anything runs. */
 export function argvOf(c: KanbanCall): string[] {
@@ -32,6 +40,10 @@ export function argvOf(c: KanbanCall): string[] {
     case "runs":
       if (!validCardId(c.id)) throw new Error("not a card id");
       return ["kanban", c.call, c.id, "--json"];
+    case "complete":
+      if (!validCardId(c.id)) throw new Error("not a card id");
+      // Joined to its flag, so a summary that starts with a dash is a value and never an option.
+      return ["kanban", "complete", c.id, `--summary=${plain(c.summary, 300)}`];
   }
 }
 
@@ -64,7 +76,7 @@ export function kanbanRunner(d: KanbanDeps, home: string): Kanban {
       if (r.timedOut) return { ok: false, why: "timed-out" };
       if (r.code === null && r.error) return { ok: false, why: "not-installed" };
       if (r.code !== 0) return { ok: false, why: "failed" };
-      if (call.call === "version") return { ok: true, text: r.stdout };
+      if (call.call === "version" || call.call === "complete") return { ok: true, text: r.stdout };
       try {
         return { ok: true, json: JSON.parse(r.stdout) };
       } catch {

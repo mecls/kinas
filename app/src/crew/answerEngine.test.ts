@@ -6,6 +6,7 @@ import {
   answerWords,
   denyAction,
   denyOnEngine,
+  engineKey,
   engineOffer,
   isEngineQuestion,
   nextAnswerId,
@@ -193,5 +194,25 @@ describe("Deny on the Hermes engine", () => {
   test("on the Hermes engine Deny is a notice; on Firstmate it is the box it always was", () => {
     expect(denyAction(true)).toBe("notice");
     expect(denyAction(false)).toBe("box");
+  });
+});
+
+describe("the keys A, R and D on the Hermes engine follow what the item offers", () => {
+  test("a question: R and D act, A does nothing", () => {
+    const o = engineOffer(question);
+    expect(engineKey("approve", o)).toBeNull();
+    expect(engineKey("answer", o)).toBe("answer");
+    expect(engineKey("deny", o)).toBe("deny");
+  });
+  test("a ready item: A acts, R and D do nothing", () => {
+    const o = engineOffer(ready);
+    expect(engineKey("approve", o)).toBe("approve");
+    expect(engineKey("answer", o)).toBeNull();
+    expect(engineKey("deny", o)).toBeNull();
+  });
+  test("a held item: nothing acts; no key at all is no action", () => {
+    const o = engineOffer(held);
+    for (const a of ["approve", "answer", "deny"] as const) expect(engineKey(a, o)).toBeNull();
+    expect(engineKey(null, engineOffer(question))).toBeNull();
   });
 });

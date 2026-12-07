@@ -1146,6 +1146,13 @@ mod tests {
         assert_eq!(line(&up), expected);
         let sent: Value = serde_json::from_str(&line(&up)).unwrap();
         assert_eq!(sent["words"].as_str(), Some(words), "the words survive byte for byte");
+        // A request id with capitals, dots, underscores and colons is the page's too, and goes out as it came.
+        for id in ["Mac-1796590000000-A.B_c:D", "A", "ABC-DEF", "9Z"] {
+            let door = answered();
+            try_answer(&store, TASK, KEY, "words", id, &door).unwrap();
+            let sent: Value = serde_json::from_str(&door.asked.borrow()[0].1).unwrap();
+            assert_eq!(sent["request_id"].as_str(), Some(id), "{id}");
+        }
     }
 
     fn read_answer(v: Value) -> Result<EngineDecision, CrewError> {

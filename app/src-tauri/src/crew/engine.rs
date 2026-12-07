@@ -129,6 +129,55 @@ pub async fn crew_worker_log(app: AppHandle, task: String, after: Option<u64>) -
     .map_err(|e| CrewError::internal(format!("the feed did not finish: {e}")))?
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// The captain's Approve (ADR 0036).
+// ---------------------------------------------------------------------------------------------------------------
+
+/// What became of an Approve, as the companion said it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DecideOutcome {
+    Delivered,
+    Already,
+    NotOpen,
+    Refused,
+}
+
+/// What `crew_decide` returns. `reason` is the companion's kebab word, only for a refusal; `why` is its one sentence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct EngineDecision {
+    pub outcome: DecideOutcome,
+    pub reason: Option<String>,
+    pub why: Option<String>,
+}
+
+impl EngineDecision {
+    /// Whether the crew's pages should read again.
+    pub(crate) fn changes_the_crew(&self) -> bool {
+        false
+    }
+}
+
+/// A decision key of a ready pull request: `ready-` and the 40 hex digits of the commit it was tested at.
+pub(crate) fn decision_key(_key: &str) -> bool {
+    true
+}
+
+/// What must hold before any call.
+pub(crate) fn before_the_decision(_conn: &Connection, _org: &str, _task: &str, _key: &str) -> Result<(String, String), CrewError> {
+    Ok((String::new(), String::new()))
+}
+
+/// A request id for one call: `mac-<unix ms>-<8 lowercase hex>`.
+pub(crate) fn new_request_id() -> String {
+    String::new()
+}
+
+/// The door's answer to `decide`, strictly.
+pub(crate) fn read_decision(_reply: Result<serde_json::Value, Unreachable>, _label: &str) -> Result<EngineDecision, CrewError> {
+    Ok(EngineDecision { outcome: DecideOutcome::Delivered, reason: None, why: None })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -260,5 +309,184 @@ mod tests {
         }
         // A bad id is refused before the engine is even looked at.
         assert_eq!(before_the_call(&bare.conn(), bare.org_id(), "nope", None).map_err(|e| e.code), Err("bad_task"));
+    }
+
+    // ----- The captain's Approve -----
+
+    const KEY: &str = "ready-0123456789abcdef0123456789abcdef01234567";
+
+    fn ok_reply(edit: impl FnOnce(&mut Value)) -> Value {
+        let mut v = json!({"v": 1, "engine": "hermes", "outcome": "delivered"});
+        edit(&mut v);
+        v
+    }
+
+    /// Fails if a key that is not a ready pull request's can start a call.
+    #[test]
+    fn only_a_ready_key_with_a_full_commit_id_is_a_decision_key() {
+        assert!(decision_key(KEY));
+        let bad = [
+            "", "ready", "ready-", "57", "failed", "ready-0123456789abcdef0123456789abcdef0123456", "ready-0123456789abcdef0123456789abcdef012345678",
+            "ready-0123456789ABCDEF0123456789abcdef01234567", "ready-0123456789abcdef0123456789abcdef01234567\n", " ready-0123456789abcdef0123456789abcdef01234567",
+            "Ready-0123456789abcdef0123456789abcdef01234567", "ready_0123456789abcdef0123456789abcdef01234567", "ready-0123456789abcdef0123456789abcdef0123456g",
+            "ready-0123456789abcdef0123456789abcdef01234567-x",
+        ];
+        for k in bad {
+            assert!(!decision_key(k), "{k:?}");
+        }
+    }
+
+    /// Fails if a call can start without a card id, a decision key, the Hermes engine or its address, or checks them in another order.
+    #[test]
+    fn approve_refuses_before_any_call() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let ask = |task: &str, key: &str| {
+            let conn = store.conn();
+            before_the_decision(&conn, store.org_id(), task, key).map_err(|e| (e.code, e.message))
+        };
+        crate::place::save_engine(&store.conn(), store.org_id(), "engine@203.0.113.25", "lab").unwrap();
+        assert_eq!(ask(TASK, KEY).map_err(|e| e.0), Err("engine_not_ready"), "the Firstmate engine, whatever the address");
+        let bare = tempfile::tempdir().unwrap();
+        let bare = Store::open(bare.path()).unwrap();
+        hermes(&bare, false);
+        assert_eq!(before_the_decision(&bare.conn(), bare.org_id(), TASK, KEY).map_err(|e| e.code), Err("no_engine_address"));
+        hermes(&store, true);
+        assert_eq!(ask(TASK, KEY), Ok(("engine@203.0.113.25".to_string(), "lab".to_string())));
+        for bad in ["", "t_0a1b2c3", "t_0A1B2C3D", "../state", "t_0a1b2c3d\n", "live-9c2e", KEY] {
+            assert_eq!(ask(bad, KEY).map_err(|e| e.0), Err("bad_task"), "task {bad:?}");
+        }
+        let (code, message) = ask(TASK, "ready").unwrap_err();
+        assert_eq!((code, message.as_str()), ("bad_task", "That is not a decision of the Hermes engine"));
+        for bad in ["", "ready-", "57", "failed", "ready-0123456789abcdef0123456789abcdef0123456", "ready-0123456789abcdef0123456789abcdef012345678", "ready-0123456789ABCDEF0123456789abcdef01234567", "ready-0123456789abcdef0123456789abcdef01234567\n"] {
+            assert_eq!(ask(TASK, bad).map_err(|e| e.0), Err("bad_task"), "key {bad:?}");
+        }
+        // A bad id or key is refused before the engine is even looked at.
+        assert_eq!(before_the_decision(&bare.conn(), bare.org_id(), "nope", KEY).map_err(|e| e.code), Err("bad_task"));
+        assert_eq!(before_the_decision(&bare.conn(), bare.org_id(), TASK, "57").map_err(|e| e.code), Err("bad_task"));
+    }
+
+    /// Fails if a good reply is changed, or the four outcomes are not the page's words.
+    #[test]
+    fn each_good_reply_is_passed_on_as_the_pages_outcome() {
+        let d = |v: Value| read_decision(Ok(v), "lab").unwrap();
+        assert_eq!(d(ok_reply(|_| {})), EngineDecision { outcome: DecideOutcome::Delivered, reason: None, why: None });
+        assert_eq!(d(ok_reply(|v| { v["outcome"] = json!("already"); v["why"] = json!("It was approved a moment ago."); })), EngineDecision { outcome: DecideOutcome::Already, reason: None, why: Some("It was approved a moment ago.".into()) });
+        assert_eq!(d(ok_reply(|v| { v["outcome"] = json!("not_open"); v["why"] = json!("That pull request is not waiting."); })), EngineDecision { outcome: DecideOutcome::NotOpen, reason: None, why: Some("That pull request is not waiting.".into()) });
+        assert_eq!(
+            d(ok_reply(|v| { v["outcome"] = json!("refused"); v["reason"] = json!("tests-not-run"); v["why"] = json!("Its tests were not run."); })),
+            EngineDecision { outcome: DecideOutcome::Refused, reason: Some("tests-not-run".into()), why: Some("Its tests were not run.".into()) }
+        );
+        // The JSON the page receives: snake_case words and nulls, never missing keys.
+        assert_eq!(serde_json::to_value(d(ok_reply(|_| {}))).unwrap(), json!({"outcome": "delivered", "reason": null, "why": null}));
+        assert_eq!(
+            serde_json::to_value(d(ok_reply(|v| { v["outcome"] = json!("not_open"); v["why"] = json!("w"); }))).unwrap(),
+            json!({"outcome": "not_open", "reason": null, "why": "w"})
+        );
+        // A reason is 1 to 40 of a-z and `-`.
+        for reason in ["a", "tests-not-run", &"a".repeat(40)] {
+            assert!(read_decision(Ok(ok_reply(|v| { v["outcome"] = json!("refused"); v["reason"] = json!(reason); v["why"] = json!("w"); })), "lab").is_ok(), "{reason}");
+        }
+    }
+
+    /// Fails if a reply that is not exactly the shape is let through to the page.
+    #[test]
+    fn a_reply_that_is_not_exactly_the_shape_is_the_one_fixed_line() {
+        let refused = |f: &dyn Fn(&mut Value)| {
+            ok_reply(|v| {
+                v["outcome"] = json!("refused");
+                v["reason"] = json!("tests-not-run");
+                v["why"] = json!("Its tests were not run.");
+                f(v);
+            })
+        };
+        let bad: Vec<(&str, Value)> = vec![
+            ("an extra field", ok_reply(|v| v["surprise"] = json!(1))),
+            ("a missing reason on refused", refused(&|v| { v.as_object_mut().unwrap().remove("reason"); })),
+            ("a null reason on refused", refused(&|v| v["reason"] = Value::Null)),
+            ("a missing why on refused", refused(&|v| { v.as_object_mut().unwrap().remove("why"); })),
+            ("a reason on delivered", ok_reply(|v| v["reason"] = json!("tests-not-run"))),
+            ("a null reason on delivered", ok_reply(|v| v["reason"] = Value::Null)),
+            ("a reason on already", ok_reply(|v| { v["outcome"] = json!("already"); v["why"] = json!("w"); v["reason"] = json!("x"); })),
+            ("a reason on not_open", ok_reply(|v| { v["outcome"] = json!("not_open"); v["why"] = json!("w"); v["reason"] = json!("x"); })),
+            ("a why on delivered", ok_reply(|v| v["why"] = json!("w"))),
+            ("no why on already", ok_reply(|v| v["outcome"] = json!("already"))),
+            ("no why on not_open", ok_reply(|v| v["outcome"] = json!("not_open"))),
+            ("a reason with capitals", refused(&|v| v["reason"] = json!("Tests-Not-Run"))),
+            ("a reason with a space", refused(&|v| v["reason"] = json!("tests not run"))),
+            ("a reason with an underscore", refused(&|v| v["reason"] = json!("tests_not_run"))),
+            ("an empty reason", refused(&|v| v["reason"] = json!(""))),
+            ("a reason of 41 characters", refused(&|v| v["reason"] = json!("a".repeat(41)))),
+            ("a reason that is a number", refused(&|v| v["reason"] = json!(3))),
+            ("a why that is a number", refused(&|v| v["why"] = json!(3))),
+            ("a null why on refused", refused(&|v| v["why"] = Value::Null)),
+            ("another engine", ok_reply(|v| v["engine"] = json!("firstmate"))),
+            ("no engine", ok_reply(|v| { v.as_object_mut().unwrap().remove("engine"); })),
+            ("another version", ok_reply(|v| v["v"] = json!(2))),
+            ("an outcome outside the list", ok_reply(|v| v["outcome"] = json!("approved"))),
+            ("an outcome in capitals", ok_reply(|v| v["outcome"] = json!("Delivered"))),
+            ("an outcome that is not a string", ok_reply(|v| v["outcome"] = json!(1))),
+            ("a missing outcome", ok_reply(|v| { v.as_object_mut().unwrap().remove("outcome"); })),
+            ("an error reply", json!({"v": 1, "error": "refused", "why": "no such verb"})),
+            ("decide-unavailable", json!({"v": 1, "error": "decide-unavailable"})),
+            ("decide-failed", json!({"v": 1, "error": "decide-failed"})),
+            ("not an object", json!([1])),
+        ];
+        for (name, v) in bad {
+            let e = read_decision(Ok(v), "lab").unwrap_err();
+            assert_eq!((e.code, e.message.as_str()), ("not_hermes", NOT_HERMES), "{name}");
+        }
+        let e = read_decision(Err(Unreachable::CompanionRefused), "lab").unwrap_err();
+        assert_eq!((e.code, e.message.as_str()), ("not_hermes", NOT_HERMES), "an old companion's exit 2");
+    }
+
+    /// Fails if a door failure is described in ssh's words, or the companion's exit 1 is taken for an answer.
+    #[test]
+    fn a_door_that_fails_on_an_approve_is_said_in_the_doors_words() {
+        for why in [Unreachable::TimedOut, Unreachable::NotReachable, Unreachable::HostKeyChanged, Unreachable::LoginRefused, Unreachable::CompanionMissing, Unreachable::CompanionFailed, Unreachable::ReplyTooLarge, Unreachable::BadReply] {
+            let e = read_decision(Err(why), "lab").unwrap_err();
+            assert_eq!((e.code, e.message.as_str()), ("unreachable", why.words("lab").as_str()));
+        }
+    }
+
+    /// Fails if a long why is passed on whole, cut inside a character, or a short one touched.
+    #[test]
+    fn a_long_why_is_clipped_to_240_characters_never_inside_one() {
+        let at = |why: String| read_decision(Ok(ok_reply(|v| { v["outcome"] = json!("already"); v["why"] = json!(why); })), "lab").unwrap().why.unwrap();
+        assert_eq!(at("é".repeat(241)), "é".repeat(240));
+        assert_eq!(at("a".repeat(241)), "a".repeat(240));
+        assert_eq!(at("a".repeat(240)), "a".repeat(240));
+        assert_eq!(at("😀".repeat(500)).chars().count(), 240);
+        assert_eq!(at("short".into()), "short");
+    }
+
+    /// Fails if a request id is not made per call, is not the pattern the companion accepts, or comes from nothing random.
+    #[test]
+    fn request_ids_are_distinct_and_always_the_pattern() {
+        let pattern = |id: &str| {
+            let b = id.as_bytes();
+            (1..=96).contains(&b.len()) && b[0].is_ascii_alphanumeric() && b.iter().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b':' | b'-'))
+        };
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..1000 {
+            let id = new_request_id();
+            assert!(pattern(&id), "{id}");
+            let parts: Vec<&str> = id.split('-').collect();
+            assert_eq!(parts.len(), 3, "{id}");
+            assert_eq!(parts[0], "mac");
+            assert!(parts[1].len() == 13 && parts[1].bytes().all(|c| c.is_ascii_digit()), "{id}");
+            assert!(parts[2].len() == 8 && parts[2].bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)), "{id}");
+            assert!(seen.insert(id.clone()), "{id} came twice");
+        }
+    }
+
+    /// Fails if a refusal or a missing change is announced as a change to the crew, or a change is not.
+    #[test]
+    fn only_a_delivered_or_already_approve_changes_the_crew() {
+        let of = |outcome| EngineDecision { outcome, reason: None, why: None };
+        assert!(of(DecideOutcome::Delivered).changes_the_crew());
+        assert!(of(DecideOutcome::Already).changes_the_crew());
+        assert!(!of(DecideOutcome::NotOpen).changes_the_crew());
+        assert!(!of(DecideOutcome::Refused).changes_the_crew());
     }
 }

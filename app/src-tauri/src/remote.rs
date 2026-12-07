@@ -112,6 +112,9 @@ pub(crate) enum Request {
     /// A task's feed from the Hermes engine's runner: at most 200 lines after `after`, the count of lines this Mac already
     /// holds (None is a first read). A live read: the Mac stores nothing of it.
     WorkerLog { task: String, after: Option<u64> },
+    /// The captain's Approve of a ready pull request on the Hermes engine (ADR 0036). The kind (`approve`) and the origin (`mac`)
+    /// are fixed words on the wire, never parameters. `request_id` makes a resend after a lost reply the same request.
+    Decide { task: String, key: String, request_id: String },
     /// A reading on the VPS now (Refresh readings), before the bundle that carries it.
     Refresh,
     /// Herdr's view of `default` and its focused pane's foreground, read now (slice 3): the chrome and an order's pane.
@@ -182,6 +185,7 @@ impl Request {
             Request::Bundle { .. } => "bundle",
             Request::Reading { .. } => "reading",
             Request::WorkerLog { .. } => "worker-log",
+            Request::Decide { .. } => "decide",
             Request::Refresh => "refresh",
             Request::View => "view",
             Request::LaunchFirstMate => "launch-first-mate",
@@ -412,6 +416,23 @@ mod tests {
         assert_eq!(next.name(), "worker-log");
         assert_eq!(next.limit(), Request::Reading { cursor: None }.limit());
         assert_eq!(next.limit(), RPC_LIMIT);
+    }
+
+    /// ADR 0036: Approve is asked as the companion's validator takes it, field for field, with `kind` and `from` fixed.
+    #[test]
+    fn a_decide_request_is_exactly_the_companion_s_shape() {
+        let key = format!("ready-{}", "0123456789abcdef0123456789abcdef01234567");
+        let r = Request::Decide { task: "t_0a1b2c3d".into(), key: key.clone(), request_id: "mac-1796590000000-0a1b2c3d".into() };
+        assert_eq!(
+            serde_json::to_string(&r).unwrap(),
+            r#"{"verb":"decide","task":"t_0a1b2c3d","key":"ready-0123456789abcdef0123456789abcdef01234567","kind":"approve","request_id":"mac-1796590000000-0a1b2c3d","from":"mac"}"#
+        );
+        assert_eq!(r.name(), "decide");
+        assert_eq!(r.limit(), RPC_LIMIT);
+        // Nothing the caller passes can change `kind` or `from`: they are not parameters.
+        let v: serde_json::Value = serde_json::to_value(&r).unwrap();
+        assert_eq!(v.as_object().unwrap().len(), 6);
+        assert_eq!((&v["kind"], &v["from"]), (&serde_json::json!("approve"), &serde_json::json!("mac")));
     }
 
     /// Slice 3: each action is the shape the companion's validator accepts (cli/src/companion/validate.ts), word for word.

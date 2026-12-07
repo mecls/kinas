@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, expect, test, setSystemTime } from "bun:test";
 import * as companion from "./companion.ts";
+import * as crons from "./crons.ts";
 import * as phone from "./phone.ts";
 import schema from "./schema.ts";
 import { sha256Hex } from "./lib/auth.ts";
+import { SUBMISSION_TTL_MS } from "./lib/submissions.ts";
 import type { Summary } from "./lib/summary.ts";
 
 // The store's functions run for real against an in-memory stand-in for the database (no deployment, no network, no
@@ -345,4 +347,31 @@ test("a Hermes worker's question, keyed <task>@b<run>-<seconds>@<opened_at>, is 
   expect(await run(phone.inbox, ctx, { token: "token-A" })).toEqual([expect.objectContaining({ key, answer: expect.objectContaining({ status: "delivered", kind: "answer" }) })]);
   // And a second answer to the same question is refused: it was answered.
   expect(await run(phone.submitAnswer, ctx, { token: "token-A", key, kind: "answer", text: "Apache", requestId: "phone-00000000000000a2" })).toMatchObject({ refused: "already" });
+});
+
+// ---- the store's own expiry: the captain's words never wait for ever ----
+
+test("a task nobody took in a day is expired by the store and its words are erased; nothing is deleted, and a settled one is left alone", async () => {
+  await submitTask("token-A", { requestId: "old", words: "OLD WORDS" });
+  await submitTask("token-A", { requestId: "done", words: "DONE WORDS" });
+  await settle({ requestId: "done" });
+  setSystemTime(new Date(NOW + 1_000));
+  await submitTask("token-A", { requestId: "young", words: "YOUNG WORDS" });
+
+  // On the day's last millisecond for "old": still waiting.
+  setSystemTime(new Date(NOW + SUBMISSION_TTL_MS));
+  expect(await run(crons.expirePendingSubmissions, ctx, {})).toEqual({ expired: 0 });
+  expect(((await run(companion.takeSubmissions, ctx, { secret: SECRET })) as { requestId: string }[]).map((t) => t.requestId)).toEqual(["old", "young"]);
+
+  setSystemTime(new Date(NOW + SUBMISSION_TTL_MS + 1));
+  expect(((await run(companion.takeSubmissions, ctx, { secret: SECRET })) as { requestId: string }[]).map((t) => t.requestId)).toEqual(["young"]);
+  expect(await run(crons.expirePendingSubmissions, ctx, {})).toEqual({ expired: 1 });
+  expect(rows("submissions").map((r) => [r.requestId, r.status, r.words])).toEqual([["old", "expired", ""], ["done", "created", ""], ["young", "pending", "YOUNG WORDS"]]);
+  expect(rows("submissions")[0]).toMatchObject({ settledAt: NOW + SUBMISSION_TTL_MS + 1 });
+  expect(JSON.stringify(ctx.db.tables)).not.toContain("OLD WORDS");
+  expect(ctx.db.deletes).toEqual([]);
+  // The phone says it is too old, and a late settle from the companion changes nothing.
+  expect((await mine()).find((r) => r.requestId === "old")).toMatchObject({ status: "expired" });
+  expect(await settle({ requestId: "old" })).toEqual({ settled: false });
+  expect(await run(crons.expirePendingSubmissions, ctx, {})).toEqual({ expired: 0 });
 });

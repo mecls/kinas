@@ -80,6 +80,14 @@ export function makeFakeEngine(dataDir: string, vps: FakeVps | null, opts: { rea
   if (held === "full") copyFileSync(join(fixtures, "reading.full.synthetic.json"), join(root, "state", "engine-reading.json"));
   if (held === "minimal") copyFileSync(join(fixtures, "reading.minimal.synthetic.json"), join(root, "state", "engine-reading.json"));
 
+  // Slice 7: the cloud allow-list the runner reads (the companion edits it through the door), and the one project's folder on the engine's machine with its
+  // origin, which is all the companion reads of a project. No GitHub App is placed on this fake machine, so a submit stops at the App in the engine's own words;
+  // the card itself is proven in the companion's tests and against the real Hermes on the lab.
+  mkdirSync(join(root, "state", "runner"), { recursive: true });
+  writeFileSync(join(root, "state", "runner", "allowlist.json"), JSON.stringify({ v: 1, projects: ["kinas", "scratch-repo"] }) + "\n");
+  mkdirSync(join(root, "projects", "scratch-repo", ".git"), { recursive: true });
+  writeFileSync(join(root, "projects", "scratch-repo", ".git", "config"), '[remote "origin"]\n\turl = git@github.com:example-owner/scratch-repo.git\n');
+
   // The runner's feed for the task the spec opens (the worker that says it is done): the activity fixture, one line each, where the
   // companion's `worker-log` reads it (<state>/runner/<card id>.events.jsonl).
   const feed = JSON.parse(readFileSync(join(fixtures, "activity.ok.synthetic.json"), "utf8")) as unknown[];

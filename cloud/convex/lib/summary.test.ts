@@ -60,3 +60,37 @@ test("a string over its cap is refused, by the characters it holds", () => {
   r.waiting[0]!.recommendation = "r".repeat(CAPS.recommendation + 1);
   expect(capsViolation(r)).toBe("recommendation is over 500 characters");
 });
+
+// ---- the allow-list (Hermes and Pi, slice 8): the project names the phone may submit a task to ----
+
+test("the summary's allow-list is one optional array of strings, and nothing else", () => {
+  const field = ((summary as unknown as { json: { value: Record<string, { fieldType: unknown; optional: boolean }> } }).json.value as Record<string, { fieldType: unknown; optional: boolean }>).allowlist;
+  expect(field).toEqual({ fieldType: { type: "array", value: { type: "string" } }, optional: true });
+});
+
+test("a summary without an allow-list conforms (an older companion keeps working), and one with names conforms", () => {
+  expect(conforms(summary, good())).toBeNull();
+  expect(capsViolation(good())).toBeNull();
+  const s = { ...good(), allowlist: ["kinas", "shop-api", "a.b_c"] };
+  expect(conforms(summary, s)).toBeNull();
+  expect(capsViolation(s)).toBeNull();
+  expect(conforms(summary, { ...good(), allowlist: [] })).toBeNull();
+});
+
+test("an allow-list that is not an array of strings is refused", () => {
+  expect(conforms(summary, { ...good(), allowlist: "kinas" })).toMatch(/allowlist is not an array/);
+  expect(conforms(summary, { ...good(), allowlist: [1] })).toMatch(/allowlist\[0\] is not a string/);
+  expect(conforms(summary, { ...good(), allowlist: null })).toMatch(/allowlist is not an array/);
+});
+
+test("an allow-list holds at most 100 names, each 1 to 100 characters of a project's name, so a path or a sentence can't ride along", () => {
+  const names = (n: number) => Array.from({ length: n }, (_, i) => `p${i}`);
+  expect(capsViolation({ ...good(), allowlist: names(100) })).toBeNull();
+  expect(capsViolation({ ...good(), allowlist: names(101) })).toBe("allowlist is over 100 names");
+  expect(capsViolation({ ...good(), allowlist: ["a".repeat(100)] })).toBeNull();
+  expect(capsViolation({ ...good(), allowlist: ["a".repeat(101)] })).toBe("allowlist[0] is not a project's name");
+  for (const bad of ["", "has space", "../etc", "/home/me/shop", ".hidden", "-lead", "a/b", "line\nbreak", "tab\t", "é", "name@host"]) {
+    expect(capsViolation({ ...good(), allowlist: ["ok", bad] }), JSON.stringify(bad)).toBe("allowlist[1] is not a project's name");
+  }
+  expect(capsViolation({ ...good(), allowlist: ["_underscore-first", "9digits", "a.b-c_d"] })).toBeNull();
+});

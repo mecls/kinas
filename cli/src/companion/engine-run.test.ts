@@ -309,3 +309,135 @@ describe("the sandbox check in the reading (build spec test 21, slice 5)", () =>
     expect(whyOf(r.checks)).toMatch(/roles\.gitdir matches .*too wide/);
   });
 });
+
+describe("the cloud allow-list in the reading, and a card off it (Slice 7; PRD rule 6: the allow-list is checked three times)", () => {
+  const LIST = (...projects: string[]) => JSON.stringify({ v: 1, projects });
+  /** The recorded cards with the given tenants and statuses; every `block` call is recorded and answered as Hermes does (text, exit 0). */
+  function cards(changes: Record<string, Record<string, unknown>>, blockOk = true) {
+    const base = kanban();
+    const list = fx("list.synthetic.json").map((c: { id: string }) => ({ ...c, ...(changes[c.id] ?? {}) }));
+    const blocks: KanbanCall[] = [];
+    const k: Kanban = {
+      async run(call): Promise<KanbanResult> {
+        if (call.call === "list") return { ok: true, json: list };
+        if (call.call === "block") {
+          blocks.push(call);
+          return blockOk ? { ok: true, text: "blocked" } : { ok: false, why: "failed" };
+        }
+        return base.run(call);
+      },
+    };
+    return { k, blocks };
+  }
+  const put = (w: ReturnType<typeof world>, text: string) => (mkdirSync(w.paths.runnerDir, { recursive: true }), writeFileSync(join(w.paths.runnerDir, "allowlist.json"), text));
+
+  test("the reading carries the names on the file, in its order, and none when there is no file", async () => {
+    const w = world();
+    try {
+      await readEngineOnce(w.deps, NOW, null);
+      expect(stored(w.paths).allowlist).toEqual([]);
+      put(w, LIST("kinas", "scratch-repo"));
+      await readEngineOnce(w.deps, NOW, null);
+      expect(stored(w.paths).allowlist).toEqual(["kinas", "scratch-repo"]);
+      expect(parseReading(readFileSync(w.paths.engineReading, "utf8"))).not.toHaveProperty("refused");
+    } finally {
+      w.done();
+    }
+  });
+
+  test("a file that cannot be read is shown as a failed check with its reason, the list is empty, and no card is blocked for it", async () => {
+    const { k, blocks } = cards({ t_c3000003: { tenant: "scratch-repo" } });
+    const w = world(k);
+    try {
+      put(w, "{the captain's own edit");
+      await readEngineOnce(w.deps, NOW, null);
+      const r = stored(w.paths);
+      expect(r.allowlist).toEqual([]);
+      const check = r.engine.checks.find((c: { id: string }) => c.id === "allowlist");
+      expect(check).toMatchObject({ ok: false });
+      expect(check.why).toMatch(/allow-list/i);
+      expect(blocks).toEqual([]);
+    } finally {
+      w.done();
+    }
+  });
+
+  test("a card that has not started, on a project that is not on the list, is blocked once, with the reason and without the project's name", async () => {
+    const { k, blocks } = cards({ t_c3000003: { tenant: "client-portal" }, t_a1000001: { tenant: "kinas" } });
+    const w = world(k);
+    try {
+      put(w, LIST("kinas"));
+      await readEngineOnce(w.deps, NOW, null);
+      expect(blocks).toEqual([{ call: "block", id: "t_c3000003", kind: "capability", reason: "This task's project isn't on the cloud allow-list, so nothing was sent." }]);
+      expect(JSON.stringify(blocks)).not.toContain("client-portal");
+    } finally {
+      w.done();
+    }
+  });
+
+  test("the planner's own card is held too, and a card with no project cannot be shown to be on the list, so it is held", async () => {
+    const { k, blocks } = cards({ t_a1000001: { tenant: "client-portal" }, t_c3000003: { tenant: null } });
+    const w = world(k);
+    try {
+      put(w, LIST("kinas"));
+      await readEngineOnce(w.deps, NOW, null);
+      expect(blocks.map((b) => (b.call === "block" ? b.id : "")).sort()).toEqual(["t_a1000001", "t_c3000003"]);
+    } finally {
+      w.done();
+    }
+  });
+
+  test("a card on the list, a card already in review, and a card running or done are not touched", async () => {
+    const { k, blocks } = cards({ t_a1000001: { tenant: "kinas" }, t_b2000002: { tenant: "client-portal", status: "review" }, t_c3000003: { tenant: "client-portal", status: "running", started_at: NOW / 1000 } });
+    const w = world(k);
+    try {
+      put(w, LIST("kinas"));
+      await readEngineOnce(w.deps, NOW, null);
+      expect(blocks).toEqual([]);
+      const done = cards({ t_a1000001: { tenant: "kinas" }, t_c3000003: { tenant: "client-portal", status: "done" } });
+      const w2 = world(done.k);
+      try {
+        put(w2, LIST("kinas"));
+        await readEngineOnce(w2.deps, NOW, null);
+        expect(done.blocks).toEqual([]);
+      } finally {
+        w2.done();
+      }
+    } finally {
+      w.done();
+    }
+  });
+
+  test("a project literally named unknown on the list does not make a card with no project pass", async () => {
+    const { k, blocks } = cards({ t_c3000003: { tenant: null } });
+    const w = world(k);
+    try {
+      put(w, LIST("unknown", "kinas"));
+      await readEngineOnce(w.deps, NOW, null);
+      expect(blocks.map((b) => (b.call === "block" ? b.id : ""))).toContain("t_c3000003");
+    } finally {
+      w.done();
+    }
+  });
+
+  test("a block that Hermes would not take is tried again only after ten minutes, said once in the log, and never stops the reading", async () => {
+    const { k, blocks } = cards({ t_a1000001: { tenant: "kinas" }, t_c3000003: { tenant: "client-portal" } }, false);
+    const w = world(k);
+    try {
+      put(w, LIST("kinas"));
+      const state = { cache: new Map(), cpu: null, blockTried: new Map(), blockSaid: new Set() } as never;
+      const at = (t: number) => ({ ...w.deps, clock: () => t });
+      expect(await readEngineOnce(at(NOW), NOW, state)).toMatchObject({ ok: true });
+      await readEngineOnce(at(NOW + 15_000), NOW, state);
+      await readEngineOnce(at(NOW + 600_000 - 1), NOW, state);
+      expect(blocks.length).toBe(1);
+      await readEngineOnce(at(NOW + 600_000), NOW, state);
+      expect(blocks.length).toBe(2);
+      expect(w.logs.filter((l) => l.includes("allow-list")).length).toBe(1);
+      expect(w.logs.join("\n")).not.toContain("client-portal");
+      expect(existsSync(w.paths.engineReading)).toBe(true);
+    } finally {
+      w.done();
+    }
+  });
+});

@@ -9,6 +9,7 @@ import { parseReading, parseRunnerStatus, type CrewReading, type Known, type Lan
 import type { Kanban, KanbanDetail } from "./kanban.ts";
 import type { Paths } from "./paths.ts";
 import { buildReading } from "./reading.ts";
+import { readAllowlist } from "./allowlist.ts";
 import { readModelBusy, readRecentTaskSeconds } from "./runner-files.ts";
 import { runnerCheck } from "./runner-link.ts";
 import { scrub } from "./scrub.ts";
@@ -59,8 +60,39 @@ export interface EngineLoopDeps {
   home?: string;
 }
 
-export interface EngineLoopState { cache: Map<string, { key: string; detail: KanbanDetail }>; cpu: CpuSample | null }
-export const freshEngineState = (): EngineLoopState => ({ cache: new Map(), cpu: null });
+export interface EngineLoopState {
+  cache: Map<string, { key: string; detail: KanbanDetail }>;
+  cpu: CpuSample | null;
+  /** When a card off the allow-list was last asked to be held, so a Hermes that will not take the block is not asked every reading. */
+  blockTried: Map<string, number>;
+  /** The cards whose failed block has been said in the log once. */
+  blockSaid: Set<string>;
+}
+export const freshEngineState = (): EngineLoopState => ({ cache: new Map(), cpu: null, blockTried: new Map(), blockSaid: new Set() });
+
+/** A card Hermes would not hold is asked again no sooner than this. */
+export const BLOCK_RETRY_MS = 10 * 60_000;
+const OFF_LIST_REASON = "This task's project isn't on the cloud allow-list, so nothing was sent.";
+
+/**
+ * PRD rule 6, the second of its three checks: a card that has not started, whose project is not on the list, is held with the reason. The first check is
+ * `submit-task`; the third is the runner, which will not claim it. Only a list that can be read is acted on: a missing or damaged file holds nothing here
+ * (the runner already claims nothing), so one bad edit never blocks the whole board.
+ */
+async function holdOffList(d: EngineLoopDeps, st: EngineLoopState, now: number, reading: CrewReading, projects: readonly string[]): Promise<void> {
+  for (const t of reading.tasks) {
+    if (t.word !== "queued" && t.word !== "planning") continue;
+    if (t.project !== "unknown" && projects.includes(t.project)) continue;
+    const last = st.blockTried.get(t.id);
+    if (last !== undefined && now - last < BLOCK_RETRY_MS) continue;
+    st.blockTried.set(t.id, now);
+    const r = await d.kanban.run({ call: "block", id: t.id, kind: "capability", reason: OFF_LIST_REASON });
+    if (!r.ok && !st.blockSaid.has(t.id)) {
+      st.blockSaid.add(t.id);
+      d.log("engine: a card off the allow-list could not be held");
+    }
+  }
+}
 
 function writeWhole(paths: Paths, reading: CrewReading): void {
   mkdirSync(paths.state, { recursive: true, mode: 0o700 });
@@ -107,14 +139,18 @@ export async function readEngineOnce(d: EngineLoopDeps, since: number, state: En
   const { health, sample } = healthNow(st.cpu, modelBusy);
   st.cpu = sample;
   const checks = [{ id: "hermes", ok: pinned, why: pinned ? null : version === null ? "the release could not be read" : `release ${version} is not the pinned ${HERMES_PIN}` }];
+  const list = readAllowlist(d.paths);
+  const projects = list.state === "ok" ? list.projects : [];
   const built = await buildReading({
     kanban: d.kanban, now: d.clock, companion: { version: d.version, since, heartbeat_at: now }, runner: (lane) => readRunnerStatus(d.paths, lane), modelBusy: () => modelBusy,
     health: () => health, engine: { version: version ?? "unknown", pinned, status: pinned ? "up" : "degraded", login_days_left: "unknown", checks },
-    models: [], allowlist: [], recentTaskSeconds: readRecentTaskSeconds(d.paths, "pi-local"), scrub, cursor: null, cache: st.cache,
+    models: [], allowlist: projects, recentTaskSeconds: readRecentTaskSeconds(d.paths, "pi-local"), scrub, cursor: null, cache: st.cache,
   });
   if (built.ok) {
-    const engine = { ...built.reading.engine, checks: [...built.reading.engine.checks, sandboxCheck(d, now, built.reading)] };
+    const extra = [sandboxCheck(d, now, built.reading), ...(list.state === "damaged" ? [{ id: "allowlist", ok: false, why: `${list.why}: nothing is held or sent until it is put right`.slice(0, 200) }] : [])];
+    const engine = { ...built.reading.engine, checks: [...built.reading.engine.checks, ...extra] };
     writeWhole(d.paths, { ...built.reading, engine });
+    if (list.state === "ok") await holdOffList(d, st, now, built.reading, list.projects);
     return { ok: true };
   }
   // One line, no card and no path: the reason is a fixed phrase from the normalizers.

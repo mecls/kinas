@@ -51,6 +51,8 @@ export function makeFakeEngine(dataDir: string, vps: FakeVps | null, opts: { rea
   symlinkSync(cli, join(home, ".local", "bin", "kinas"));
   mkdirSync(join(root, "state"), { recursive: true });
   mkdirSync(join(root, "bin"), { recursive: true });
+  // Hermes's own home: the companion runs every Kanban call from it, as it does on the lab.
+  mkdirSync(join(root, "hermes-home"), { recursive: true });
 
   // The recorded Kanban answers the fake Hermes prints, by the exact argument list the companion uses.
   const world = join(dir, "world");

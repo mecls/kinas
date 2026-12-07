@@ -8,6 +8,7 @@ import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/s
 import { PAIR_WORDS, newToken, normalizeCode, pairVerdict, sha256Hex } from "./lib/auth.ts";
 import { judgeSubmit, type AnswerRow } from "./lib/answers.ts";
 import { CAPS } from "./lib/summary.ts";
+import { RECENT_MAX, judgeTask, recentOf, type SubmissionFacts } from "./lib/submissions.ts";
 import { inboxOf } from "./lib/waiting.ts";
 
 /** The device a token belongs to, or a refusal the phone answers with its Pair screen. */
@@ -88,6 +89,41 @@ export const submitAnswer = mutation({
     if (!waiting || waiting.closedAt !== undefined) return { refused: "not_open" as const, why: "No longer waiting" };
     await ctx.db.insert("answers", { key, kind, text: kind === "answer" ? text : "", requestId, deviceId: device._id, submittedAt: now, status: "pending" });
     return { status: "pending" as const, requestId };
+  },
+});
+
+/**
+ * Submit a task: the captain's own words for a project on the allow-list. A refusal is a value the phone shows; nothing is
+ * stored then. The same request id again returns the state the first one has, so a resend after a lost reply is one task.
+ */
+export const submitTask = mutation({
+  args: { token: v.string(), project: v.string(), words: v.string(), requestId: v.string() },
+  handler: async (ctx, { token, project, words, requestId }) => {
+    const device = await deviceOf(ctx, token);
+    const known = await ctx.db.query("submissions").withIndex("by_requestId", (q) => q.eq("requestId", requestId)).unique();
+    const existing: SubmissionFacts | null = known
+      ? { requestId, project: known.project, status: known.status, task: known.task ?? null, reason: known.reason ?? null, why: known.why ?? null, mine: known.deviceId === device._id }
+      : null;
+    const pending = (await ctx.db.query("submissions").withIndex("by_device", (q) => q.eq("deviceId", device._id)).collect()).filter((s) => s.status === "pending").length;
+    const allowlist = (await ctx.db.query("reading").first())?.summary.allowlist ?? null;
+    const verdict = judgeTask({ project, words, requestId, allowlist, pending, existing });
+    if ("refused" in verdict) return { refused: verdict.refused, why: verdict.why };
+    if ("replay" in verdict) {
+      const r = verdict.replay;
+      return { status: r.status, requestId, ...(r.task !== null ? { task: r.task } : {}), ...(r.reason !== null ? { reason: r.reason } : {}), ...(r.why !== null ? { why: r.why } : {}) };
+    }
+    await ctx.db.insert("submissions", { requestId, deviceId: device._id, project, words, submittedAt: clock(), status: "pending" });
+    return { status: "pending" as const, requestId };
+  },
+});
+
+/** This phone's own last submissions, newest first: where each stands. Never the words. */
+export const submissions = query({
+  args: { token: v.string() },
+  handler: async (ctx, { token }) => {
+    const device = await deviceOf(ctx, token);
+    const mine = await ctx.db.query("submissions").withIndex("by_device", (q) => q.eq("deviceId", device._id)).order("desc").take(RECENT_MAX);
+    return recentOf(mine);
   },
 });
 

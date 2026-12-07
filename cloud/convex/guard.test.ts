@@ -19,7 +19,7 @@ function publicFunctions(file: string): Map<string, string> {
 
 test("every function the companion may call checks its secret before it touches a table", () => {
   const fns = publicFunctions("companion.ts");
-  expect([...fns.keys()].sort()).toEqual(["appendFactory", "heartbeat", "phones", "replaceReading", "replaceWeeks", "settleAnswer", "startPairing", "takeAnswers", "testNotification", "unpair"]);
+  expect([...fns.keys()].sort()).toEqual(["appendFactory", "heartbeat", "phones", "replaceReading", "replaceWeeks", "settleAnswer", "settleSubmission", "startPairing", "takeAnswers", "takeSubmissions", "testNotification", "unpair"]);
   for (const [name, body] of fns) {
     expect(body, name).toMatch(/args: \{\s*secret: v\.string\(\)/);
     const check = body.indexOf("await requireCompanion(secret)");
@@ -33,7 +33,7 @@ test("every function the companion may call checks its secret before it touches 
 
 test("every function a phone may call but `pair` checks its token before it touches a table", () => {
   const fns = publicFunctions("phone.ts");
-  expect([...fns.keys()].sort()).toEqual(["inbox", "pair", "reading", "submitAnswer", "subscribe", "weeks"]);
+  expect([...fns.keys()].sort()).toEqual(["inbox", "pair", "reading", "submissions", "submitAnswer", "submitTask", "subscribe", "weeks"]);
   for (const [name, body] of fns) {
     if (name === "pair") continue;
     expect(body, name).toMatch(/args: \{\s*token: v\.string\(\)/);
@@ -58,6 +58,45 @@ test("replaceWeeks refuses a payload that is not exactly the weeks' figures befo
   expect(body.indexOf("weeksViolation(")).toBeLessThan(body.indexOf("ctx.db.insert"));
   expect(body.indexOf("conforms(weeksPayload")).toBeLessThan(body.indexOf("ctx.db."));
   expect(body).toContain("ctx.db.replace");
+});
+
+test("submitTask judges a task before it stores one, stores it waiting, and only ever inserts", () => {
+  const body = publicFunctions("phone.ts").get("submitTask")!;
+  expect(body.indexOf("judgeTask(")).toBeGreaterThan(-1);
+  expect(body.indexOf("judgeTask(")).toBeLessThan(body.indexOf("ctx.db.insert"));
+  // The allow-list is the one the companion sent in the summary: never one the phone passes.
+  expect(body).not.toMatch(/args: \{[^}]*allowlist/);
+  expect(body).toContain('.withIndex("by_requestId"');
+  expect(body).toContain('status: "pending"');
+  expect(body).not.toMatch(/ctx\.db\.(patch|replace|delete)/);
+  expect(body).not.toMatch(/ctx\.scheduler/);
+});
+
+test("a phone's own list never names the words, and reads only its own device's rows", () => {
+  const body = publicFunctions("phone.ts").get("submissions")!;
+  expect(body).not.toMatch(/words/);
+  expect(body).toContain('.withIndex("by_device"');
+  expect(body).toContain("device._id");
+  expect(body).toContain("recentOf(");
+  expect(body).not.toMatch(/ctx\.db\.(insert|patch|replace|delete)/);
+});
+
+test("settleSubmission validates before it writes, settles only a waiting row, and the one write that settles also erases the words", () => {
+  const body = publicFunctions("companion.ts").get("settleSubmission")!;
+  expect(body.indexOf("settleViolation(")).toBeGreaterThan(-1);
+  expect(body.indexOf("settleViolation(")).toBeLessThan(body.indexOf("ctx.db.patch"));
+  expect(body).toMatch(/status !== "pending"\) return \{ settled: false \}/);
+  expect(body.match(/ctx\.db\.patch/g)).toHaveLength(1);
+  expect(body).toMatch(/ctx\.db\.patch\([^)]*words: ""/);
+  expect(body).not.toMatch(/ctx\.db\.(insert|replace|delete)/);
+});
+
+test("takeSubmissions only reads, and only the waiting ones", () => {
+  const body = publicFunctions("companion.ts").get("takeSubmissions")!;
+  expect(body).toContain('.withIndex("by_status"');
+  expect(body).toContain('q.eq("status", "pending")');
+  expect(body).toContain("takeOf(");
+  expect(body).not.toMatch(/ctx\.db\.(insert|patch|replace|delete)/);
 });
 
 test("a phone can't pair another phone, and the companion's functions aren't in the phone's file", () => {

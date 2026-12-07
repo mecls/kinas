@@ -11,6 +11,7 @@ import { eventsViolation } from "./lib/factory.ts";
 import { weeksPayload, weeksViolation } from "./lib/weeks.ts";
 import { CAPS, capsViolation, conforms, summary } from "./lib/summary.ts";
 import { diffWaiting, splitKey } from "./lib/waiting.ts";
+import { TAKE_MAX, settleViolation, takeOf } from "./lib/submissions.ts";
 
 export async function requireCompanion(secret: string): Promise<void> {
   if (!(await companionOk(secret, process.env.COMPANION_SECRET_SHA256))) throw new ConvexError("refused");
@@ -96,6 +97,41 @@ export const settleAnswer = mutation({
       if (a.status !== "pending") return { settled: false };
       await ctx.db.patch(a._id, { status: outcome, settledAt: at });
     }
+    return { settled: true };
+  },
+});
+
+/** The tasks phones have typed that the companion has yet to take: oldest first, at most 20, each with its words. */
+export const takeSubmissions = query({
+  args: { secret: v.string() },
+  handler: async (ctx, { secret }) => {
+    await requireCompanion(secret);
+    const pending = await ctx.db.query("submissions").withIndex("by_status", (q) => q.eq("status", "pending")).order("asc").take(TAKE_MAX * 5);
+    return takeOf(pending, Date.now());
+  },
+});
+
+/**
+ * What became of a submission, and the end of its words: only a waiting row settles, and the same write sets `words` to the
+ * empty string. A later echo of an earlier call changes nothing.
+ */
+export const settleSubmission = mutation({
+  args: {
+    secret: v.string(),
+    requestId: v.string(),
+    outcome: v.union(v.literal("created"), v.literal("already"), v.literal("refused"), v.literal("expired")),
+    at: v.number(),
+    task: v.optional(v.string()),
+    reason: v.optional(v.string()),
+    why: v.optional(v.string()),
+  },
+  handler: async (ctx, { secret, requestId, outcome, at, task, reason, why }) => {
+    await requireCompanion(secret);
+    const wrong = settleViolation({ outcome, at, task, reason, why });
+    if (wrong) throw new ConvexError(`refused: ${wrong}`);
+    const s = await ctx.db.query("submissions").withIndex("by_requestId", (q) => q.eq("requestId", requestId)).unique();
+    if (!s || s.status !== "pending") return { settled: false };
+    await ctx.db.patch(s._id, { status: outcome, settledAt: at, words: "", ...(task !== undefined ? { task } : {}), ...(reason !== undefined ? { reason } : {}), ...(why !== undefined ? { why } : {}) });
     return { settled: true };
   },
 });

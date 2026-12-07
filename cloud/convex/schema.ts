@@ -43,6 +43,26 @@ export default defineSchema({
     .index("by_key", ["key"])
     .index("by_device", ["deviceId", "submittedAt"])
     .index("by_status", ["status", "submittedAt"]),
+  /**
+   * A task typed on a phone (Hermes and Pi, slice 8). `words` are the captain's own text and sit here only until the companion
+   * settles the submission: `settleSubmission` sets them to "". The row then keeps the request id, project, outcome, card id,
+   * reason and times, never the words. Never deleted (answers' rows go with their item; a submission has none).
+   */
+  submissions: defineTable({
+    requestId: v.string(),
+    deviceId: v.id("devices"),
+    project: v.string(),
+    words: v.string(),
+    submittedAt: v.number(),
+    status: v.union(v.literal("pending"), v.literal("created"), v.literal("already"), v.literal("refused"), v.literal("expired")),
+    task: v.optional(v.string()),
+    reason: v.optional(v.string()),
+    why: v.optional(v.string()),
+    settledAt: v.optional(v.number()),
+  })
+    .index("by_requestId", ["requestId"])
+    .index("by_status", ["status", "submittedAt"])
+    .index("by_device", ["deviceId", "submittedAt"]),
   /** A paired phone. Remove deletes the row: the one delete, of a credential and not a record. */
   devices: defineTable({
     name: v.string(),

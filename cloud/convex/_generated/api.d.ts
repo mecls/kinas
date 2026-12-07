@@ -14,6 +14,7 @@ import type * as lib_answers from "../lib/answers.js";
 import type * as lib_auth from "../lib/auth.js";
 import type * as lib_factory from "../lib/factory.js";
 import type * as lib_push from "../lib/push.js";
+import type * as lib_submissions from "../lib/submissions.js";
 import type * as lib_summary from "../lib/summary.js";
 import type * as lib_waiting from "../lib/waiting.js";
 import type * as lib_weeks from "../lib/weeks.js";
@@ -34,6 +35,7 @@ declare const fullApi: ApiFromModules<{
   "lib/auth": typeof lib_auth;
   "lib/factory": typeof lib_factory;
   "lib/push": typeof lib_push;
+  "lib/submissions": typeof lib_submissions;
   "lib/summary": typeof lib_summary;
   "lib/waiting": typeof lib_waiting;
   "lib/weeks": typeof lib_weeks;

@@ -114,7 +114,7 @@ pub(crate) enum Request {
     WorkerLog { task: String, after: Option<u64> },
     /// The captain's Approve of a ready pull request on the Hermes engine (ADR 0036). The kind (`approve`) and the origin (`mac`)
     /// are fixed words on the wire, never parameters. `request_id` makes a resend after a lost reply the same request.
-    Decide { task: String, key: String, request_id: String },
+    Decide(DecideBody),
     /// A reading on the VPS now (Refresh readings), before the bundle that carries it.
     Refresh,
     /// Herdr's view of `default` and its focused pane's foreground, read now (slice 3): the chrome and an order's pane.
@@ -154,6 +154,24 @@ pub(crate) enum Request {
     },
 }
 
+/// The body of an Approve on the wire. `kind` and `from` are fixed words, not fields a caller can set: the only way to make
+/// one is `Request::decide`.
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct DecideBody {
+    task: String,
+    key: String,
+    kind: &'static str,
+    request_id: String,
+    from: &'static str,
+}
+
+impl Request {
+    /// The captain's Approve of a ready pull request (ADR 0036), from this Mac.
+    pub(crate) fn decide(task: String, key: String, request_id: String) -> Request {
+        Request::Decide(DecideBody { task, key, kind: "approve", request_id, from: "mac" })
+    }
+}
+
 /// Where an answer was given: this Mac through the door; the phone's come through the cloud store (slice 10).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -185,7 +203,7 @@ impl Request {
             Request::Bundle { .. } => "bundle",
             Request::Reading { .. } => "reading",
             Request::WorkerLog { .. } => "worker-log",
-            Request::Decide { .. } => "decide",
+            Request::Decide(_) => "decide",
             Request::Refresh => "refresh",
             Request::View => "view",
             Request::LaunchFirstMate => "launch-first-mate",
@@ -422,7 +440,7 @@ mod tests {
     #[test]
     fn a_decide_request_is_exactly_the_companion_s_shape() {
         let key = format!("ready-{}", "0123456789abcdef0123456789abcdef01234567");
-        let r = Request::Decide { task: "t_0a1b2c3d".into(), key: key.clone(), request_id: "mac-1796590000000-0a1b2c3d".into() };
+        let r = Request::decide("t_0a1b2c3d".into(), key.clone(), "mac-1796590000000-0a1b2c3d".into());
         assert_eq!(
             serde_json::to_string(&r).unwrap(),
             r#"{"verb":"decide","task":"t_0a1b2c3d","key":"ready-0123456789abcdef0123456789abcdef01234567","kind":"approve","request_id":"mac-1796590000000-0a1b2c3d","from":"mac"}"#

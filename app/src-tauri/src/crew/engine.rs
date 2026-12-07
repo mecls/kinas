@@ -151,31 +151,104 @@ pub struct EngineDecision {
     pub why: Option<String>,
 }
 
+/// A decision key of a ready pull request: `ready-` and the 40 lowercase hex digits of the commit it was tested at, exactly.
+pub(crate) fn decision_key(key: &str) -> bool {
+    key.strip_prefix("ready-").is_some_and(|hex| hex.len() == 40 && hex.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+}
+
+/// What must hold before any call: a card id, a decision key, then the Hermes engine and its address. Returns the address.
+pub(crate) fn before_the_decision(conn: &Connection, org: &str, task: &str, key: &str) -> Result<(String, String), CrewError> {
+    if !card_id(task) || !decision_key(key) {
+        return Err(refuse("bad_task", "That is not a decision of the Hermes engine"));
+    }
+    if engine_of(conn, org) != Engine::Hermes {
+        return Err(refuse("engine_not_ready", "The Hermes engine isn't the engine in use"));
+    }
+    crate::place::engine_place(conn, org).ok_or_else(|| refuse("no_engine_address", crate::readers::crew::engine::NO_ADDRESS))
+}
+
+/// A request id for one call: `mac-<unix ms>-<8 lowercase hex>`, the hex from the random tail of a v7 UUID. A resend of
+/// the same call is not made here: each call is a new id.
+pub(crate) fn new_request_id() -> String {
+    let random = uuid::Uuid::now_v7().simple().to_string();
+    format!("mac-{}-{}", crate::store::now_ms(), &random[random.len() - 8..])
+}
+
+const MAX_WHY: usize = 240;
+const MAX_REASON: usize = 40;
+
+/// The door's answer to `decide`, strictly: exactly `{ v: 1, engine: "hermes", outcome }` with a `reason` exactly when the
+/// outcome is `refused` and a `why` for everything but `delivered`. Anything else is the one fixed line.
+pub(crate) fn read_decision(reply: Result<serde_json::Value, Unreachable>, label: &str) -> Result<EngineDecision, CrewError> {
+    let value = reply.map_err(|why| match why {
+        // An old companion, or a machine that is not the engine, refuses with exit 2.
+        Unreachable::CompanionRefused => refuse("not_hermes", NOT_HERMES),
+        other => refuse("unreachable", other.words(label)),
+    })?;
+    let not_ours = || refuse("not_hermes", NOT_HERMES);
+    let serde_json::Value::Object(o) = value else { return Err(not_ours()) };
+    if o.keys().any(|k| !matches!(k.as_str(), "v" | "engine" | "outcome" | "reason" | "why")) {
+        return Err(not_ours());
+    }
+    if o.get("v").and_then(serde_json::Value::as_u64) != Some(1) || o.get("engine").and_then(serde_json::Value::as_str) != Some("hermes") {
+        return Err(not_ours());
+    }
+    let outcome = match o.get("outcome").and_then(serde_json::Value::as_str) {
+        Some("delivered") => DecideOutcome::Delivered,
+        Some("already") => DecideOutcome::Already,
+        Some("not_open") => DecideOutcome::NotOpen,
+        Some("refused") => DecideOutcome::Refused,
+        _ => return Err(not_ours()),
+    };
+    let text = |key: &str| -> Result<Option<&str>, CrewError> {
+        match o.get(key) {
+            None => Ok(None),
+            Some(serde_json::Value::String(s)) => Ok(Some(s.as_str())),
+            Some(_) => Err(not_ours()),
+        }
+    };
+    let (reason, why) = (text("reason")?, text("why")?);
+    let reason_ok = |r: &str| (1..=MAX_REASON).contains(&r.len()) && r.bytes().all(|b| b.is_ascii_lowercase() || b == b'-');
+    match (outcome, reason, why) {
+        (DecideOutcome::Delivered, None, None) => {}
+        (DecideOutcome::Already | DecideOutcome::NotOpen, None, Some(_)) => {}
+        (DecideOutcome::Refused, Some(r), Some(_)) if reason_ok(r) => {}
+        _ => return Err(not_ours()),
+    }
+    Ok(EngineDecision { outcome, reason: reason.map(str::to_string), why: why.map(|w| w.chars().take(MAX_WHY).collect()) })
+}
+
 impl EngineDecision {
-    /// Whether the crew's pages should read again.
+    /// Whether the crew's pages should read again: something was delivered, or was already.
     pub(crate) fn changes_the_crew(&self) -> bool {
-        false
+        matches!(self.outcome, DecideOutcome::Delivered | DecideOutcome::Already)
     }
 }
 
-/// A decision key of a ready pull request: `ready-` and the 40 hex digits of the commit it was tested at.
-pub(crate) fn decision_key(_key: &str) -> bool {
-    true
-}
-
-/// What must hold before any call.
-pub(crate) fn before_the_decision(_conn: &Connection, _org: &str, _task: &str, _key: &str) -> Result<(String, String), CrewError> {
-    Ok((String::new(), String::new()))
-}
-
-/// A request id for one call: `mac-<unix ms>-<8 lowercase hex>`.
-pub(crate) fn new_request_id() -> String {
-    String::new()
-}
-
-/// The door's answer to `decide`, strictly.
-pub(crate) fn read_decision(_reply: Result<serde_json::Value, Unreachable>, _label: &str) -> Result<EngineDecision, CrewError> {
-    Ok(EngineDecision { outcome: DecideOutcome::Delivered, reason: None, why: None })
+/// The captain's Approve of a ready pull request on the Hermes engine (ADR 0036). Approve only: an answer and a deny come
+/// with their own slices. The request id is made here, per call; the store's guard is not held across the door (ADR 0005).
+#[tauri::command]
+pub async fn crew_decide(app: AppHandle, task: String, key: String) -> Result<EngineDecision, CrewError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (target, label) = {
+            let store = app.state::<Store>();
+            let conn = store.conn();
+            before_the_decision(&conn, store.org_id(), &task, &key)?
+        };
+        let data_dir = app.state::<ReaderControl>().data_dir().to_path_buf();
+        let started = std::time::Instant::now();
+        let reply = remote::call(&target, &data_dir, &Request::decide(task, key, new_request_id()));
+        let decision = read_decision(reply, &label)?;
+        if decision.changes_the_crew() {
+            use tauri::Emitter;
+            let _ = app.emit(crate::readers::runtime::CREW_CHANGED, ());
+            crate::tray::refresh(&app);
+        }
+        log::info!("crew: approve {:?} in {} ms", decision.outcome, started.elapsed().as_millis());
+        Ok(decision)
+    })
+    .await
+    .map_err(|e| CrewError::internal(format!("the approval did not finish: {e}")))?
 }
 
 #[cfg(test)]

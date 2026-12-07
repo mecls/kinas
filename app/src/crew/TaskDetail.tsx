@@ -8,6 +8,7 @@ import { BADGE_OF, lanesOf, localMovedLine, reviewLine, shortCommit, worktreeLin
 import { bareHead, checksOf, detailFailure, detailFor, prDetail, settingsLine, timelineOf, worktreeWord } from "./detail.ts";
 import { ageText, answeredText, copiedText, replyText } from "./inbox.ts";
 import { EnginePanelBody } from "./EngineParts.tsx";
+import { approveOff } from "./engine.ts";
 import { useWorkerFeed } from "./useWorkerFeed.ts";
 
 // The right panel's second occupant (build spec §4 Task detail; mockup task-detail.html): what Firstmate reports about
@@ -85,10 +86,13 @@ export function TaskDetail({
   const worktree = shown ? worktreeWord(shown) : null;
   /** The footer acts on the newest open decision — of the task selected, never of the one shown before it. */
   const decision = view.current && shown && !gone ? (shown.decisions[0] ?? null) : null;
+  // The Hermes engine's ready decision may be off: the engine's facts say why (tests, security, sandbox), and the companion refuses the same again.
+  const approveBlocked = decision && shown?.engine ? approveOff(shown.engine) : null;
   const act = (action: "approve" | "answer" | "deny") => {
     if (!decision) return;
-    if (action === "approve") onApprove(decision.task_id, decision.key);
-    else onOpenBox(decision.task_id, decision.key, action);
+    if (action === "approve") {
+      if (approveBlocked === null) onApprove(decision.task_id, decision.key);
+    } else onOpenBox(decision.task_id, decision.key, action);
   };
   // A, R and D while the panel holds focus, as on a focused inbox item (keymap.md).
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
@@ -261,7 +265,7 @@ export function TaskDetail({
           <Button hint="R" onClick={() => act("answer")}>
             Answer
           </Button>
-          <Button kind="primary" hint="A" onClick={() => act("approve")}>
+          <Button kind="primary" hint="A" disabled={approveBlocked !== null} onClick={() => act("approve")}>
             Approve
           </Button>
         </PanelFooter>

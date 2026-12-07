@@ -8,6 +8,7 @@ import {
   NOT_SENT,
   crewErrorCode,
   crewErrorOf,
+  decideCrew,
   focusCrewPane,
   getUiPrefs,
   herdrFocusWorkspace,
@@ -54,6 +55,7 @@ import { HomePage } from "./pages/Home.tsx";
 import { InboxPage, type AnswerKind, type InboxBox } from "./pages/Inbox.tsx";
 import { TaskDetail } from "./crew/TaskDetail.tsx";
 import { taskHidden } from "./crew/detail.ts";
+import { decideDone, decideNotice } from "./crew/engine.ts";
 import { sentDone, sentNotice } from "./crew/inbox.ts";
 import { useCrew } from "./crew/useCrew.ts";
 import { useMachine } from "./shell/useMachine.ts";
@@ -571,6 +573,21 @@ export function App() {
   // whether the box is done with: the line copied, or the note's question answered or no longer waiting.
   const answer = useCallback(
     async (task: string, key: string, kind: AnswerKind, text: string): Promise<boolean> => {
+      // The captain's Approve on the Hermes engine (PRD §3.4, ADR 0036): one typed request to the engine's companion, which merges only the commit
+      // that was tested and says in its own sentence why not. Everything else about an answer is still Firstmate's.
+      if (kind === "approve" && crew?.engine != null) {
+        try {
+          const decided = await decideCrew(task, key);
+          const n = decideNotice(decided);
+          say(n.text, n.error ? "error" : undefined);
+          return decideDone(decided);
+        } catch (e) {
+          say(crewErrorOf(e), "error");
+          return false;
+        } finally {
+          reloadCrew();
+        }
+      }
       try {
         const result = await answerCrew(task, key, kind, text);
         if (result.sent) {
@@ -591,7 +608,7 @@ export function App() {
         reloadCrew();
       }
     },
-    [goTo, say, reloadCrew],
+    [crew, goTo, say, reloadCrew],
   );
   // Add to crew (§11.3; ADR 0017): Rust starts the first mate with the sentence, or — it was running — puts the sentence
   // on the clipboard; either way the Work page shows with the terminal holding the keys. A refusal says why.

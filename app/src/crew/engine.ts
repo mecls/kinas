@@ -1,4 +1,4 @@
-import type { CrewTask, EngineHeaderView, EngineTaskView, FeedLine } from "../api.ts";
+import type { CrewTask, EngineDecision, EngineHeaderView, EngineTaskView, FeedLine } from "../api.ts";
 
 // The Crew page's rules for the Hermes engine (DESIGN.md 1.15; PRD rules 3, 4, 7, 8, 9, 16, 17). Pure, so engine.test.ts holds
 // them. The lab decides every status word and Rust maps it; what is here only turns the engine's facts into the card's words.
@@ -59,7 +59,26 @@ export function approveOff(e: EngineTaskView): string | null {
   if (e.tests.state === "failed") return "The tests failed.";
   if (e.tests.state !== "passed") return "There is no test result.";
   if (e.security.state === "failed") return "A security check failed.";
+  // The task's own sandbox was proven or it was not: "unknown" is not a yes (the merge gate in the companion refuses it too).
+  if (e.sandbox !== "bwrap") return "The worker's sandbox was not proven.";
   return null;
+}
+
+/** Whether the decision has left the Inbox: merged, already merged, or no longer the one on the card. A refusal keeps it, so the captain can try again. */
+export const decideDone = (d: EngineDecision): boolean => d.outcome !== "refused";
+
+/** The toast for an Approve on the Hermes engine: the companion's own sentence for a refusal, a short word for each other outcome. */
+export function decideNotice(d: EngineDecision): { text: string; error: boolean } {
+  switch (d.outcome) {
+    case "delivered":
+      return { text: "Merged", error: false };
+    case "already":
+      return { text: "Already merged", error: false };
+    case "not_open":
+      return { text: "That changed since you looked: look at it again before approving", error: true };
+    case "refused":
+      return { text: d.why ? `Not merged: ${d.why}` : "Not merged", error: true };
+  }
 }
 
 export const kindTag = (e: EngineTaskView): "local" | "cloud" => e.model_kind;

@@ -977,3 +977,12 @@ export interface WorkerLog {
   skipped: number;
 }
 export const getWorkerLog = (task: string, after: number | null) => invoke<WorkerLog>("crew_worker_log", { task, after });
+
+/** What the Hermes engine's companion answered to an Approve (`crew_decide`; ADR 0036): merged, already merged, no longer the decision on the card, or refused with its reason and sentence. */
+export interface EngineDecision {
+  outcome: "delivered" | "already" | "not_open" | "refused";
+  reason: string | null;
+  why: string | null;
+}
+/** The captain's Approve for a Hermes task: the decision's key names the commit that was tested, and nothing is merged unless it still is that commit. */
+export const decideCrew = (task: string, key: string) => invoke<EngineDecision>("crew_decide", { task, key });

@@ -1,6 +1,6 @@
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import type { CrewDecision, CrewSnapshot, SentAnswer } from "../api.ts";
-import { ageText, answeredText, copiedText, heldLine, inboxGroups, reconcileRows, replyText, sentDone, sentNotice, titleOf } from "./inbox.ts";
+import { ageText, answeredText, approveOffFor, copiedText, heldLine, inboxGroups, reconcileRows, replyText, sentDone, sentNotice, titleOf } from "./inbox.ts";
 
 // The Inbox's words (build spec §4 Inbox page): groups in Rust's order, held tasks apart, the Copied line, the age.
 
@@ -97,4 +97,35 @@ test("the box closes once the question has its answer, and stays for a resend wh
   expect(sentDone("already")).toBe(true);
   expect(sentDone("not_open")).toBe(true);
   expect(sentDone("unreachable")).toBe(false);
+});
+
+
+// Slice 6: the Inbox's ready item on the Hermes engine has Approve off, with the engine's reason, until the work can be merged.
+describe("why Approve is off for an Inbox item", () => {
+  const SHA = "a".repeat(40);
+  const engine = (over: Record<string, unknown> = {}) => ({
+    lab_word: "ready", lane: "pi-local", model_kind: "local", queue_position: null, wait_estimate_s: null, tests: { state: "passed", passed: 3, failed: 0 },
+    security: { state: "passed", findings: 0 }, advisory: "none", corrections: 0, escalation: null, tokens: { in: null, out: null, source: "unknown" },
+    last_activity_at: null, model: null, harness: null, sandbox: "bwrap", worktree: null, activity: null, run_status: null, ...over,
+  });
+  const snap = (eng: unknown) => ({ tasks: [{ id: "t_0a1b2c3d", engine: eng }, { id: "t-9c2e" }], decisions: [], reconcile: [] }) as unknown as CrewSnapshot;
+  const ready = (task = "t_0a1b2c3d", key = `ready-${SHA}`) => decision(key, "needs-decision", { task_id: task });
+
+  test("a ready item whose task can be merged has Approve on", () => {
+    expect(approveOffFor(snap(engine()), ready())).toBeNull();
+  });
+
+  test("each reason the engine's facts give is said, tests first, then security, then the sandbox", () => {
+    expect(approveOffFor(snap(engine({ tests: { state: "not-run", passed: null, failed: null } })), ready())).toBe("The tests were not run.");
+    expect(approveOffFor(snap(engine({ tests: { state: "failed", passed: 1, failed: 1 } })), ready())).toBe("The tests failed.");
+    expect(approveOffFor(snap(engine({ security: { state: "failed", findings: 2 } })), ready())).toBe("A security check failed.");
+    expect(approveOffFor(snap(engine({ sandbox: null })), ready())).toBe("The worker's sandbox was not proven.");
+  });
+
+  test("an item that is not a ready one, and a task that is not the engine's, have no reason: Approve is as it always was", () => {
+    expect(approveOffFor(snap(engine({ sandbox: null })), decision("57", "needs-decision", { task_id: "t_0a1b2c3d" }))).toBeNull();
+    expect(approveOffFor(snap(engine({ sandbox: null })), decision(`ready-${SHA}`, "needs-decision", { task_id: "t-9c2e" }))).toBeNull();
+    expect(approveOffFor(snap(engine({ sandbox: null })), decision(`ready-${SHA}`, "needs-decision", { task_id: "t_ffffffff" }))).toBeNull();
+    expect(approveOffFor(snap(null), ready())).toBeNull();
+  });
 });

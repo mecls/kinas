@@ -32,6 +32,7 @@ export function InboxItem({
   reply,
   compact = false,
   extra,
+  approveOff,
   onAnswerChange,
   onApprove,
   onAnswer,
@@ -65,6 +66,8 @@ export function InboxItem({
   compact?: boolean;
   /** One more action, before Deny (1.12: Open the PR on a held item): a text button with no key, click and Tab only. */
   extra?: { label: string; onClick: () => void };
+  /** Why Approve cannot be pressed yet (the Hermes engine: tests not run, a failed check, no proven sandbox): the button is off and the reason is said under the item. */
+  approveOff?: string | null;
   onAnswerChange?: (text: string) => void;
   onApprove: () => void;
   onAnswer: () => void;
@@ -126,6 +129,11 @@ export function InboxItem({
         {copied && <p className="ui-inbox-rec inbox-copied">{copied}</p>}
         {answered && <p className="ui-inbox-rec inbox-answered">{answered}</p>}
         {reply && <p className="ui-inbox-rec inbox-reply">{reply}</p>}
+        {approveOff && !answering && !answered && (
+          <p className="ui-inbox-rec inbox-approve-off" data-testid="inbox-approve-off">
+            Approve is off: {approveOff}
+          </p>
+        )}
       </div>
       {!answering && !answered && (
         <div className="ui-inbox-acts">
@@ -140,7 +148,7 @@ export function InboxItem({
           <Button hint={keys ? "R" : undefined} onClick={onAnswer}>
             Answer
           </Button>
-          <Button kind="primary" hint={keys ? "A" : approveHint} onClick={onApprove}>
+          <Button kind="primary" hint={keys ? "A" : approveHint} disabled={Boolean(approveOff)} onClick={onApprove}>
             {approveLabel}
           </Button>
         </div>

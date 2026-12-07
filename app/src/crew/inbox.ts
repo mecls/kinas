@@ -1,5 +1,6 @@
 import type { AnswerOutcome, CrewAnswered, CrewDecision, CrewSnapshot, SentAnswer } from "../api.ts";
 import { clock } from "./detail.ts";
+import { approveOff } from "./engine.ts";
 
 // The Inbox's words (build spec §4 Inbox page; DESIGN.md 1.7; mockup inbox.html): pure, so inbox.test.ts holds them.
 
@@ -10,6 +11,16 @@ export interface InboxGroups {
   held: CrewDecision[];
   /** Information only (slice 9): never counted, never answered. */
   reconcile: string[];
+}
+
+/**
+ * Why Approve is off for a decision, or null: only for a ready decision of the Hermes engine (its key names the tested commit), and only by the
+ * engine's own facts for that task. The companion refuses the same things again at the moment of the merge; this is the captain seeing it first.
+ */
+export function approveOffFor(c: CrewSnapshot, d: CrewDecision): string | null {
+  if (!/^ready-[0-9a-f]{40}$/.test(d.key)) return null;
+  const engine = c.tasks.find((t) => t.id === d.task_id)?.engine;
+  return engine ? approveOff(engine) : null;
 }
 
 /** Rust sends the open decisions newest first; the groups keep that order. */

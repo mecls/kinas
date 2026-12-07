@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { CrewTask, EngineHeaderView, EngineTaskView } from "../api.ts";
-import { approveOff, correctionsText, escalationText, FEED_MAX, feedLabel, feedTime, hermesLine, mergeFeed, kindTag, ordinal, securityTag, testsTag, tokensText, waitText, WARN_DAYS } from "./engine.ts";
+import { approveOff, correctionsText, decideDone, decideNotice, escalationText, FEED_MAX, feedLabel, feedTime, hermesLine, mergeFeed, kindTag, ordinal, securityTag, testsTag, tokensText, waitText, WARN_DAYS } from "./engine.ts";
 
 // The Crew page's rules for the Hermes engine (DESIGN.md 1.15, PRD rules 3, 4, 7, 8, 9). The lab sends the word; these only say it.
 
@@ -63,8 +63,8 @@ describe("why Approve is off (a worker's word is never enough)", () => {
     expect(approveOff(view({ tests: { state: "passed", passed: 3, failed: 0 }, security: { state: "failed", findings: 1 } }))).toBe("A security check failed.");
   });
   test("passed tests and no failed check leave it on, flagged included (the captain sees the flag at Approve)", () => {
-    expect(approveOff(view({ tests: { state: "passed", passed: 3, failed: 0 }, security: { state: "flagged", findings: 1 } }))).toBeNull();
-    expect(approveOff(view({ tests: { state: "passed", passed: 3, failed: 0 } }))).toBeNull();
+    expect(approveOff(view({ sandbox: "bwrap", tests: { state: "passed", passed: 3, failed: 0 }, security: { state: "flagged", findings: 1 } }))).toBeNull();
+    expect(approveOff(view({ sandbox: "bwrap", tests: { state: "passed", passed: 3, failed: 0 } }))).toBeNull();
   });
 });
 
@@ -156,5 +156,27 @@ describe("the worker feed (DESIGN.md 1.15, the worker panel's activity)", () => 
     expect(feedLabel("prompt")).toBe("prompt");
     expect(feedTime(Date.UTC(2026, 11, 7, 9, 5, 7))).toMatch(/^\d{2}:\d{2}:\d{2}$/);
     expect(feedTime(Number.NaN)).toBe("--:--:--");
+  });
+});
+
+
+describe("what the Mac says of an Approve on the Hermes engine (Slice 6)", () => {
+  test("delivered says merged, already says so without alarm, and a refusal says why in the engine's own sentence", () => {
+    expect(decideNotice({ outcome: "delivered", reason: null, why: null })).toEqual({ text: "Merged", error: false });
+    expect(decideNotice({ outcome: "already", reason: null, why: "That was done already." })).toEqual({ text: "Already merged", error: false });
+    expect(decideNotice({ outcome: "not_open", reason: null, why: "The task changed after you looked at it." })).toEqual({ text: "That changed since you looked: look at it again before approving", error: true });
+    expect(decideNotice({ outcome: "refused", reason: "tests-not-run", why: "The tests were not run." })).toEqual({ text: "Not merged: The tests were not run.", error: true });
+    expect(decideNotice({ outcome: "refused", reason: "busy", why: "An approval for this task is already running." })).toEqual({ text: "Not merged: An approval for this task is already running.", error: true });
+  });
+
+  test("a decision is done once it is merged, already merged or no longer open; a refusal leaves it where it was", () => {
+    expect(decideDone({ outcome: "delivered", reason: null, why: null })).toBe(true);
+    expect(decideDone({ outcome: "already", reason: null, why: "x" })).toBe(true);
+    expect(decideDone({ outcome: "not_open", reason: null, why: "x" })).toBe(true);
+    expect(decideDone({ outcome: "refused", reason: "blocked", why: "x" })).toBe(false);
+  });
+
+  test("a refusal that arrives with no sentence is still said, never blank", () => {
+    expect(decideNotice({ outcome: "refused", reason: "blocked", why: null })).toEqual({ text: "Not merged", error: true });
   });
 });

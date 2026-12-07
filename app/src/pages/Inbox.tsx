@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { openCrewPr, type CrewDecision, type CrewSnapshot } from "../api.ts";
 import { fleetAsOf } from "../crew/board.ts";
-import { ageText, answeredText, copiedText, heldLine, inboxGroups, reconcileRows, replyText, titleOf } from "../crew/inbox.ts";
+import { ageText, answeredText, approveOffFor, copiedText, heldLine, inboxGroups, reconcileRows, replyText, titleOf } from "../crew/inbox.ts";
 import type { SeatedFolder } from "../shell/folders.ts";
 import { Dot, EmptyState, InboxItem, Section, SectionHeader, TitleRow } from "../ui/index.ts";
 import { inboxKey } from "../ui/inboxKeys.ts";
@@ -35,6 +35,7 @@ function Item({
   onText,
   onBox,
   onAnswer,
+  approveOff = null,
 }: {
   d: CrewDecision;
   held: boolean;
@@ -47,6 +48,8 @@ function Item({
   onText: (t: string) => void;
   onBox: (kind: InboxBox["kind"] | null) => void;
   onAnswer: (kind: AnswerKind, text: string) => void;
+  /** Why Approve is off for this item (the Hermes engine's facts), or null. */
+  approveOff?: string | null;
 }) {
   const folder = d.repo ? folders.find((f) => !f.removed && f.repo === d.repo) : undefined;
   const context = held ? (
@@ -60,8 +63,9 @@ function Item({
     const action = inboxKey(e, { boxOpen: box !== null, answered: d.answered !== null });
     if (!action) return;
     e.preventDefault();
-    if (action === "approve") onAnswer("approve", "");
-    else onBox(action);
+    if (action === "approve") {
+      if (approveOff === null) onAnswer("approve", "");
+    } else onBox(action);
   };
   return (
     <li className="inbox-item" data-task={d.task_id} data-key={d.key} data-verb={d.verb}>
@@ -82,6 +86,7 @@ function Item({
         reply={replyText(d.answered) ?? undefined}
         // 1.12: Open the PR on a held item that names one — a task id to Rust, never a URL; a refusal changes nothing here.
         extra={held && d.pr_number !== null ? { label: "Open the PR", onClick: () => void openCrewPr(d.task_id).catch(() => {}) } : undefined}
+        approveOff={approveOff}
         onApprove={() => onAnswer("approve", "")}
         onAnswer={() => onBox("answer")}
         onDeny={() => onBox("deny")}
@@ -175,6 +180,7 @@ export function InboxPage({
               onText={(text) => setBox((b) => (b ? { ...b, text } : b))}
               onBox={(kind) => setBox(kind ? { task: d.task_id, key: d.key, kind, text: open?.text ?? "" } : null)}
               onAnswer={(kind, text) => answer(d, kind, text)}
+              approveOff={approveOffFor(crew, d)}
             />
           );
         })}

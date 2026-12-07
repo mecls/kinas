@@ -27,7 +27,7 @@ const STATE_WAIT_MS = 1_500;
 const WHY_MAX = 200;
 
 export type MergeReason =
-  | "not-in-review" | "no-report" | "tests-not-run" | "tests-failed" | "security-failed" | "no-sandbox" | "no-pr" | "head-moved"
+  | "changed" | "not-in-review" | "no-report" | "tests-not-run" | "tests-failed" | "security-failed" | "no-sandbox" | "no-pr" | "head-moved"
   | "pr-closed" | "pr-draft" | "pr-fork" | "pr-base" | "checks-red" | "blocked" | "behind" | "conflicts" | "github-not-ready"
   | "no-token" | "github-refused" | "merged-card-open";
 
@@ -50,7 +50,11 @@ function theirWords(doc: unknown): string {
   return m === null ? "" : scrub(m.replace(/\s+/g, " ").trim()).slice(0, WHY_MAX);
 }
 
-export async function mergeReady(d: MergeDeps, task: string): Promise<MergeResult> {
+/**
+ * `head` is the commit the captain was looking at when they approved (the ready decision's key names it): the task as it is now must still be
+ * that commit, or nothing is asked of GitHub at all.
+ */
+export async function mergeReady(d: MergeDeps, task: string, head: string): Promise<MergeResult> {
   if (!validCardId(task)) return cannot("no-report", "That is not a task.");
   const shown = await d.kanban.run({ call: "show", id: task });
   if (!shown.ok || !("json" in shown)) return cannot("no-report", "The task could not be read.");
@@ -62,6 +66,7 @@ export async function mergeReady(d: MergeDeps, task: string): Promise<MergeResul
   const review = reviewOf(detail);
   if (review === null || review.meta === null) return cannot("no-report", "The worker's report is missing or was refused.");
   const { run, meta } = review;
+  if (!/^[0-9a-f]{40}$/.test(head) || meta.head_sha !== head) return cannot("changed", "The task changed after you looked at it.");
   if (meta.tests.state === "not-run") return cannot("tests-not-run", "The tests were not run.");
   if (meta.tests.state !== "passed") return cannot("tests-failed", "The tests failed.");
   if (meta.security.state === "failed" || meta.security.state === "not-run") return cannot("security-failed", "A security check failed or did not run.");

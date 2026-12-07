@@ -20,6 +20,8 @@ export type Request =
   | { verb: "reading"; cursor: Cursor | null }
   // A task's feed from the runner (ADR 0034): `after` is the count of lines the Mac already holds; null is a first read.
   | { verb: "worker-log"; task: string; after: number | null }
+  // Slice 6 (ADR 0036): the captain's Approve for the Hermes engine. An answer and a deny join with Slices 8 and 9; until then no other `kind` is accepted.
+  | { verb: "decide"; task: string; key: string; kind: "approve"; request_id: string; from: "mac" }
   | { verb: "refresh" }
   | { verb: "view" }
   | { verb: "launch-first-mate" }
@@ -119,6 +121,16 @@ export function validate(input: unknown): Validated {
       if (!validCardId(input.task)) return { refused: "task is not a card id" };
       if (input.after !== null && !count(input.after)) return { refused: "after is a count of lines or null" };
       return { verb: "worker-log", task: input.task, after: input.after };
+    }
+    case "decide": {
+      const extra = onlyKeys(input, ["verb", "task", "key", "kind", "request_id", "from"]);
+      if (extra) return { refused: extra };
+      if (!validCardId(input.task)) return { refused: "task is not a card id" };
+      if (!decisionKey(input.key)) return { refused: "key is not a decision key" };
+      if (input.kind !== "approve") return { refused: "kind is not one this companion delivers" };
+      if (!requestId(input.request_id)) return { refused: "request_id is not a request id" };
+      if (input.from !== "mac") return { refused: "from is not mac" };
+      return { verb: "decide", task: input.task, key: input.key, kind: "approve", request_id: input.request_id, from: "mac" };
     }
     case "focus-report": {
       const extra = onlyKeys(input, ["verb", "spans"]);

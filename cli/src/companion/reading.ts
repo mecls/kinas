@@ -49,6 +49,9 @@ const DAY = 86_400_000;
 const cacheKey = (c: KanbanCard) => `${c.status}|${c.started_at}|${c.completed_at}`;
 const always = (c: KanbanCard) => c.status === "running" || (c.assignee === "cto" && (c.status === "ready" || c.status === "blocked"));
 
+/** The ready decision's key: it names the commit that was tested, so an Approve given against an older view is a different key (`not_open`), never a merge of something newer. */
+export const readyKey = (m: Pick<RunnerMetadata, "head_sha">): string => `ready-${m.head_sha}`;
+
 /** The newest run that carries a report, and the report if the contract accepts it; `meta` is null for a report it refused. */
 export function reviewOf(d: KanbanDetail): { run: KanbanRun; meta: RunnerMetadata | null } | null {
   for (const r of [...d.runs].sort((a, b) => b.id - a.id)) {
@@ -145,7 +148,7 @@ export async function buildReading(d: EngineReadDeps): Promise<BuildResult> {
 
     const block: Block | null = latestBlock(detail);
     if (block) decisions.push({ task: card.id, key: block.key, kind: "question", summary: cap(d.scrub(block.reason), 2000) || "A worker has a question", opened_at: block.at });
-    else if (word === "ready") decisions.push({ task: card.id, key: "ready", kind: "ready-to-merge", summary: "A pull request is ready to merge", opened_at: meta?.ended_at ?? card.completed_at ?? now });
+    else if (word === "ready") decisions.push({ task: card.id, key: meta ? readyKey(meta) : "ready", kind: "ready-to-merge", summary: "A pull request is ready to merge", opened_at: meta?.ended_at ?? card.completed_at ?? now });
     else if (word === "failed") decisions.push({ task: card.id, key: "failed", kind: "failed-needs-you", summary: "A task failed and needs you", opened_at: meta?.ended_at ?? card.completed_at ?? now });
 
     for (const e of detail.events) {

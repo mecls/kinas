@@ -11,6 +11,7 @@
 import { readFile } from "node:fs/promises";
 import { focusWorkspace, launchFirstMate, openWorkspace, viewNow } from "./actions.ts";
 import { answersForBundle, deliver } from "./answer.ts";
+import { decide } from "./decide.ts";
 import { detectEngine } from "./engine.ts";
 import { chunkSince } from "./factory.ts";
 import { recordSpans } from "./focus.ts";
@@ -18,6 +19,7 @@ import type { Cloud } from "./cloud.ts";
 import type { Firstmate } from "./firstmate.ts";
 import type { Herdr } from "./herdr.ts";
 import { install } from "./install.ts";
+import type { MergeDeps } from "./merge.ts";
 import { pairStart, phonesOf } from "./pair.ts";
 import type { Paths } from "./paths.ts";
 import { eventsAfter } from "./reading.ts";
@@ -51,6 +53,8 @@ export interface RpcDeps {
   cloud?: Cloud | null;
   /** The phone page's address, for the pairing link; absent when `companion.env` names none. */
   phoneUrl?: string | null;
+  /** What the Hermes engine's Approve needs: Kanban, GitHub's App and a pause. Absent on a machine that is not the Hermes engine. */
+  merge?: MergeDeps;
 }
 
 /** The first `major.minor.patch` in a version line (`herdr 0.9.5` → `0.9.5`), as the Mac's `tools::version_in`. */
@@ -103,6 +107,8 @@ async function answer(request: Request, deps: RpcDeps): Promise<RpcResult> {
       return reading(deps, request.cursor);
     case "worker-log":
       return workerLog(deps, request.task, request.after);
+    case "decide":
+      return decideNow(deps, request);
     case "refresh":
       try {
         await deps.readNow();
@@ -168,6 +174,20 @@ async function answer(request: Request, deps: RpcDeps): Promise<RpcResult> {
       const { verb: _, ...req } = request;
       return { reply: { v: RPC_VERSION, ...(await install(req, deps.setup)) }, exit: 0 };
     }
+  }
+}
+
+/** The captain's Approve (ADR 0036). Every outcome, a refusal included, is an answer with exit 0: the door drops a reply on any other. */
+async function decideNow(deps: RpcDeps, request: Extract<Request, { verb: "decide" }>): Promise<RpcResult> {
+  const engine = detectEngine(deps.paths);
+  if (engine !== "hermes") return { reply: { v: RPC_VERSION, error: "refused", why: `this machine is not the Hermes engine (${engine})` }, exit: 2 };
+  if (deps.merge === undefined) return { reply: { v: RPC_VERSION, error: "decide-unavailable" }, exit: 1 };
+  try {
+    const reply = await decide({ paths: deps.paths, merge: deps.merge, clock: deps.now, log: deps.log }, { task: request.task, key: request.key, kind: request.kind, requestId: request.request_id, from: request.from });
+    return { reply: { v: RPC_VERSION, engine: "hermes", ...reply }, exit: 0 };
+  } catch {
+    deps.log("companion: decide failed");
+    return { reply: { v: RPC_VERSION, error: "decide-failed" }, exit: 1 };
   }
 }
 

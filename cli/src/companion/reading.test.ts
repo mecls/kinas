@@ -72,7 +72,15 @@ describe("the reading is built from Kanban's own JSON, and validated by the cont
     expect(t.tests).toEqual({ state: "passed", passed: 12, failed: 0 });
     expect(t.pr).toEqual({ url: "https://github.com/example-owner/scratch-repo/pull/8", number: 8, checks_total: 0, checks_failed: 0 });
     expect(t.tokens).toEqual({ in: 100, out: 50, source: "reported" });
-    expect(r.reading.decisions.find((d) => d.task === "t_b2000002")).toMatchObject({ kind: "ready-to-merge", key: "ready" });
+    expect(r.reading.decisions.find((d) => d.task === "t_b2000002")).toMatchObject({ kind: "ready-to-merge", key: `ready-${goodMeta.head_sha}` });
+  });
+
+  test("the ready decision's key names the commit that was tested, so an Approve given against an older view is a different key", async () => {
+    const other = { ...goodMeta, head_sha: "f".repeat(40), tested_sha: "f".repeat(40) };
+    const r = await buildReading(deps({ kanban: fakeKanban({ list: listWith({ t_b2000002: { tenant: "scratch-repo" } }), show: { t_b2000002: withMeta(other) } }) }));
+    if (!r.ok) throw new Error(r.why);
+    expect(r.reading.decisions.find((d) => d.task === "t_b2000002")?.key).toBe(`ready-${"f".repeat(40)}`);
+    expect(`ready-${goodMeta.head_sha}`).not.toBe(`ready-${"f".repeat(40)}`);
   });
 
   test("a report that is refused by the contract is no report: the task is reviewing and its tests are unknown, never invented", async () => {

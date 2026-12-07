@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { parseReading } from "@kinas/engine-contract";
 import { fakeMachine, NO_FIRSTMATE } from "./fake-machine.ts";
 import { rpc } from "./rpc.ts";
+import { ID, SHA, completes, goodAnswers, merged, rig, show, meta } from "./merge.test-support.ts";
 import { validate } from "./validate.ts";
 
 const FIX = join(import.meta.dir, "..", "..", "..", "fixtures", "engine", "reading.full.synthetic.json");
@@ -92,7 +93,7 @@ describe("the request", () => {
     expect(validate({ verb: "reading", cursor: { epoch: "e1", offset: -1, events: 0 } })).toHaveProperty("refused");
   });
   test("a verb of a later slice is refused, not guessed at", () => {
-    for (const verb of ["submit-task", "decide", "models", "set-default-model", "set-allowlist", "set-engine", "token"]) expect(validate({ verb }), verb).toEqual({ refused: "unknown verb" });
+    for (const verb of ["submit-task", "models", "set-default-model", "set-allowlist", "set-engine", "token"]) expect(validate({ verb }), verb).toEqual({ refused: "unknown verb" });
   });
 });
 
@@ -169,5 +170,76 @@ describe("the worker-log verb", () => {
     const r = await ask(world({ firstmate: true }), { verb: "worker-log", task: TASK, after: null });
     expect(r.exit).toBe(2);
     expect(r.reply).toMatchObject({ error: "refused" });
+  });
+});
+
+
+describe("the decide verb (ADR 0036, Slice 6: Approve)", () => {
+  const KEY = `ready-${SHA}`;
+  const request = (over: Record<string, unknown> = {}) => ({ verb: "decide", task: ID, key: KEY, kind: "approve", request_id: "req-0001", from: "mac", ...over });
+  const withMerge = (w: ReturnType<typeof world>, opts: Parameters<typeof rig>[0] = {}) => {
+    const r = rig(opts);
+    return { w: { ...w, merge: r.deps }, r };
+  };
+
+  test("a request is exactly these fields, and only an approve", () => {
+    expect(validate(request())).toEqual({ verb: "decide", task: ID, key: KEY, kind: "approve", request_id: "req-0001", from: "mac" });
+    for (const bad of [
+      request({ extra: 1 }), request({ task: "not-a-card" }), request({ task: undefined }), request({ key: "" }), request({ key: "a/b" }), request({ key: 7 }),
+      request({ kind: "deny" }), request({ kind: "answer" }), request({ kind: "escalate" }), request({ kind: undefined }), request({ request_id: "../x" }), request({ request_id: "" }),
+      request({ from: "phone" }), request({ from: undefined }), request({ words: "yes" }),
+    ]) {
+      expect(validate(bad), JSON.stringify(bad)).toHaveProperty("refused");
+    }
+  });
+
+  test("a Hermes companion approves: delivered, through the door, and the reply says which engine answered", async () => {
+    const { w, r } = withMerge(world({ hermes: true }));
+    const out = await ask(w, request());
+    expect(out.exit).toBe(0);
+    expect(out.reply).toEqual({ v: 1, engine: "hermes", outcome: "delivered" });
+    expect(merged(r.g.seen).length).toBe(1);
+    expect(completes(r.calls).length).toBe(1);
+  });
+
+  test("a refusal is an answer with its reason and sentence, exit 0, so the door does not lose it", async () => {
+    const { w } = withMerge(world({ hermes: true }), { show: show({ meta: meta({ tests: { state: "not-run", passed: null, failed: null, command_id: "bun-test" } }) }) });
+    const out = await ask(w, request());
+    expect(out.exit).toBe(0);
+    expect(out.reply).toEqual({ v: 1, engine: "hermes", outcome: "refused", reason: "tests-not-run", why: "The tests were not run." });
+  });
+
+  test("a stale key is not_open, and the same request id twice is already", async () => {
+    const { w, r } = withMerge(world({ hermes: true }));
+    expect((await ask(w, request({ key: `ready-${"0".repeat(40)}` }))).reply).toMatchObject({ outcome: "not_open" });
+    expect((await ask(w, request())).reply).toMatchObject({ outcome: "delivered" });
+    const before = r.g.seen.length;
+    expect((await ask(w, request())).reply).toMatchObject({ outcome: "already" });
+    expect(r.g.seen.length).toBe(before);
+  });
+
+  test("a Firstmate companion, and a machine with neither engine, refuse it and touch nothing", async () => {
+    for (const opts of [{ firstmate: true }, {}]) {
+      const { w, r } = withMerge(world(opts));
+      const out = await ask(w, request());
+      expect(out.exit).toBe(2);
+      expect(out.reply).toMatchObject({ v: 1, error: "refused" });
+      expect(r.g.seen.length).toBe(0);
+      expect(r.calls.length).toBe(0);
+    }
+  });
+
+  test("a Hermes companion with no way to reach GitHub and Kanban says so and exits 1, never a silent success", async () => {
+    const out = await ask(world({ hermes: true }), request());
+    expect(out.exit).toBe(1);
+    expect(out.reply).toEqual({ v: 1, error: "decide-unavailable" });
+  });
+
+  test("a failure in the middle is an error reply, not a thrown door", async () => {
+    const { w, r } = withMerge(world({ hermes: true }));
+    r.deps.kanban = { async run() { throw new Error("boom"); } };
+    const out = await ask(w, request());
+    expect(out.exit).toBe(1);
+    expect(out.reply).toEqual({ v: 1, error: "decide-failed" });
   });
 });

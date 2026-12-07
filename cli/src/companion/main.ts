@@ -19,6 +19,7 @@ import { kanbanRunner } from "./kanban.ts";
 import { lastReading, loop, readOnce, type Deps } from "./run.ts";
 import type { SetupDeps } from "./setup.ts";
 import { tokenCommand } from "./engine-token.ts";
+import type { MergeDeps } from "./merge.ts";
 import { workerToken, type TokenDeps } from "./tokens.ts";
 import { answersMayFlow, REFUSED_EXIT, workerLaunch, type WorkerDeps } from "./worker.ts";
 
@@ -41,6 +42,21 @@ const executable = (path: string) => {
     return false;
   }
 };
+
+/**
+ * What the Hermes engine's Approve runs with (ADR 0036): its Kanban, the App's tokens, a pause. Only the Hermes engine has it; any other
+ * machine's `decide` is refused at the door before this is looked at.
+ */
+function mergeDeps(paths: Paths, log: (line: string) => void): MergeDeps | undefined {
+  if (detectEngine(paths) !== "hermes") return undefined;
+  const home = homedir();
+  return {
+    kanban: kanbanRunner({ bin: paths.hermes, hermesHome: paths.hermesHome, path: companionPath(home, executable) }, home),
+    github: tokenDeps(paths),
+    log,
+    sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+  };
+}
 
 /** What the workers' sandbox check reads (worker.ts): this machine, its login, Node's folder and the companion's PATH. */
 function workerDeps(paths: Paths): WorkerDeps {
@@ -173,7 +189,7 @@ export async function companion(args: string[]): Promise<number> {
     };
     const herdr = herdrAt(paths.herdr, SESSION, companionPath(homedir(), executable));
     const reader = runDeps(paths);
-    const deps = { paths, version: COMPANION_VERSION, herdrVersion: () => versionOf(paths.herdr), readNow, now: Date.now, herdr, setup: setupDeps(paths, herdr), fm: reader.fm, log: reader.log, cloud: reader.cloud?.cloud ?? null, phoneUrl: reader.cloud?.phoneUrl ?? null };
+    const deps = { paths, version: COMPANION_VERSION, herdrVersion: () => versionOf(paths.herdr), readNow, now: Date.now, herdr, setup: setupDeps(paths, herdr), fm: reader.fm, log: reader.log, cloud: reader.cloud?.cloud ?? null, phoneUrl: reader.cloud?.phoneUrl ?? null, merge: mergeDeps(paths, reader.log) };
     const { reply, exit } = await rpc(await readStdin(MAX_REQUEST_BYTES), deps);
     process.stdout.write(`${JSON.stringify(reply)}\n`);
     return exit;

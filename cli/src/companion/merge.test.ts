@@ -1,111 +1,15 @@
 import { describe, expect, test } from "bun:test";
-import { generateKeyPairSync } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { appDir, type Fetch } from "./github-app.ts";
-import type { Kanban, KanbanCall, KanbanResult } from "./kanban.ts";
-import { MERGE_PROOF_MAX_AGE_MS, mergeReady, type MergeDeps } from "./merge.ts";
+import { MERGE_PROOF_MAX_AGE_MS, mergeReady } from "./merge.ts";
+import { ID, NOW, REPO, RUN_START_S, SHA, TOKEN, appState, completes, goodAnswers, merged, meta, minted, prDoc, revoked, rig, show, type Answer, type Answers } from "./merge.test-support.ts";
 
 // Build spec §11.5 tests 15 and 15a (ADR 0040): a pull request is mergeable on the runner's own checks and only the captain's Approve merges it.
 // The conditions below are Kinas's, read fresh at the moment of the decision: the card's newest report, then GitHub's own account of the pull
 // request, with a token that is ended on every path. Hermes's review is not an input: the input type has no field for it (and a guard below
 // reads the source). Everything is made up: the repository, the App, the key, the token, the commit ids.
-
-const FIX = join(import.meta.dir, "..", "..", "..", "fixtures", "engine");
-const META = JSON.parse(readFileSync(join(FIX, "runner-metadata.ok.synthetic.json"), "utf8")) as Record<string, any>;
-const SHOW = JSON.parse(readFileSync(join(FIX, "kanban", "show.review.synthetic.json"), "utf8")) as Record<string, any>;
-const ID = SHOW.task.id as string;
-const REPO = "example-owner/scratch-repo";
-const SHA = META.head_sha as string;
-const TOKEN = "ghs_FAKEfakeFAKEfakeFAKE0123456789";
-const RUN_START_S = 1_796_590_000; // Kanban keeps seconds
-const NOW = RUN_START_S * 1000 + 3_600_000;
-const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
-const PEM = privateKey.export({ type: "pkcs1", format: "pem" }).toString();
-const uid = process.getuid!();
-
-function appState(): string {
-  const state = mkdtempSync(join(tmpdir(), "kinas-merge-"));
-  const dir = appDir({ state });
-  mkdirSync(dir);
-  writeFileSync(join(dir, "app.json"), '{"app_id": 424242}\n');
-  writeFileSync(join(dir, "key.pem"), PEM);
-  chmodSync(join(dir, "app.json"), 0o600);
-  chmodSync(join(dir, "key.pem"), 0o600);
-  chmodSync(dir, 0o700);
-  return state;
-}
-
-/** The card as `kanban show` prints it: status, and the newest run carrying the runner's report (the run's start in SECONDS, the report's times in ms). */
-function show(over: { status?: string; meta?: Record<string, any> | "none"; runStart?: number } = {}): unknown {
-  const doc = JSON.parse(JSON.stringify(SHOW)) as Record<string, any>;
-  doc.task.status = over.status ?? "review";
-  const run = doc.runs[1];
-  run.started_at = over.runStart ?? RUN_START_S;
-  run.ended_at = (over.runStart ?? RUN_START_S) + 500;
-  if (over.meta === "none") run.metadata = null;
-  else run.metadata = { ...META, ...(over.meta ?? {}) };
-  return doc;
-}
-const meta = (o: Record<string, any>): Record<string, any> => o;
-
-interface Seen { method: string; url: string; auth: string; body?: any }
-type Answer = { status: number; body?: unknown };
-type Answers = Record<string, Answer | Answer[] | (() => Answer)>;
-
-const prDoc = (over: Record<string, any> = {}) => ({
-  number: 8, state: "open", draft: false, merged: false, mergeable_state: "clean",
-  head: { sha: SHA, ref: "wt/task-0a1b", repo: { full_name: REPO } },
-  base: { ref: "main", repo: { full_name: REPO, default_branch: "main", allow_squash_merge: true, allow_merge_commit: true, allow_rebase_merge: true } },
-  ...over,
-});
-const goodAnswers = (over: Answers = {}): Answers => ({
-  [`GET https://api.github.com/repos/${REPO}/installation`]: { status: 200, body: { id: 77 } },
-  "POST https://api.github.com/app/installations/77/access_tokens": {
-    status: 201,
-    body: { token: TOKEN, expires_at: "2026-12-07T13:00:00Z", permissions: { contents: "write", pull_requests: "write", metadata: "read" }, repository_selection: "selected", repositories: [{ full_name: REPO }] },
-  },
-  [`GET https://api.github.com/repos/${REPO}/pulls/8`]: { status: 200, body: prDoc() },
-  [`PUT https://api.github.com/repos/${REPO}/pulls/8/merge`]: { status: 200, body: { merged: true, sha: "b".repeat(40) } },
-  "DELETE https://api.github.com/installation/token": { status: 204 },
-  ...over,
-});
-
-function github(answers: Answers): { fetch: Fetch; seen: Seen[] } {
-  const seen: Seen[] = [];
-  const fetch: Fetch = async (url, init) => {
-    seen.push({ method: init.method, url, auth: init.headers.Authorization ?? "", ...(init.body === undefined ? {} : { body: JSON.parse(init.body) }) });
-    const key = `${init.method} ${url}`;
-    let a = answers[key];
-    if (Array.isArray(a)) a = a.length > 1 ? a.shift()! : a[0]!;
-    if (typeof a === "function") a = a();
-    const r = (a as Answer | undefined) ?? { status: 599 };
-    if (r.status === 599) throw new Error("no answer");
-    return { status: r.status, text: async () => (r.body === undefined ? "" : JSON.stringify(r.body)) };
-  };
-  return { fetch, seen };
-}
-
-function rig(opts: { show?: unknown; answers?: Answers; completeFails?: boolean; state?: string } = {}) {
-  const g = github(opts.answers ?? goodAnswers());
-  const calls: KanbanCall[] = [];
-  const logs: string[] = [];
-  const kanban: Kanban = {
-    async run(c): Promise<KanbanResult> {
-      calls.push(c);
-      if (c.call === "show") return { ok: true, json: opts.show === undefined ? show() : opts.show };
-      if (c.call === "complete") return opts.completeFails ? { ok: false, why: "failed" } : { ok: true, text: "done" };
-      return { ok: false, why: "failed" };
-    },
-  };
-  const deps: MergeDeps = { kanban, github: { paths: { state: opts.state ?? appState() }, uid, fetch: g.fetch, now: () => NOW }, log: (l) => logs.push(l), sleep: async () => {} };
-  return { deps, g, calls, logs, run: () => mergeReady(deps, ID) };
-}
-const merged = (seen: Seen[]) => seen.filter((s) => s.method === "PUT" && s.url.endsWith("/merge"));
-const revoked = (seen: Seen[]) => seen.filter((s) => s.method === "DELETE" && s.url.endsWith("/installation/token"));
-const minted = (seen: Seen[]) => seen.filter((s) => s.method === "POST" && s.url.includes("/access_tokens"));
-const completes = (calls: KanbanCall[]) => calls.filter((c) => c.call === "complete");
 
 describe("a pull request that may be merged (test 15, AC-1, AC-4)", () => {
   test("merges once with a fresh token, pinned to the tested commit, ends the token, and completes the card", async () => {
@@ -209,17 +113,38 @@ describe("what the card's own report must say, before GitHub is asked anything",
     r.deps.kanban = { async run() { return { ok: false, why: "failed" }; } };
     expect(await r.run()).toMatchObject({ cannot: "no-report" });
     expect(r.g.seen.length).toBe(0);
-    const bad = await mergeReady(r.deps, "not-a-card");
+    const bad = await mergeReady(r.deps, "not-a-card", SHA);
     expect(bad).toMatchObject({ cannot: "no-report" });
   });
 
   test("a task id that is not a card id is refused before Kanban or GitHub is asked anything", async () => {
     const r = rig();
     for (const id of ["", "-x", "t_0A1B2C3D", "t_0a1b2c3d; ls", "../x"]) {
-      expect(await mergeReady(r.deps, id), id).toMatchObject({ cannot: "no-report" });
+      expect(await mergeReady(r.deps, id, SHA), id).toMatchObject({ cannot: "no-report" });
     }
     expect(r.calls.length).toBe(0);
     expect(r.g.seen.length).toBe(0);
+  });
+});
+
+describe("the commit the captain saw", () => {
+  test("a head other than the one the captain looked at is a changed task: nothing is minted, merged or completed, whatever the card says", async () => {
+    for (const looked of ["0".repeat(40), "e".repeat(40), SHA.replace(/.$/, "b")]) {
+      const r = rig();
+      expect(await r.run(looked), looked).toMatchObject({ cannot: "changed", why: expect.stringMatching(/changed/i) });
+      expect(r.g.seen.length).toBe(0);
+      expect(completes(r.calls).length).toBe(0);
+    }
+  });
+
+  test("the same card that fails on its tests says changed first when the head is stale, and its own reason when the head is current", async () => {
+    const bad = show({ meta: meta({ tests: { state: "not-run", passed: null, failed: null, command_id: "bun-test" } }) });
+    expect(await rig({ show: bad }).run("0".repeat(40))).toMatchObject({ cannot: "changed" });
+    expect(await rig({ show: bad }).run(SHA)).toMatchObject({ cannot: "tests-not-run" });
+  });
+
+  test("a head that is not a commit id is refused as changed, never compared loosely", async () => {
+    for (const looked of ["", "ready", SHA.toUpperCase(), SHA.slice(0, 12)]) expect(await rig().run(looked), looked).toMatchObject({ cannot: "changed" });
   });
 });
 

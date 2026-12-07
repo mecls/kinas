@@ -67,7 +67,7 @@ fn card_id(id: &str) -> bool {
     crate::readers::crew::neutral::valid_card_id(id)
 }
 
-fn refuse(code: &'static str, message: impl Into<String>) -> CrewError {
+pub(crate) fn refuse(code: &'static str, message: impl Into<String>) -> CrewError {
     CrewError { code, message: message.into() }
 }
 
@@ -187,8 +187,18 @@ pub(crate) fn new_request_id() -> String {
     make_request_id(crate::store::now_ms(), next_counter(), &random[random.len() - 4..])
 }
 
-const MAX_WHY: usize = 240;
+pub(crate) const MAX_WHY: usize = 240;
 const MAX_REASON: usize = 40;
+
+/// A refusal's reason as the contract fixes it: one to forty characters of `a-z` and `-`.
+pub(crate) fn reason_ok(r: &str) -> bool {
+    (1..=MAX_REASON).contains(&r.len()) && r.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')
+}
+
+/// A refusal's sentence, clipped to 240 characters (never inside one).
+pub(crate) fn clip_why(w: &str) -> String {
+    w.chars().take(MAX_WHY).collect()
+}
 
 /// The door's answer to `decide`, strictly: exactly `{ v: 1, engine: "hermes", outcome }` with a `reason` exactly when the
 /// outcome is `refused` and a `why` for everything but `delivered`. Anything else is the one fixed line.
@@ -221,14 +231,13 @@ pub(crate) fn read_decision(reply: Result<serde_json::Value, Unreachable>, label
         }
     };
     let (reason, why) = (text("reason")?, text("why")?);
-    let reason_ok = |r: &str| (1..=MAX_REASON).contains(&r.len()) && r.bytes().all(|b| b.is_ascii_lowercase() || b == b'-');
     match (outcome, reason, why) {
         (DecideOutcome::Delivered, None, None) => {}
         (DecideOutcome::Already | DecideOutcome::NotOpen, None, Some(_)) => {}
         (DecideOutcome::Refused, Some(r), Some(_)) if reason_ok(r) => {}
         _ => return Err(not_ours()),
     }
-    Ok(EngineDecision { outcome, reason: reason.map(str::to_string), why: why.map(|w| w.chars().take(MAX_WHY).collect()) })
+    Ok(EngineDecision { outcome, reason: reason.map(str::to_string), why: why.map(clip_why) })
 }
 
 impl EngineDecision {

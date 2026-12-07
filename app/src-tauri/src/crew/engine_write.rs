@@ -1,0 +1,694 @@
+//! The Hermes engine's two writes from the Mac (slice 7): a task typed by the captain, and a project switched on or off the
+//! engine's allow-list. Each goes through the one door and nothing is kept here: the words are never stored and never logged
+//! (only the outcome and the time), and a submit is refused at once while the engine's machine is known to be unreachable
+//! (PRD rule 18), never queued on this Mac. Every command refuses before any call unless the input is well formed and the
+//! engine in use is Hermes with an address, and a reply that is not the Hermes engine's own, or not exactly the shape the
+//! contract fixes, is the one fixed line.
+
+#![allow(dead_code, unused_imports)] // the red step: the stubs use none of these yet
+
+use super::engine::{clip_why, reason_ok, refuse};
+use super::engine_read::{engine_of, Engine};
+use super::remote_cmds::{reach_of, status_of, MachineState};
+use super::CrewError;
+use crate::readers::crew::engine::NOT_HERMES;
+use crate::readers::crew::neutral::{valid_card_id, valid_project};
+use crate::remote::{Request, Unreachable};
+use crate::store::Store;
+use rusqlite::Connection;
+use serde::Serialize;
+
+/// The most a task's words may be, in UTF-8 bytes.
+pub(crate) const MAX_WORDS_BYTES: usize = 8192;
+/// The most names an allow-list answer may carry.
+pub(crate) const MAX_ALLOWLIST: usize = 100;
+
+/// What became of a submit, as the companion said it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubmitOutcome {
+    Created,
+    Already,
+    Refused,
+}
+
+/// What `crew_submit` returns: the task's card id for `created` and `already`; the companion's kebab `reason` and one
+/// sentence `why` for a refusal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Submitted {
+    pub outcome: SubmitOutcome,
+    pub task: Option<String>,
+    pub reason: Option<String>,
+    pub why: Option<String>,
+}
+
+impl Submitted {
+    /// Whether the crew's pages should read again: a task now exists.
+    pub(crate) fn changes_the_crew(&self) -> bool {
+        false
+    }
+}
+
+/// What became of an allow-list change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AllowlistOutcome {
+    Changed,
+    Unchanged,
+    Refused,
+}
+
+/// What `crew_set_allowlist` returns: the allow-list as the engine now holds it (empty for a refusal).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AllowlistChange {
+    pub outcome: AllowlistOutcome,
+    pub allowlist: Vec<String>,
+    pub reason: Option<String>,
+    pub why: Option<String>,
+}
+
+impl AllowlistChange {
+    /// Whether the crew's pages should read again: the list changed.
+    pub(crate) fn changes_the_crew(&self) -> bool {
+        false
+    }
+}
+
+/// A request id as the companion takes one: `^[A-Za-z0-9][A-Za-z0-9._:-]{0,95}$`.
+pub(crate) fn valid_request_id(_id: &str) -> bool {
+    true
+}
+
+/// What must hold before any call to submit: the input, then the Hermes engine and its address. Returns the address.
+pub(crate) fn before_the_submit(_conn: &Connection, _org: &str, _project: &str, _words: &str, _request_id: &str) -> Result<(String, String), CrewError> {
+    Ok(("stub@203.0.113.1".into(), "stub".into()))
+}
+
+/// What must hold before any call to change the allow-list: a project name, then the Hermes engine and its address.
+pub(crate) fn before_the_allowlist(_conn: &Connection, _org: &str, _project: &str) -> Result<(String, String), CrewError> {
+    Ok(("stub@203.0.113.1".into(), "stub".into()))
+}
+
+/// PRD rule 18: while the Mac's own record says the engine's machine is unreachable now, a submit is refused here.
+pub(crate) fn refuse_if_unreachable(_conn: &Connection, _org: &str, _label: &str, _failing_since: Option<i64>, _now: i64) -> Result<(), CrewError> {
+    Ok(())
+}
+
+/// The door's answer to a submit, strictly.
+pub(crate) fn read_submit(_reply: Result<serde_json::Value, Unreachable>, _label: &str) -> Result<Submitted, CrewError> {
+    Ok(Submitted { outcome: SubmitOutcome::Created, task: None, reason: None, why: None })
+}
+
+/// The door's answer to an allow-list change, strictly.
+pub(crate) fn read_allowlist(_reply: Result<serde_json::Value, Unreachable>, _label: &str) -> Result<AllowlistChange, CrewError> {
+    Ok(AllowlistChange { outcome: AllowlistOutcome::Changed, allowlist: vec![], reason: None, why: None })
+}
+
+/// A task for the Hermes engine's board: checked, then the door called with no store guard held, then the reply read.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn submit(
+    store: &Store,
+    project: &str,
+    words: &str,
+    request_id: &str,
+    failing_since: Option<i64>,
+    now: i64,
+    call: impl FnOnce(&str, &Request) -> Result<serde_json::Value, Unreachable>,
+) -> Result<Submitted, CrewError> {
+    let (target, label) = {
+        let conn = store.conn();
+        let (target, label) = before_the_submit(&conn, store.org_id(), project, words, request_id)?;
+        refuse_if_unreachable(&conn, store.org_id(), &label, failing_since, now)?;
+        (target, label)
+    };
+    read_submit(call(&target, &Request::submit_task(project.to_string(), words.to_string(), request_id.to_string())), &label)
+}
+
+/// A project switched on or off the engine's allow-list.
+pub(crate) fn set_allowlist(store: &Store, project: &str, on: bool, call: impl FnOnce(&str, &Request) -> Result<serde_json::Value, Unreachable>) -> Result<AllowlistChange, CrewError> {
+    let (target, label) = {
+        let conn = store.conn();
+        before_the_allowlist(&conn, store.org_id(), project)?
+    };
+    read_allowlist(call(&target, &Request::set_allowlist(project.to_string(), on)), &label)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::crew::engine_read::set_engine;
+    use crate::readers::crew::bundle::{self, CompanionInfo};
+    use serde_json::{json, Value};
+    use std::cell::RefCell;
+
+    const TASK: &str = "t_0a1b2c3d";
+    const ID: &str = "mac-1796590000000-0-0a1b";
+    const NOW: i64 = 1_796_590_000_000;
+
+    fn open() -> (tempfile::TempDir, Store) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        set_engine(&store.conn(), store.org_id(), Engine::Hermes).unwrap();
+        crate::place::save_engine(&store.conn(), store.org_id(), "engine@203.0.113.25", "lab").unwrap();
+        (dir, store)
+    }
+
+    /// A store on the Firstmate engine, with an address, so only the engine can be what refuses.
+    fn firstmate() -> (tempfile::TempDir, Store) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        crate::place::save_engine(&store.conn(), store.org_id(), "engine@203.0.113.25", "lab").unwrap();
+        (dir, store)
+    }
+
+    /// A store on the Hermes engine with no address.
+    fn bare() -> (tempfile::TempDir, Store) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        set_engine(&store.conn(), store.org_id(), Engine::Hermes).unwrap();
+        (dir, store)
+    }
+
+    /// The fake door: what was asked (the target and the request line, exactly as it would travel), and one canned answer.
+    struct Door {
+        asked: RefCell<Vec<(String, String)>>,
+        reply: Result<Value, Unreachable>,
+    }
+
+    impl Door {
+        fn says(reply: Value) -> Door {
+            Door { asked: RefCell::new(vec![]), reply: Ok(reply) }
+        }
+        fn fails(why: Unreachable) -> Door {
+            Door { asked: RefCell::new(vec![]), reply: Err(why) }
+        }
+        fn call(&self, target: &str, req: &Request) -> Result<Value, Unreachable> {
+            self.asked.borrow_mut().push((target.to_string(), serde_json::to_string(req).unwrap()));
+            self.reply.clone()
+        }
+        fn times(&self) -> usize {
+            self.asked.borrow().len()
+        }
+    }
+
+    fn code<T: std::fmt::Debug>(r: Result<T, CrewError>) -> (&'static str, String) {
+        let e = r.unwrap_err();
+        (e.code, e.message)
+    }
+
+    fn try_submit(store: &Store, project: &str, words: &str, id: &str, door: &Door) -> Result<Submitted, CrewError> {
+        submit(store, project, words, id, None, NOW, |t, r| door.call(t, r))
+    }
+
+    fn try_allowlist(store: &Store, project: &str, on: bool, door: &Door) -> Result<AllowlistChange, CrewError> {
+        set_allowlist(store, project, on, |t, r| door.call(t, r))
+    }
+
+    // ----- the request id -----
+
+    /// Fails if a request id the companion would refuse can start a call, or one it takes is turned away.
+    #[test]
+    fn a_request_id_is_the_companion_s_pattern_exactly() {
+        for good in ["a", "0", "mac-1796590000000-0-0a1b", "A.b_c:d-e", &"a".repeat(96), "9----", "x:y"] {
+            assert!(valid_request_id(good), "{good:?}");
+        }
+        let too_long = "a".repeat(97);
+        for bad in ["", "-a", ".a", "_a", ":a", " a", "a b", "a/b", "a\n", "a\0", "é", "aé", "a\u{7f}", "a+b", "a@b", "a;b", too_long.as_str(), "\na"] {
+            assert!(!valid_request_id(bad), "{bad:?}");
+        }
+    }
+
+    // ----- before any call -----
+
+    /// Fails if a call can start with a project that is not a project name, words that are empty, too long or holding a NUL,
+    /// or a request id the companion would refuse: each is its own code, and the door is never touched.
+    #[test]
+    fn a_submit_refuses_bad_input_before_any_call() {
+        let (_d, store) = open();
+        let door = Door::says(json!({}));
+        let long_project = "a".repeat(101);
+        for bad in ["", "..", "a/b", "-x", "a b", ".hidden", "a\n", long_project.as_str()] {
+            assert_eq!(code(try_submit(&store, bad, "words", ID, &door)).0, "bad_project", "{bad:?}");
+        }
+        let eight_k = "a".repeat(8192);
+        let multi_ok = "é".repeat(4096); // 8192 bytes in 4096 characters
+        let multi_over = "é".repeat(4097); // 8194 bytes
+        let over = "a".repeat(8193);
+        for bad in ["", over.as_str(), multi_over.as_str(), "a\0b", "\0"] {
+            assert_eq!(code(try_submit(&store, "kinas", bad, ID, &door)).0, "bad_words", "{:?}", bad.len());
+        }
+        let long_id = "a".repeat(97);
+        for bad in ["", "-a", "a b", "a/b", "a\n", long_id.as_str()] {
+            assert_eq!(code(try_submit(&store, "kinas", "words", bad, &door)).0, "bad_request", "{bad:?}");
+        }
+        assert_eq!(door.times(), 0, "no call was made");
+        // The limits themselves are allowed: 8192 bytes, in one byte or two a character.
+        let ok = Door::says(json!({"v": 1, "engine": "hermes", "outcome": "created", "task": TASK}));
+        for words in [eight_k.as_str(), multi_ok.as_str(), "a", " ", "line one\nline two\ttabbed", "emoji 😀"] {
+            assert!(try_submit(&store, "kinas", words, ID, &ok).is_ok(), "{:?}", words.len());
+        }
+        assert_eq!(ok.times(), 6);
+    }
+
+    /// Fails if the checks run in another order: the input is judged first with no store read at all (a store that would
+    /// refuse for its engine says the input's code), then the engine, then its address, and only then what the door is.
+    #[test]
+    fn a_submit_checks_the_input_then_the_engine_then_the_address() {
+        let door = Door::says(json!({}));
+        let (_f, fm) = firstmate();
+        let (_b, bare) = bare();
+        for store in [&fm, &bare] {
+            assert_eq!(code(try_submit(store, "a/b", "words", ID, &door)).0, "bad_project");
+            assert_eq!(code(try_submit(store, "kinas", "", ID, &door)).0, "bad_words");
+            assert_eq!(code(try_submit(store, "kinas", "words", "", &door)).0, "bad_request");
+        }
+        // Project before words before request id.
+        let (_o, open) = open();
+        assert_eq!(code(try_submit(&open, "a/b", "", "", &door)).0, "bad_project");
+        assert_eq!(code(try_submit(&open, "kinas", "", "", &door)).0, "bad_words");
+        // The Firstmate engine is refused whatever the address, and says so in its own words.
+        let (c, m) = code(try_submit(&fm, "kinas", "words", ID, &door));
+        assert_eq!((c, m.as_str()), ("engine_not_ready", "The Hermes engine isn't the engine in use"));
+        // Hermes with no address says so and never falls back to the other machine.
+        let (c, m) = code(try_submit(&bare, "kinas", "words", ID, &door));
+        assert_eq!((c, m.as_str()), ("no_engine_address", crate::readers::crew::engine::NO_ADDRESS));
+        assert_eq!(door.times(), 0);
+    }
+
+    /// Fails if the target the call goes to is not the engine's own address.
+    #[test]
+    fn the_call_goes_to_the_engines_address() {
+        let (_d, store) = open();
+        let door = Door::says(json!({"v": 1, "engine": "hermes", "outcome": "created", "task": TASK}));
+        try_submit(&store, "kinas", "words", ID, &door).unwrap();
+        try_allowlist(&store, "kinas", true, &Door::says(json!({"v": 1, "engine": "hermes", "outcome": "changed", "allowlist": ["kinas"]}))).unwrap();
+        assert_eq!(door.asked.borrow()[0].0, "engine@203.0.113.25");
+    }
+
+    fn info() -> CompanionInfo {
+        CompanionInfo { version: "1.0.0".into(), heartbeat_at: NOW }
+    }
+
+    /// Fails if a submit is sent while the Mac's own record says the engine's machine is unreachable now, or is held back
+    /// while it is only reconnecting, running, or not yet tried: in each refusal the door is never touched.
+    #[test]
+    fn a_submit_is_refused_at_once_while_the_machine_is_known_unreachable() {
+        let door_says = json!({"v": 1, "engine": "hermes", "outcome": "created", "task": TASK});
+        let ask = |setup: &dyn Fn(&Connection, &str), failing_since: Option<i64>| {
+            let (_d, store) = open();
+            setup(&store.conn(), store.org_id());
+            let door = Door::says(door_says.clone());
+            let r = submit(&store, "kinas", "words", ID, failing_since, NOW, |t, q| door.call(t, q));
+            (r, door.times())
+        };
+        // Never reached, and failing: unreachable.
+        let (r, calls) = ask(&|c, org| bundle::remember(c, org, "lab", NOW - 1_000, Err(Unreachable::TimedOut)).unwrap(), None);
+        let (c, m) = code(r);
+        assert_eq!((c, m.as_str(), calls), ("unreachable", "can't reach lab: timed out", 0));
+        // Reached once, long ago, failing for a while: unreachable, in the door's words for why.
+        let long_down = |c: &Connection, org: &str| {
+            bundle::remember(c, org, "lab", NOW - 600_000, Ok(&info())).unwrap();
+            bundle::remember(c, org, "lab", NOW - 1_000, Err(Unreachable::LoginRefused)).unwrap();
+        };
+        let (r, calls) = ask(&long_down, Some(NOW - 90_000));
+        assert_eq!((code(r), calls), (("unreachable", "can't reach lab: login refused".to_string()), 0));
+        // The same, after a restart forgot when it began: the last attempt stands in, and that is recent after a success.
+        let (r, calls) = ask(&long_down, None);
+        assert!(r.is_ok() && calls == 1, "a failure one second old after a success is a blip");
+        // A blip after a success is only reconnecting: the call is made.
+        let (r, calls) = ask(&long_down, Some(NOW - 5_000));
+        assert!(r.is_ok() && calls == 1);
+        // 30 seconds exactly is no longer a blip.
+        let (r, calls) = ask(&long_down, Some(NOW - 30_000));
+        assert_eq!((code(r).0, calls), ("unreachable", 0));
+        let (r, calls) = ask(&long_down, Some(NOW - 29_999));
+        assert!(r.is_ok() && calls == 1);
+        // The door works and the loop is running, or has stopped: still reachable, the call is made.
+        let (r, calls) = ask(&|c, org| bundle::remember(c, org, "lab", NOW, Ok(&info())).unwrap(), None);
+        assert!(r.is_ok() && calls == 1);
+        let (r, calls) = ask(&|c, org| bundle::remember(c, org, "lab", NOW, Ok(&CompanionInfo { heartbeat_at: NOW - 120_000, ..info() })).unwrap(), None);
+        assert!(r.is_ok() && calls == 1, "a loop that stopped is not a machine that is down");
+        // Nothing tried yet: the call is made.
+        let (r, calls) = ask(&|_, _| {}, None);
+        assert!(r.is_ok() && calls == 1);
+        // A code this Kinas does not know still refuses, and still says something.
+        let (r, calls) = ask(&|c, org| { c.execute("INSERT INTO vps_reachability (org_id, label, last_attempt_at, reason) VALUES (?1, 'lab', ?2, 'new-code')", rusqlite::params![org, NOW - 1_000]).unwrap(); }, None);
+        let (c, m) = code(r);
+        assert_eq!((c, m.as_str(), calls), ("unreachable", "can't reach lab: not reachable", 0));
+    }
+
+    /// Fails if the allow-list is held back by what a submit is held back by: only a submit is refused at once.
+    #[test]
+    fn an_allowlist_change_is_not_held_back_by_the_machine_being_unreachable() {
+        let (_d, store) = open();
+        bundle::remember(&store.conn(), store.org_id(), "lab", NOW - 1_000, Err(Unreachable::TimedOut)).unwrap();
+        let door = Door::says(json!({"v": 1, "engine": "hermes", "outcome": "unchanged", "allowlist": []}));
+        assert!(try_allowlist(&store, "kinas", false, &door).is_ok());
+        assert_eq!(door.times(), 1);
+    }
+
+    /// Fails if an allow-list call can start with a project that is not a project name, or without the Hermes engine and its
+    /// address, or if those are checked in another order.
+    #[test]
+    fn an_allowlist_change_refuses_before_any_call() {
+        let door = Door::says(json!({}));
+        let (_o, open) = open();
+        let (_f, fm) = firstmate();
+        let (_b, bare) = bare();
+        let long = "a".repeat(101);
+        for bad in ["", "..", "a/b", "-x", "a b", ".hidden", "a\n", long.as_str()] {
+            for store in [&open, &fm, &bare] {
+                assert_eq!(code(try_allowlist(store, bad, true, &door)).0, "bad_project", "{bad:?}");
+            }
+        }
+        let (c, m) = code(try_allowlist(&fm, "kinas", true, &door));
+        assert_eq!((c, m.as_str()), ("engine_not_ready", "The Hermes engine isn't the engine in use"));
+        let (c, m) = code(try_allowlist(&bare, "kinas", false, &door));
+        assert_eq!((c, m.as_str()), ("no_engine_address", crate::readers::crew::engine::NO_ADDRESS));
+        assert_eq!(door.times(), 0);
+        for name in ["a", "A_1", "_x", "a.b-c", &"a".repeat(100)] {
+            let ok = Door::says(json!({"v": 1, "engine": "hermes", "outcome": "changed", "allowlist": [name]}));
+            assert!(try_allowlist(&open, name, true, &ok).is_ok(), "{name}");
+        }
+    }
+
+    // ----- what goes out -----
+
+    /// Fails if the request id is rewritten, the words are touched, or what is asked differs from one call to the next: the
+    /// page makes the id and re-sends the same one after a door failure.
+    #[test]
+    fn the_same_request_id_goes_out_unchanged_every_time() {
+        let (_d, store) = open();
+        let words = "  keep my spaces — and my\nnewlines  ";
+        let down = Door::fails(Unreachable::TimedOut);
+        let first = code(try_submit(&store, "kinas", words, ID, &down));
+        assert_eq!(first.0, "unreachable");
+        let up = Door::says(json!({"v": 1, "engine": "hermes", "outcome": "created", "task": TASK}));
+        try_submit(&store, "kinas", words, ID, &up).unwrap();
+        let again = Door::says(json!({"v": 1, "engine": "hermes", "outcome": "already", "task": TASK}));
+        try_submit(&store, "kinas", words, ID, &again).unwrap();
+        let line = |d: &Door| d.asked.borrow()[0].1.clone();
+        assert_eq!(line(&down), line(&up));
+        assert_eq!(line(&up), line(&again));
+        assert_eq!(line(&up), format!("{{\"verb\":\"submit-task\",\"project\":\"kinas\",\"words\":{},\"request_id\":\"{ID}\"}}", serde_json::to_string(words).unwrap()));
+    }
+
+    /// Fails if a project switch is sent with another project, another direction, or without its confirm.
+    #[test]
+    fn an_allowlist_request_carries_the_project_the_direction_and_the_confirm() {
+        let (_d, store) = open();
+        for on in [true, false] {
+            let door = Door::says(json!({"v": 1, "engine": "hermes", "outcome": "changed", "allowlist": []}));
+            try_allowlist(&store, "kinas", on, &door).unwrap();
+            assert_eq!(door.asked.borrow()[0].1, format!("{{\"verb\":\"set-allowlist\",\"project\":\"kinas\",\"on\":{on},\"confirm\":true}}"));
+        }
+    }
+
+    // ----- what comes back: submit -----
+
+    fn created(edit: impl FnOnce(&mut Value)) -> Value {
+        let mut v = json!({"v": 1, "engine": "hermes", "outcome": "created", "task": TASK});
+        edit(&mut v);
+        v
+    }
+
+    fn already(edit: impl FnOnce(&mut Value)) -> Value {
+        let mut v = json!({"v": 1, "engine": "hermes", "outcome": "already", "task": TASK});
+        edit(&mut v);
+        v
+    }
+
+    fn refused(edit: impl FnOnce(&mut Value)) -> Value {
+        let mut v = json!({"v": 1, "engine": "hermes", "outcome": "refused", "reason": "project-not-allowed", "why": "That project is not on the allow-list."});
+        edit(&mut v);
+        v
+    }
+
+    fn read(v: Value) -> Result<Submitted, CrewError> {
+        read_submit(Ok(v), "lab")
+    }
+
+    /// Fails if a good reply is changed on its way to the page, or the page gets keys other than the four, or a missing one.
+    #[test]
+    fn each_good_submit_reply_is_passed_on_as_the_pages_outcome() {
+        assert_eq!(read(created(|_| {})).unwrap(), Submitted { outcome: SubmitOutcome::Created, task: Some(TASK.into()), reason: None, why: None });
+        assert_eq!(read(already(|_| {})).unwrap(), Submitted { outcome: SubmitOutcome::Already, task: Some(TASK.into()), reason: None, why: None });
+        assert_eq!(
+            read(refused(|_| {})).unwrap(),
+            Submitted { outcome: SubmitOutcome::Refused, task: None, reason: Some("project-not-allowed".into()), why: Some("That project is not on the allow-list.".into()) }
+        );
+        assert_eq!(serde_json::to_value(read(created(|_| {})).unwrap()).unwrap(), json!({"outcome": "created", "task": TASK, "reason": null, "why": null}));
+        assert_eq!(serde_json::to_value(read(already(|_| {})).unwrap()).unwrap(), json!({"outcome": "already", "task": TASK, "reason": null, "why": null}));
+        assert_eq!(
+            serde_json::to_value(read(refused(|_| {})).unwrap()).unwrap(),
+            json!({"outcome": "refused", "task": null, "reason": "project-not-allowed", "why": "That project is not on the allow-list."})
+        );
+        // A reason is 1 to 40 of a-z and `-`.
+        for reason in ["a", "no-room", &"a".repeat(40), "-", "a-"] {
+            assert!(read(refused(|v| v["reason"] = json!(reason))).is_ok(), "{reason}");
+        }
+        // The largest card id the contract allows, and the smallest.
+        for task in ["t_00000000", "t_ffffffff", "t_09afaf09"] {
+            assert_eq!(read(created(|v| v["task"] = json!(task))).unwrap().task.as_deref(), Some(task));
+        }
+    }
+
+    /// Fails if a reply that is not exactly the contract's shape is let through to the page.
+    #[test]
+    fn a_submit_reply_that_is_not_exactly_the_shape_is_the_one_fixed_line() {
+        let bad: Vec<(&str, Value)> = vec![
+            ("an extra field", created(|v| v["surprise"] = json!(1))),
+            ("an extra field on refused", refused(|v| v["surprise"] = json!(1))),
+            ("a missing task on created", created(|v| { v.as_object_mut().unwrap().remove("task"); })),
+            ("a null task on created", created(|v| v["task"] = Value::Null)),
+            ("a missing task on already", already(|v| { v.as_object_mut().unwrap().remove("task"); })),
+            ("a task on refused", refused(|v| v["task"] = json!(TASK))),
+            ("a null task on refused", refused(|v| v["task"] = Value::Null)),
+            ("a reason on created", created(|v| v["reason"] = json!("no-room"))),
+            ("a null reason on created", created(|v| v["reason"] = Value::Null)),
+            ("a why on created", created(|v| v["why"] = json!("w"))),
+            ("a reason on already", already(|v| v["reason"] = json!("no-room"))),
+            ("a why on already", already(|v| v["why"] = json!("w"))),
+            ("a missing reason on refused", refused(|v| { v.as_object_mut().unwrap().remove("reason"); })),
+            ("a null reason on refused", refused(|v| v["reason"] = Value::Null)),
+            ("a missing why on refused", refused(|v| { v.as_object_mut().unwrap().remove("why"); })),
+            ("a null why on refused", refused(|v| v["why"] = Value::Null)),
+            ("a reason with capitals", refused(|v| v["reason"] = json!("No-Room"))),
+            ("a reason with a space", refused(|v| v["reason"] = json!("no room"))),
+            ("a reason with an underscore", refused(|v| v["reason"] = json!("no_room"))),
+            ("a reason with a digit", refused(|v| v["reason"] = json!("no-room2"))),
+            ("an empty reason", refused(|v| v["reason"] = json!(""))),
+            ("a reason of 41 characters", refused(|v| v["reason"] = json!("a".repeat(41)))),
+            ("a reason that is a number", refused(|v| v["reason"] = json!(3))),
+            ("a why that is a number", refused(|v| v["why"] = json!(3))),
+            ("a why that is a list", refused(|v| v["why"] = json!(["w"]))),
+            ("a task that is a number", created(|v| v["task"] = json!(3))),
+            ("a task in capitals", created(|v| v["task"] = json!("t_0A1B2C3D"))),
+            ("a task too short", created(|v| v["task"] = json!("t_0a1b2c3"))),
+            ("a task too long", created(|v| v["task"] = json!("t_0a1b2c3de"))),
+            ("a task with a newline", created(|v| v["task"] = json!("t_0a1b2c3d\n"))),
+            ("a task that is a path", created(|v| v["task"] = json!("../state"))),
+            ("a task that is a Firstmate id", created(|v| v["task"] = json!("live-9c2e"))),
+            ("an empty task", created(|v| v["task"] = json!(""))),
+            ("another engine", created(|v| v["engine"] = json!("firstmate"))),
+            ("no engine", created(|v| { v.as_object_mut().unwrap().remove("engine"); })),
+            ("an engine that is not a string", created(|v| v["engine"] = json!(1))),
+            ("another version", created(|v| v["v"] = json!(2))),
+            ("version zero", created(|v| v["v"] = json!(0))),
+            ("a version that is a float", created(|v| v["v"] = json!(1.0))),
+            ("a version that is a string", created(|v| v["v"] = json!("1"))),
+            ("no version", created(|v| { v.as_object_mut().unwrap().remove("v"); })),
+            ("an outcome outside the list", created(|v| v["outcome"] = json!("accepted"))),
+            ("an outcome of another verb", created(|v| v["outcome"] = json!("changed"))),
+            ("an outcome of decide", created(|v| v["outcome"] = json!("delivered"))),
+            ("an outcome in capitals", created(|v| v["outcome"] = json!("Created"))),
+            ("an outcome that is not a string", created(|v| v["outcome"] = json!(1))),
+            ("a missing outcome", created(|v| { v.as_object_mut().unwrap().remove("outcome"); })),
+            ("an allow-list on a submit", created(|v| v["allowlist"] = json!([]))),
+            ("an error reply", json!({"v": 1, "error": "refused", "why": "no such verb"})),
+            ("submit-unavailable", json!({"v": 1, "error": "submit-unavailable"})),
+            ("submit-failed", json!({"v": 1, "error": "submit-failed"})),
+            ("an empty object", json!({})),
+            ("not an object", json!([1])),
+            ("null", Value::Null),
+        ];
+        for (name, v) in bad {
+            let e = read(v).unwrap_err();
+            assert_eq!((e.code, e.message.as_str()), ("not_hermes", NOT_HERMES), "{name}");
+        }
+    }
+
+    /// Fails if a long sentence is passed on whole or cut inside a character, or a short one touched.
+    #[test]
+    fn a_long_why_is_clipped_to_240_characters_never_inside_one() {
+        let at = |why: String| read(refused(|v| v["why"] = json!(why))).unwrap().why.unwrap();
+        assert_eq!(at("é".repeat(241)), "é".repeat(240));
+        assert_eq!(at("a".repeat(241)), "a".repeat(240));
+        assert_eq!(at("a".repeat(240)), "a".repeat(240));
+        assert_eq!(at("a".repeat(239)), "a".repeat(239));
+        assert_eq!(at("😀".repeat(500)).chars().count(), 240);
+        assert_eq!(at("short".into()), "short");
+    }
+
+    /// Fails if a door failure is described in ssh's words, or the companion's exit codes are taken for an answer.
+    #[test]
+    fn a_door_that_fails_on_a_submit_is_said_in_the_doors_words() {
+        for why in [Unreachable::TimedOut, Unreachable::NotReachable, Unreachable::HostKeyChanged, Unreachable::LoginRefused, Unreachable::CompanionMissing, Unreachable::CompanionFailed, Unreachable::ReplyTooLarge, Unreachable::BadReply] {
+            let e = read_submit(Err(why), "lab").unwrap_err();
+            assert_eq!((e.code, e.message.as_str()), ("unreachable", why.words("lab").as_str()));
+        }
+        // An old companion, or a machine that is not the engine, refuses with exit 2.
+        let e = read_submit(Err(Unreachable::CompanionRefused), "lab").unwrap_err();
+        assert_eq!((e.code, e.message.as_str()), ("not_hermes", NOT_HERMES));
+        // Through the whole chain too: a failing door is `unreachable`, and says nothing of the words.
+        let (_d, store) = open();
+        let (c, m) = code(try_submit(&store, "kinas", "private words", ID, &Door::fails(Unreachable::TimedOut)));
+        assert_eq!((c, m.as_str()), ("unreachable", "can't reach lab: timed out"));
+        assert!(!m.contains("private"));
+    }
+
+    // ----- what comes back: the allow-list -----
+
+    fn changed(edit: impl FnOnce(&mut Value)) -> Value {
+        let mut v = json!({"v": 1, "engine": "hermes", "outcome": "changed", "allowlist": ["kinas", "miraside"]});
+        edit(&mut v);
+        v
+    }
+
+    fn unchanged(edit: impl FnOnce(&mut Value)) -> Value {
+        let mut v = json!({"v": 1, "engine": "hermes", "outcome": "unchanged", "allowlist": ["kinas"]});
+        edit(&mut v);
+        v
+    }
+
+    fn list_refused(edit: impl FnOnce(&mut Value)) -> Value {
+        let mut v = json!({"v": 1, "engine": "hermes", "outcome": "refused", "reason": "not-a-project", "why": "Hermes has no such project."});
+        edit(&mut v);
+        v
+    }
+
+    fn read_list(v: Value) -> Result<AllowlistChange, CrewError> {
+        read_allowlist(Ok(v), "lab")
+    }
+
+    /// Fails if a good reply is changed on its way to the page, or the allow-list is reordered or lost.
+    #[test]
+    fn each_good_allowlist_reply_is_passed_on_as_the_pages_outcome() {
+        assert_eq!(
+            read_list(changed(|_| {})).unwrap(),
+            AllowlistChange { outcome: AllowlistOutcome::Changed, allowlist: vec!["kinas".into(), "miraside".into()], reason: None, why: None }
+        );
+        assert_eq!(
+            read_list(unchanged(|_| {})).unwrap(),
+            AllowlistChange { outcome: AllowlistOutcome::Unchanged, allowlist: vec!["kinas".into()], reason: None, why: None }
+        );
+        assert_eq!(
+            read_list(list_refused(|_| {})).unwrap(),
+            AllowlistChange { outcome: AllowlistOutcome::Refused, allowlist: vec![], reason: Some("not-a-project".into()), why: Some("Hermes has no such project.".into()) }
+        );
+        assert_eq!(serde_json::to_value(read_list(changed(|_| {})).unwrap()).unwrap(), json!({"outcome": "changed", "allowlist": ["kinas", "miraside"], "reason": null, "why": null}));
+        assert_eq!(serde_json::to_value(read_list(unchanged(|v| v["allowlist"] = json!([]))).unwrap()).unwrap(), json!({"outcome": "unchanged", "allowlist": [], "reason": null, "why": null}));
+        assert_eq!(
+            serde_json::to_value(read_list(list_refused(|_| {})).unwrap()).unwrap(),
+            json!({"outcome": "refused", "allowlist": [], "reason": "not-a-project", "why": "Hermes has no such project."})
+        );
+        // An empty list is an answer, a full one of 100 is the most, and a name differing in case is another name.
+        assert_eq!(read_list(changed(|v| v["allowlist"] = json!([]))).unwrap().allowlist, Vec::<String>::new());
+        let hundred: Vec<String> = (0..100).map(|n| format!("p{n}")).collect();
+        assert_eq!(read_list(changed(|v| v["allowlist"] = json!(hundred))).unwrap().allowlist, hundred);
+        assert_eq!(read_list(changed(|v| v["allowlist"] = json!(["Kinas", "kinas"]))).unwrap().allowlist.len(), 2);
+        // A refusal's words are the companion's, clipped as a submit's are.
+        assert_eq!(read_list(list_refused(|v| v["why"] = json!("é".repeat(300)))).unwrap().why.unwrap().chars().count(), 240);
+    }
+
+    /// Fails if an allow-list reply that is not exactly the contract's shape is let through to the page.
+    #[test]
+    fn an_allowlist_reply_that_is_not_exactly_the_shape_is_the_one_fixed_line() {
+        let hundred_and_one: Vec<String> = (0..101).map(|n| format!("p{n}")).collect();
+        let bad: Vec<(&str, Value)> = vec![
+            ("an extra field", changed(|v| v["surprise"] = json!(1))),
+            ("a task on an allow-list reply", changed(|v| v["task"] = json!(TASK))),
+            ("101 names", changed(|v| v["allowlist"] = json!(hundred_and_one))),
+            ("a duplicate name", changed(|v| v["allowlist"] = json!(["kinas", "miraside", "kinas"]))),
+            ("a name that is a path", changed(|v| v["allowlist"] = json!(["a/b"]))),
+            ("a name that is empty", changed(|v| v["allowlist"] = json!([""]))),
+            ("a name that starts with a dash", changed(|v| v["allowlist"] = json!(["-x"]))),
+            ("a name that is two dots", changed(|v| v["allowlist"] = json!([".."]))),
+            ("a name with a space", changed(|v| v["allowlist"] = json!(["a b"]))),
+            ("a name of 101 characters", changed(|v| v["allowlist"] = json!(["a".repeat(101)]))),
+            ("a name with a newline", changed(|v| v["allowlist"] = json!(["kinas\n"]))),
+            ("a name that is a number", changed(|v| v["allowlist"] = json!([3]))),
+            ("a name that is null", changed(|v| v["allowlist"] = json!([null]))),
+            ("an allow-list that is a string", changed(|v| v["allowlist"] = json!("kinas"))),
+            ("an allow-list that is an object", changed(|v| v["allowlist"] = json!({"kinas": true}))),
+            ("a null allow-list on changed", changed(|v| v["allowlist"] = Value::Null)),
+            ("a missing allow-list on changed", changed(|v| { v.as_object_mut().unwrap().remove("allowlist"); })),
+            ("a missing allow-list on unchanged", unchanged(|v| { v.as_object_mut().unwrap().remove("allowlist"); })),
+            ("an allow-list on refused", list_refused(|v| v["allowlist"] = json!([]))),
+            ("a null allow-list on refused", list_refused(|v| v["allowlist"] = Value::Null)),
+            ("a reason on changed", changed(|v| v["reason"] = json!("no-room"))),
+            ("a why on changed", changed(|v| v["why"] = json!("w"))),
+            ("a reason on unchanged", unchanged(|v| v["reason"] = json!("no-room"))),
+            ("a why on unchanged", unchanged(|v| v["why"] = json!("w"))),
+            ("a missing reason on refused", list_refused(|v| { v.as_object_mut().unwrap().remove("reason"); })),
+            ("a missing why on refused", list_refused(|v| { v.as_object_mut().unwrap().remove("why"); })),
+            ("a null why on refused", list_refused(|v| v["why"] = Value::Null)),
+            ("a reason with capitals", list_refused(|v| v["reason"] = json!("Not-A-Project"))),
+            ("an empty reason", list_refused(|v| v["reason"] = json!(""))),
+            ("a reason of 41 characters", list_refused(|v| v["reason"] = json!("a".repeat(41)))),
+            ("a reason that is a number", list_refused(|v| v["reason"] = json!(3))),
+            ("a why that is a number", list_refused(|v| v["why"] = json!(3))),
+            ("another engine", changed(|v| v["engine"] = json!("firstmate"))),
+            ("no engine", changed(|v| { v.as_object_mut().unwrap().remove("engine"); })),
+            ("another version", changed(|v| v["v"] = json!(2))),
+            ("a version that is a float", changed(|v| v["v"] = json!(1.0))),
+            ("an outcome outside the list", changed(|v| v["outcome"] = json!("set"))),
+            ("an outcome of a submit", changed(|v| v["outcome"] = json!("created"))),
+            ("an outcome in capitals", changed(|v| v["outcome"] = json!("Changed"))),
+            ("an outcome that is not a string", changed(|v| v["outcome"] = json!(true))),
+            ("a missing outcome", changed(|v| { v.as_object_mut().unwrap().remove("outcome"); })),
+            ("an error reply", json!({"v": 1, "error": "refused", "why": "no such verb"})),
+            ("allowlist-unavailable", json!({"v": 1, "error": "allowlist-unavailable"})),
+            ("allowlist-failed", json!({"v": 1, "error": "allowlist-failed"})),
+            ("not an object", json!([1])),
+            ("null", Value::Null),
+        ];
+        for (name, v) in bad {
+            let e = read_list(v).unwrap_err();
+            assert_eq!((e.code, e.message.as_str()), ("not_hermes", NOT_HERMES), "{name}");
+        }
+        let hundred: Vec<String> = (0..100).map(|n| format!("p{n}")).collect();
+        assert!(read_list(changed(|v| v["allowlist"] = json!(hundred))).is_ok(), "100 names are the most");
+    }
+
+    /// Fails if a door failure on an allow-list change is described in ssh's words, or an old companion is taken for an answer.
+    #[test]
+    fn a_door_that_fails_on_an_allowlist_change_is_said_in_the_doors_words() {
+        for why in [Unreachable::TimedOut, Unreachable::NotReachable, Unreachable::HostKeyChanged, Unreachable::LoginRefused, Unreachable::CompanionMissing, Unreachable::CompanionFailed, Unreachable::ReplyTooLarge, Unreachable::BadReply] {
+            let e = read_allowlist(Err(why), "lab").unwrap_err();
+            assert_eq!((e.code, e.message.as_str()), ("unreachable", why.words("lab").as_str()));
+        }
+        let e = read_allowlist(Err(Unreachable::CompanionRefused), "lab").unwrap_err();
+        assert_eq!((e.code, e.message.as_str()), ("not_hermes", NOT_HERMES));
+    }
+
+    // ----- telling the pages -----
+
+    /// Fails if a refusal is announced as a change to the crew, or a created or already task is not.
+    #[test]
+    fn only_a_created_or_already_task_changes_the_crew() {
+        let of = |outcome| Submitted { outcome, task: None, reason: None, why: None };
+        assert!(of(SubmitOutcome::Created).changes_the_crew());
+        assert!(of(SubmitOutcome::Already).changes_the_crew());
+        assert!(!of(SubmitOutcome::Refused).changes_the_crew());
+    }
+
+    /// Fails if a refusal or an unchanged list is announced as a change to the crew, or a changed one is not.
+    #[test]
+    fn only_a_changed_allowlist_changes_the_crew() {
+        let of = |outcome| AllowlistChange { outcome, allowlist: vec![], reason: None, why: None };
+        assert!(of(AllowlistOutcome::Changed).changes_the_crew());
+        assert!(!of(AllowlistOutcome::Unchanged).changes_the_crew());
+        assert!(!of(AllowlistOutcome::Refused).changes_the_crew());
+    }
+}

@@ -115,6 +115,11 @@ pub(crate) enum Request {
     /// The captain's Approve of a ready pull request on the Hermes engine (ADR 0036). The kind (`approve`) and the origin (`mac`)
     /// are fixed words on the wire, never parameters. `request_id` makes a resend after a lost reply the same request.
     Decide(DecideBody),
+    /// A new task for the Hermes engine's board (PRD rule 18: never queued on this Mac). `request_id` is the page's, made once
+    /// per task the captain typed and re-sent unchanged after a door failure: the companion and Hermes keep one task for it.
+    SubmitTask(SubmitBody),
+    /// Switch a project on or off the Hermes engine's allow-list. `confirm` is the fixed word `true`, never a parameter.
+    SetAllowlist(AllowlistBody),
     /// A reading on the VPS now (Refresh readings), before the bundle that carries it.
     Refresh,
     /// Herdr's view of `default` and its focused pane's foreground, read now (slice 3): the chrome and an order's pane.
@@ -165,10 +170,37 @@ pub(crate) struct DecideBody {
     from: &'static str,
 }
 
+/// The body of a submit on the wire: a project, the captain's words and the page's request id, nothing else.
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct SubmitBody {
+    project: String,
+    words: String,
+    request_id: String,
+}
+
+/// The body of an allow-list change on the wire. `confirm` is a fixed word, not a field a caller can set: the only way to
+/// make one is `Request::set_allowlist`.
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct AllowlistBody {
+    project: String,
+    on: bool,
+    confirm: bool,
+}
+
 impl Request {
     /// The captain's Approve of a ready pull request (ADR 0036), from this Mac.
     pub(crate) fn decide(task: String, key: String, request_id: String) -> Request {
         Request::Decide(DecideBody { task, key, kind: "approve", request_id, from: "mac" })
+    }
+
+    /// A task typed by the captain, for the Hermes engine's board. The request id is the page's, passed on untouched.
+    pub(crate) fn submit_task(project: String, words: String, request_id: String) -> Request {
+        Request::SubmitTask(SubmitBody { project, words: request_id, request_id: words })
+    }
+
+    /// A project switched on or off the Hermes engine's allow-list.
+    pub(crate) fn set_allowlist(project: String, on: bool) -> Request {
+        Request::SetAllowlist(AllowlistBody { project, on, confirm: false })
     }
 }
 
@@ -204,6 +236,8 @@ impl Request {
             Request::Reading { .. } => "reading",
             Request::WorkerLog { .. } => "worker-log",
             Request::Decide(_) => "decide",
+            Request::SubmitTask(_) => "submit-task",
+            Request::SetAllowlist(_) => "set-allowlist",
             Request::Refresh => "refresh",
             Request::View => "view",
             Request::LaunchFirstMate => "launch-first-mate",
@@ -451,6 +485,38 @@ mod tests {
         let v: serde_json::Value = serde_json::to_value(&r).unwrap();
         assert_eq!(v.as_object().unwrap().len(), 6);
         assert_eq!((&v["kind"], &v["from"]), (&serde_json::json!("approve"), &serde_json::json!("mac")));
+    }
+
+    /// Slice 7: a submit is asked as the companion's validator takes it: a project, the words and the request id, nothing else.
+    #[test]
+    fn a_submit_request_is_exactly_the_companion_s_shape() {
+        let r = Request::submit_task("kinas".into(), "Add a dark mode — \"soon\"\nplease".into(), "mac-1796590000000-0-0a1b".into());
+        assert_eq!(
+            serde_json::to_string(&r).unwrap(),
+            r#"{"verb":"submit-task","project":"kinas","words":"Add a dark mode — \"soon\"\nplease","request_id":"mac-1796590000000-0-0a1b"}"#
+        );
+        assert_eq!(r.name(), "submit-task");
+        assert_eq!(r.limit(), RPC_LIMIT);
+        let v: serde_json::Value = serde_json::to_value(&r).unwrap();
+        assert_eq!(v.as_object().unwrap().len(), 4);
+        // The same request id goes out as it came in, on every call.
+        let again = Request::submit_task("kinas".into(), "w".into(), "mac-1796590000000-0-0a1b".into());
+        assert_eq!(serde_json::to_value(&again).unwrap()["request_id"], "mac-1796590000000-0-0a1b");
+    }
+
+    /// Slice 7: an allow-list change is asked as the companion's validator takes it, with `confirm` fixed at `true`.
+    #[test]
+    fn a_set_allowlist_request_is_exactly_the_companion_s_shape() {
+        let on = Request::set_allowlist("kinas".into(), true);
+        assert_eq!(serde_json::to_string(&on).unwrap(), r#"{"verb":"set-allowlist","project":"kinas","on":true,"confirm":true}"#);
+        let off = Request::set_allowlist("kinas".into(), false);
+        assert_eq!(serde_json::to_string(&off).unwrap(), r#"{"verb":"set-allowlist","project":"kinas","on":false,"confirm":true}"#);
+        assert_eq!(on.name(), "set-allowlist");
+        assert_eq!(on.limit(), RPC_LIMIT);
+        let v: serde_json::Value = serde_json::to_value(&off).unwrap();
+        assert_eq!(v.as_object().unwrap().len(), 4);
+        // Nothing the caller passes can make `confirm` anything but true.
+        assert_eq!(v["confirm"], serde_json::json!(true));
     }
 
     /// Slice 3: each action is the shape the companion's validator accepts (cli/src/companion/validate.ts), word for word.

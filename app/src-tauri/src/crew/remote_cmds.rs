@@ -93,6 +93,16 @@ pub(crate) fn status_of(label: &str, reach: Option<&Reach>, failing_since: Optio
     }
 }
 
+/// The door's one row as the crew's readings last left it; None before any attempt.
+pub(crate) fn reach_of(conn: &rusqlite::Connection, org: &str) -> Option<Reach> {
+    conn.query_row(
+        "SELECT last_attempt_at, last_success_at, reason, companion_heartbeat_at FROM vps_reachability WHERE org_id = ?1",
+        [org],
+        |r| Ok(Reach { last_attempt_at: r.get(0)?, last_success_at: r.get(1)?, reason: r.get(2)?, heartbeat_at: r.get(3)? }),
+    )
+    .ok()
+}
+
 /// The status bar's VPS part: None while the agents run on this Mac. Reads the store only.
 #[tauri::command]
 pub async fn place_status(app: AppHandle) -> Result<Option<PlaceStatus>, RemoteError> {
@@ -100,13 +110,7 @@ pub async fn place_status(app: AppHandle) -> Result<Option<PlaceStatus>, RemoteE
         let store = app.state::<Store>();
         let conn = store.conn();
         let Place::Vps { label, .. } = place(&conn, store.org_id()) else { return Ok(None) };
-        let reach = conn
-            .query_row(
-                "SELECT last_attempt_at, last_success_at, reason, companion_heartbeat_at FROM vps_reachability WHERE org_id = ?1",
-                [store.org_id()],
-                |r| Ok(Reach { last_attempt_at: r.get(0)?, last_success_at: r.get(1)?, reason: r.get(2)?, heartbeat_at: r.get(3)? }),
-            )
-            .ok();
+        let reach = reach_of(&conn, store.org_id());
         drop(conn);
         let failing_since = app.state::<crate::readers::crew::CrewLive>().remote_failing_since();
         Ok(Some(status_of(&label, reach.as_ref(), failing_since, now_ms())))

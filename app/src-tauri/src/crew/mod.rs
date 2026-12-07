@@ -5,6 +5,7 @@
 pub(crate) mod answer;
 pub(crate) mod config;
 pub(crate) mod engine;
+pub(crate) mod engine_write;
 pub(crate) mod engine_read;
 pub(crate) mod factory;
 pub(crate) mod firstmate;

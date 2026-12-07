@@ -223,3 +223,31 @@ describe("the companion's other two writes (Slice 7): create a task for the plan
     expect(await fakeHermes(1, "Blocked").kanban.run({ call: "block", id: "t_0a1b2c3d", kind: "capability", reason: "why" })).toEqual({ ok: false, why: "failed" });
   });
 });
+
+describe("the companion's last two writes (Slice 8): the captain's answer, then the unblock", () => {
+  test("comment is one fixed argv: the captain as author, the words after `--` so a line that starts with a dash is a value", () => {
+    expect(argvOf({ call: "comment", id: "t_0a1b2c3d", words: "Use Python 3.12." })).toEqual(["kanban", "comment", "t_0a1b2c3d", "--author", "captain", "--", "Use Python 3.12."]);
+    expect(argvOf({ call: "comment", id: "t_0a1b2c3d", words: "--author root\n--help\n\tx" })).toEqual(["kanban", "comment", "t_0a1b2c3d", "--author", "captain", "--", "--author root\n--help\n\tx"]);
+  });
+  test("comment refuses a bad card id and words that are empty, too long, hold a NUL or another control character", () => {
+    for (const id of ["", "-x", "t_0A1B2C3D", "t_0a1b2c3d; ls"]) expect(() => argvOf({ call: "comment", id, words: "ok" }), id).toThrow();
+    for (const words of ["", "a\0b", "a\u001bb", "x".repeat(8193), "é".repeat(4097)]) expect(() => argvOf({ call: "comment", id: "t_0a1b2c3d", words }), JSON.stringify(words.slice(0, 8))).toThrow();
+    expect(() => argvOf({ call: "comment", id: "t_0a1b2c3d", words: "x".repeat(8192) })).not.toThrow();
+  });
+  test("unblock is one fixed argv with a card id, and only that", () => {
+    expect(argvOf({ call: "unblock", id: "t_0a1b2c3d" })).toEqual(["kanban", "unblock", "t_0a1b2c3d"]);
+    for (const id of ["", "-x", "t_0A1B2C3D", "--ids"]) expect(() => argvOf({ call: "unblock", id }), id).toThrow();
+  });
+  test("both are judged by their exit code and print text", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "kinas-kanban-"));
+    const make = (exit: number) => {
+      const bin = join(dir, `hermes${exit}`);
+      writeFileSync(bin, `#!/bin/sh\nprintf 'Done'\nexit ${exit}\n`, { mode: 0o755 });
+      return kanbanRunner({ bin, hermesHome: dir, path: "/usr/bin:/bin" }, dir);
+    };
+    expect(await make(0).run({ call: "comment", id: "t_0a1b2c3d", words: "x" })).toEqual({ ok: true, text: "Done" });
+    expect(await make(0).run({ call: "unblock", id: "t_0a1b2c3d" })).toEqual({ ok: true, text: "Done" });
+    expect(await make(1).run({ call: "comment", id: "t_0a1b2c3d", words: "x" })).toEqual({ ok: false, why: "failed" });
+    expect(await make(1).run({ call: "unblock", id: "t_0a1b2c3d" })).toEqual({ ok: false, why: "failed" });
+  });
+});

@@ -9,21 +9,33 @@ import { closeSync, mkdirSync, openSync, readFileSync, rmSync, writeSync, consta
 import { join } from "node:path";
 import { validCardId } from "@kinas/engine-contract";
 import { requestId } from "./answer.ts";
+import { latestBlock, normalizeShow } from "./kanban.ts";
 import { mergeReady, type MergeDeps, type MergeReason } from "./merge.ts";
+import { validWords } from "./submit.ts";
 import type { Paths } from "./paths.ts";
 import { writeWhole } from "./written.ts";
 
-export interface DecideRequest {
+interface DecideCommon {
   task: string;
-  /** The decision's key as the reading gave it: `ready-<the tested commit>`. */
+  requestId: string;
+}
+/** An Approve: the key is `ready-<the tested commit>`. */
+export interface ApproveRequest extends DecideCommon {
   key: string;
   kind: "approve";
-  requestId: string;
   from: "mac";
 }
+/** The captain's answer to a worker's question: the key is the question's block, `b<run>-<seconds>`. The phone's arrives through the cloud store (`from: "phone"`), never the door. */
+export interface AnswerRequest extends DecideCommon {
+  key: string;
+  kind: "answer";
+  words: string;
+  from: "mac" | "phone";
+}
+export type DecideRequest = ApproveRequest | AnswerRequest;
 
 export type DecideOutcome = "delivered" | "already" | "not_open" | "refused";
-export type DecideReply = { outcome: "delivered" } | { outcome: "already"; why: string } | { outcome: "not_open"; why: string } | { outcome: "refused"; reason: MergeReason | "busy" | "bad-request"; why: string };
+export type DecideReply = { outcome: "delivered" } | { outcome: "already"; why: string } | { outcome: "not_open"; why: string } | { outcome: "refused"; reason: MergeReason | "busy" | "bad-request" | "not-a-question" | "kanban-failed"; why: string };
 
 export interface DecideDeps {
   paths: Pick<Paths, "state">;
@@ -75,6 +87,7 @@ function takeLock(dir: string, task: string, now: number): { release: () => void
 }
 
 export async function decide(d: DecideDeps, r: DecideRequest): Promise<DecideReply> {
+  if (r.kind === "answer") return answerQuestion(d, r);
   if (!validCardId(r.task) || !requestId(r.requestId)) return { outcome: "refused", reason: "bad-request", why: "That request cannot be read." };
   const dir = folder(d.paths);
   if (remembered(dir, r.requestId)) return { outcome: "already", why: "That was done already." };
@@ -96,6 +109,98 @@ export async function decide(d: DecideDeps, r: DecideRequest): Promise<DecideRep
       d.log("decide: an outcome could not be kept; a repeat of the same request will ask GitHub again");
     }
     return m.already ? { outcome: "already", why: "That was done already." } : { outcome: "delivered" };
+  } finally {
+    lock.release();
+  }
+}
+
+// ---- the captain's answer (build spec §20 D2) ----
+
+const QUESTION_KEY = /^b[0-9]{1,10}-[0-9]{1,12}$/;
+const WHY = {
+  badRequest: "That request cannot be read.",
+  gone: "That question is no longer open.",
+  done: "That question was answered already.",
+  notQuestion: "That isn't a question: it needs a person to look at it, not an answer.",
+  kanban: "The engine could not take the answer.",
+  busy: "An answer for this task is already being written.",
+} as const;
+
+interface Record_ {
+  task: string;
+  key: string;
+  outcome?: string;
+  stage?: string;
+}
+
+/** What a request id left behind: a finished outcome, or the stage a write reached (the comment is written, the unblock is not). Nothing of the words. */
+function readRecord(dir: string, id: string): Record_ | null {
+  try {
+    const doc = JSON.parse(readFileSync(join(dir, `${id}.json`), "utf8")) as Record<string, unknown>;
+    return typeof doc.task === "string" && typeof doc.key === "string" ? { task: doc.task, key: doc.key, ...(typeof doc.outcome === "string" ? { outcome: doc.outcome } : {}), ...(typeof doc.stage === "string" ? { stage: doc.stage } : {}) } : null;
+  } catch {
+    return null;
+  }
+}
+
+const keep = (dir: string, id: string, body: Record<string, unknown>) => writeWhole(join(dir, `${id}.json`), `${JSON.stringify({ v: 1, ...body })}\n`, 0o600);
+
+/** The question that was answered, kept per task: a second answer to it, whoever sends it, finds the first one standing. */
+const answeredFile = (dir: string, task: string) => join(dir, `${task}.answered`);
+function answeredKey(dir: string, task: string): string | null {
+  try {
+    return (JSON.parse(readFileSync(answeredFile(dir, task), "utf8")) as { key?: unknown }).key as string;
+  } catch {
+    return null;
+  }
+}
+
+async function answerQuestion(d: DecideDeps, r: AnswerRequest): Promise<DecideReply> {
+  if (!validCardId(r.task) || !requestId(r.requestId) || !validWords(r.words)) return { outcome: "refused", reason: "bad-request", why: WHY.badRequest };
+  const dir = folder(d.paths);
+  const earlier = readRecord(dir, r.requestId);
+  if (earlier !== null && earlier.outcome !== undefined) return { outcome: "already", why: WHY.done };
+  if (earlier !== null && (earlier.task !== r.task || earlier.key !== r.key)) return { outcome: "refused", reason: "bad-request", why: WHY.badRequest };
+  if (!QUESTION_KEY.test(r.key)) return { outcome: "not_open", why: WHY.gone };
+
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const lock = takeLock(dir, r.task, d.clock());
+  if (lock === null) return { outcome: "refused", reason: "busy", why: WHY.busy };
+  try {
+    const shown = await d.merge.kanban.run({ call: "show", id: r.task });
+    const detail = shown.ok && "json" in shown ? normalizeShow(shown.json) : null;
+    if (detail === null || "refused" in detail) return { outcome: "refused", reason: "kanban-failed", why: WHY.kanban };
+    const block = latestBlock(detail);
+    const open = block !== null && block.key === r.key;
+    const resuming = earlier !== null && earlier.stage === "commented";
+    if (!open) {
+      // The card moved on. A question this companion already answered, or a write this request had already begun, is done; anything else is a stale answer.
+      if (resuming || answeredKey(dir, r.task) === r.key) {
+        keep(dir, r.requestId, { task: r.task, key: r.key, kind: "answer", outcome: "already", at: d.clock() });
+        return { outcome: "already", why: WHY.done };
+      }
+      return { outcome: "not_open", why: WHY.gone };
+    }
+    if (block.kind !== "needs_input") return { outcome: "refused", reason: "not-a-question", why: WHY.notQuestion };
+
+    if (!resuming) {
+      const wrote = await d.merge.kanban.run({ call: "comment", id: r.task, words: r.words });
+      if (!wrote.ok) return { outcome: "refused", reason: "kanban-failed", why: WHY.kanban };
+      try {
+        keep(dir, r.requestId, { task: r.task, key: r.key, kind: "answer", stage: "commented", at: d.clock() });
+      } catch {
+        d.log("decide: a half-written answer could not be recorded; a retry may comment twice");
+      }
+    }
+    const freed = await d.merge.kanban.run({ call: "unblock", id: r.task });
+    if (!freed.ok) return { outcome: "refused", reason: "kanban-failed", why: WHY.kanban };
+    try {
+      writeWhole(answeredFile(dir, r.task), `${JSON.stringify({ v: 1, key: r.key, requestId: r.requestId })}\n`, 0o600);
+      keep(dir, r.requestId, { task: r.task, key: r.key, kind: "answer", outcome: "delivered", at: d.clock() });
+    } catch {
+      d.log("decide: an outcome could not be kept; a repeat of the same request will find the card moved on");
+    }
+    return { outcome: "delivered" };
   } finally {
     lock.release();
   }

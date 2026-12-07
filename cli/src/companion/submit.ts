@@ -45,6 +45,11 @@ export interface SubmitDeps {
 
 /** The words may be up to this many bytes (the Mac checks the same limit before it sends). */
 export const WORDS_MAX_BYTES = 8192;
+
+/** The captain's words, a task or an answer: something to read, at most the limit in UTF-8 bytes, with no NUL and no control character except a new line, a tab and a carriage return. */
+export function validWords(words: unknown): words is string {
+  return typeof words === "string" && words.trim() !== "" && Buffer.byteLength(words, "utf8") <= WORDS_MAX_BYTES && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(words);
+}
 /** The card's title: the words' first line, made plain, cut here. */
 const TITLE_MAX = 120;
 /** A git config is a few lines; one past this is not read. */
@@ -101,9 +106,7 @@ export async function submitTask(d: SubmitDeps, r: SubmitRequest): Promise<Submi
 
 async function decide(d: SubmitDeps, r: SubmitRequest): Promise<SubmitReply> {
   if (!validProject(r.project)) return refuse("bad-request", "That request cannot be read: the project is not a project name.");
-  if (typeof r.words !== "string" || r.words.trim() === "" || Buffer.byteLength(r.words, "utf8") > WORDS_MAX_BYTES || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(r.words)) {
-    return refuse("bad-request", "That request cannot be read: the words are empty, too long or hold a control character.");
-  }
+  if (!validWords(r.words)) return refuse("bad-request", "That request cannot be read: the words are empty, too long or hold a control character.");
   if (!requestId(r.requestId)) return refuse("bad-request", "That request cannot be read: its id is not a request id.");
 
   const seen = earlier(d.paths, r.requestId);

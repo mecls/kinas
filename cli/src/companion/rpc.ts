@@ -191,7 +191,7 @@ async function decideNow(deps: RpcDeps, request: Extract<Request, { verb: "decid
   if (engine !== "hermes") return { reply: { v: RPC_VERSION, error: "refused", why: `this machine is not the Hermes engine (${engine})` }, exit: 2 };
   if (deps.merge === undefined) return { reply: { v: RPC_VERSION, error: "decide-unavailable" }, exit: 1 };
   try {
-    const reply = await decide({ paths: deps.paths, merge: deps.merge, clock: deps.now, log: deps.log }, { task: request.task, key: request.key, kind: request.kind, requestId: request.request_id, from: request.from });
+    const reply = await decide({ paths: deps.paths, merge: deps.merge, clock: deps.now, log: deps.log }, request.kind === "answer" ? { task: request.task, key: request.key, kind: "answer", words: request.words, requestId: request.request_id, from: request.from } : { task: request.task, key: request.key, kind: "approve", requestId: request.request_id, from: request.from });
     return { reply: { v: RPC_VERSION, engine: "hermes", ...reply }, exit: 0 };
   } catch {
     deps.log("companion: decide failed");

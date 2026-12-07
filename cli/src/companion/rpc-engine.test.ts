@@ -377,3 +377,73 @@ describe("submit-task and set-allowlist (Slice 7)", () => {
     expect(readFileSync(allowlistFile(w.paths), "utf8")).toBe("{the captain's own edit");
   });
 });
+
+
+describe("the decide verb, answering a worker's question (Slice 8)", () => {
+  const CARD = "t_b2000002";
+  const answer = (over: Record<string, unknown> = {}) => ({ verb: "decide", task: CARD, key: "b1-1796588258", kind: "answer", words: "Yes, cover the docs.", request_id: "mac-ans-0001", from: "mac", ...over });
+
+  test("an answer is exactly these fields, with words, and the key of a question: a ready key or a stray field is refused", () => {
+    expect(validate(answer())).toEqual({ verb: "decide", task: CARD, key: "b1-1796588258", kind: "answer", words: "Yes, cover the docs.", request_id: "mac-ans-0001", from: "mac" });
+    for (const bad of [
+      answer({ extra: 1 }), answer({ words: undefined }), answer({ words: "" }), answer({ words: "  \n " }), answer({ words: 7 }), answer({ words: "a\0b" }), answer({ words: "x".repeat(8193) }),
+      answer({ words: "é".repeat(4097) }), answer({ from: "phone" }), answer({ from: undefined }), answer({ request_id: "../x" }), answer({ task: "../x" }), answer({ key: "" }), answer({ key: "a/b" }),
+    ]) expect(validate(bad), JSON.stringify(bad).slice(0, 70)).toHaveProperty("refused");
+    expect(validate(answer({ words: "x".repeat(8192) }))).toHaveProperty("verb", "decide");
+  });
+
+  test("an approve still carries no words: a field that is not its own is refused", () => {
+    const approve = { verb: "decide", task: CARD, key: `ready-${"a".repeat(40)}`, kind: "approve", request_id: "mac-1", from: "mac" };
+    expect(validate(approve)).toMatchObject({ kind: "approve" });
+    expect(validate({ ...approve, words: "yes" })).toHaveProperty("refused");
+    expect(validate({ ...approve, kind: "deny" })).toHaveProperty("refused");
+    expect(validate({ ...approve, kind: "escalate" })).toHaveProperty("refused");
+  });
+
+  /** A Hermes companion with a blocked card that asks a question, and a Kanban that remembers the comments. */
+  function withQuestion(w: ReturnType<typeof world>) {
+    const doc = JSON.parse(readFileSync(join(import.meta.dir, "..", "..", "..", "fixtures", "engine", "kanban", "show.blocked.synthetic.json"), "utf8"));
+    const state = { status: "blocked", comments: [] as string[] };
+    const calls: unknown[] = [];
+    const merge = {
+      kanban: {
+        async run(c: { call: string; words?: string }) {
+          calls.push(c);
+          if (c.call === "show") return { ok: true as const, json: { ...doc, task: { ...doc.task, status: state.status } } };
+          if (c.call === "comment") { state.comments.push(c.words!); return { ok: true as const, text: "ok" }; }
+          if (c.call === "unblock") { state.status = "ready"; return { ok: true as const, text: "ok" }; }
+          return { ok: false as const, why: "failed" as const };
+        },
+      },
+      github: { paths: { state: w.paths.state }, uid: process.getuid!(), now: () => 0, fetch: async () => ({ status: 599, text: async () => "" }) },
+      log: () => {}, sleep: async () => {},
+    };
+    return { w: { ...w, merge } as typeof w, state, calls };
+  }
+
+  test("a Hermes companion delivers the answer: the card is ready again, the reply names the engine and the outcome, exit 0", async () => {
+    const { w, state } = withQuestion(world({ hermes: true }));
+    const out = await ask(w, answer());
+    expect(out).toEqual({ exit: 0, reply: { v: 1, engine: "hermes", outcome: "delivered" } });
+    // the words the Mac sent are the words Hermes keeps, byte for byte
+    expect(state).toEqual({ status: "ready", comments: ["Yes, cover the docs."] });
+    expect(readdirSync(join(w.paths.state, "decisions")).filter((f: string) => f.endsWith(".json"))).toEqual(["mac-ans-0001.json"]);
+  });
+
+  test("the same request id again is already; a stale key is not_open; both answer with exit 0 and write nothing", async () => {
+    const { w, state } = withQuestion(world({ hermes: true }));
+    await ask(w, answer());
+    expect((await ask(w, answer())).reply).toMatchObject({ v: 1, engine: "hermes", outcome: "already" });
+    expect((await ask(w, answer({ request_id: "mac-ans-0002", key: "b9-1796599999" }))).reply).toMatchObject({ outcome: "not_open" });
+    expect(state.comments.length).toBe(1);
+  });
+
+  test("a Firstmate companion and a machine with neither engine refuse an answer and touch nothing", async () => {
+    for (const opts of [{ firstmate: true }, {}]) {
+      const { w, calls } = withQuestion(world(opts));
+      const out = await ask(w, answer());
+      expect(out.exit).toBe(2);
+      expect(calls.length).toBe(0);
+    }
+  });
+});

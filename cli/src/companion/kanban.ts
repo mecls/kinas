@@ -21,7 +21,10 @@ export type KanbanCall =
  /** Slice 7: the captain's task for the planner, one card on one project. Hermes dedupes on `key`, and prints the card as JSON (the same card for a repeated key). */
  | { call: "create"; title: string; body: string; project: string; key: string }
  /** Slice 7: a card that is off the allow-list is held, with the reason. Prints text; the exit code is the truth. */
- | { call: "block"; id: string; kind: "capability"; reason: string };
+ | { call: "block"; id: string; kind: "capability"; reason: string }
+ /** Slice 8: the captain's answer to a worker's question, written as a comment by the captain; then `unblock` returns the card to `ready` for the runner. */
+ | { call: "comment"; id: string; words: string }
+ | { call: "unblock"; id: string };
 
 /** Free text for an argument: 1 to `max` characters, no control character, no NUL. */
 function plain(text: string, max: number): string {
@@ -62,6 +65,12 @@ export function argvOf(c: KanbanCall): string[] {
         "kanban", "create", "--assignee", "cto", "--tenant", c.project, "--idempotency-key", c.key, "--created-by", "captain",
         `--body=${words(c.body, 8192)}`, "--json", "--", plain(c.title, 200),
       ];
+    case "comment":
+      if (!validCardId(c.id)) throw new Error("not a card id");
+      return ["kanban", "comment", c.id, "--author", "captain", "--", words(c.words, 8192)];
+    case "unblock":
+      if (!validCardId(c.id)) throw new Error("not a card id");
+      return ["kanban", "unblock", c.id];
     case "block":
       if (!validCardId(c.id) || c.kind !== "capability") throw new Error("not a card or a kind");
       return ["kanban", "block", c.id, "--kind", c.kind, "--", plain(c.reason, 300)];
@@ -97,7 +106,7 @@ export function kanbanRunner(d: KanbanDeps, home: string): Kanban {
       if (r.timedOut) return { ok: false, why: "timed-out" };
       if (r.code === null && r.error) return { ok: false, why: "not-installed" };
       if (r.code !== 0) return { ok: false, why: "failed" };
-      if (call.call === "version" || call.call === "complete" || call.call === "block") return { ok: true, text: r.stdout };
+      if (call.call === "version" || call.call === "complete" || call.call === "block" || call.call === "comment" || call.call === "unblock") return { ok: true, text: r.stdout };
       try {
         return { ok: true, json: JSON.parse(r.stdout) };
       } catch {

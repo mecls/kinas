@@ -99,6 +99,17 @@ test("takeSubmissions only reads, and only the waiting ones", () => {
   expect(body).not.toMatch(/ctx\.db\.(insert|patch|replace|delete)/);
 });
 
+test("the cron that expires a waiting task erases its words in the same write, touches only waiting ones, and never deletes", () => {
+  const text = source("crons.ts");
+  const start = text.indexOf("export const expirePendingSubmissions");
+  const body = text.slice(start, text.indexOf("export const", start + 10));
+  expect(body).toContain('q.eq("status", "pending")');
+  expect(body).toContain("SUBMISSION_TTL_MS");
+  expect(body).toMatch(/ctx\.db\.patch\(s\._id, \{[^}]*status: "expired"[^}]*words: ""/);
+  expect(body).not.toMatch(/ctx\.db\.delete/);
+  expect(text).toMatch(/crons\.interval\("expire pending submissions"/);
+});
+
 test("a phone can't pair another phone, and the companion's functions aren't in the phone's file", () => {
   expect(source("phone.ts")).not.toMatch(/startPairing|requireCompanion|COMPANION_SECRET/);
   expect(source("companion.ts")).not.toMatch(/deviceOf|tokenHash/);

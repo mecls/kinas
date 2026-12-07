@@ -23,7 +23,8 @@ interface DecideCommon {
 export interface ApproveRequest extends DecideCommon {
   key: string;
   kind: "approve";
-  from: "mac";
+  /** The phone's Approve arrives through the cloud store, never the door. */
+  from: "mac" | "phone";
 }
 /** The captain's answer to a worker's question: the key is the question's block, `b<run>-<seconds>`. The phone's arrives through the cloud store (`from: "phone"`), never the door. */
 export interface AnswerRequest extends DecideCommon {
@@ -169,7 +170,7 @@ async function answerQuestion(d: DecideDeps, r: AnswerRequest): Promise<DecideRe
   try {
     const shown = await d.merge.kanban.run({ call: "show", id: r.task });
     const detail = shown.ok && "json" in shown ? normalizeShow(shown.json) : null;
-    if (detail === null || "refused" in detail) return { outcome: "refused", reason: "kanban-failed", why: WHY.kanban };
+    if (detail === null || "refused" in detail || detail.card.id !== r.task) return { outcome: "refused", reason: "kanban-failed", why: WHY.kanban };
     const block = latestBlock(detail);
     const open = block !== null && block.key === r.key;
     const resuming = earlier !== null && earlier.stage === "commented";

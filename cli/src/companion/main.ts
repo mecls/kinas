@@ -18,6 +18,7 @@ import { engineLoop } from "./engine-run.ts";
 import { kanbanRunner } from "./kanban.ts";
 import { lastReading, loop, readOnce, type Deps } from "./run.ts";
 import type { SetupDeps } from "./setup.ts";
+import { engineCloudOf } from "./engine-cloud.ts";
 import { tokenCommand } from "./engine-token.ts";
 import type { MergeDeps } from "./merge.ts";
 import type { SubmitDeps } from "./submit.ts";
@@ -192,7 +193,15 @@ export async function companion(args: string[]): Promise<number> {
     if (engine === "hermes") {
       const home = homedir();
       const log = (line: string) => process.stderr.write(`${line}\n`);
-      return engineLoop({ paths, version: COMPANION_VERSION, clock: Date.now, log, kanban: kanbanRunner({ bin: paths.hermes, hermesHome: paths.hermesHome, path: companionPath(home, executable) }, home) });
+      // The store this machine has, if any: the lab has none until the cut-over (cloud option A), so by default nothing here leaves the machine.
+      const store = engineCloudOf(process.env, paths, home, process.getuid?.() ?? -1, log);
+      const merge = mergeDeps(paths, log);
+      const submit = submitDeps(paths, log);
+      return engineLoop({
+        paths, version: COMPANION_VERSION, clock: Date.now, log, kanban: kanbanRunner({ bin: paths.hermes, hermesHome: paths.hermesHome, path: companionPath(home, executable) }, home),
+        ...(store === null ? {} : { cloud: { cloud: store.cloud, label: store.label } }),
+        ...(store === null || merge === undefined || submit === undefined ? {} : { decide: { paths, merge, clock: Date.now, log }, submit }),
+      });
     }
     return loop(runDeps(paths));
   }

@@ -3,13 +3,19 @@
 // log gets one line per event and never a card, a title or a path. The cloud store is not touched here: until the cut-over the
 // old companion is its only consumer (the captain, 2026-12-06, option A).
 
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, statfsSync, writeFileSync } from "node:fs";
 import { cpus, freemem, homedir, totalmem } from "node:os";
 import { parseReading, parseRunnerStatus, type CrewReading, type Known, type Lane, type RunnerStatus } from "@kinas/engine-contract";
 import type { Kanban, KanbanDetail } from "./kanban.ts";
 import type { Paths } from "./paths.ts";
 import { buildReading } from "./reading.ts";
 import { readAllowlist } from "./allowlist.ts";
+import { freshTend, type TendState } from "./cloud.ts";
+import type { DecideDeps } from "./decide.ts";
+import { enginePhoneLoop } from "./engine-phone.ts";
+import { tendEngineCloud, type EngineCloud } from "./engine-cloud.ts";
+import { summaryOfEngine } from "./engine-summary.ts";
+import type { SubmitDeps } from "./submit.ts";
 import { readModelBusy, readRecentTaskSeconds } from "./runner-files.ts";
 import { runnerCheck } from "./runner-link.ts";
 import { scrub } from "./scrub.ts";
@@ -58,6 +64,14 @@ export interface EngineLoopDeps {
   uid?: number;
   /** That user's home, which no box may write. Default: this process's. */
   home?: string;
+  /**
+   * The store this machine has, if any (cloud option A: the lab has none until the cut-over). With one, each reading tells it a beat and the summary of the
+   * reading in the phone's words, and the loop takes the phone's answers and task submissions.
+   */
+  cloud?: { cloud: EngineCloud; label: string };
+  /** What delivering a phone's answer or Approve needs; with `submit`, what its task needs. Without them the store is told the reading and takes nothing. */
+  decide?: DecideDeps;
+  submit?: SubmitDeps;
 }
 
 export interface EngineLoopState {
@@ -67,8 +81,20 @@ export interface EngineLoopState {
   blockTried: Map<string, number>;
   /** The cards whose failed block has been said in the log once. */
   blockSaid: Set<string>;
+  /** When the store was last told of the reading and of a beat. */
+  tend: TendState;
 }
-export const freshEngineState = (): EngineLoopState => ({ cache: new Map(), cpu: null, blockTried: new Map(), blockSaid: new Set() });
+export const freshEngineState = (): EngineLoopState => ({ cache: new Map(), cpu: null, blockTried: new Map(), blockSaid: new Set(), tend: freshTend() });
+
+/** This machine's disk as a percentage used (the phone's summary has one); 0 when it cannot be read, as the Firstmate summary does. */
+function diskPct(home: string): number {
+  try {
+    const s = statfsSync(home);
+    return s.blocks > 0 ? Math.round(100 * (1 - s.bavail / s.blocks)) : 0;
+  } catch {
+    return 0;
+  }
+}
 
 /** A card Hermes would not hold is asked again no sooner than this. */
 export const BLOCK_RETRY_MS = 10 * 60_000;
@@ -149,7 +175,13 @@ export async function readEngineOnce(d: EngineLoopDeps, since: number, state: En
   if (built.ok) {
     const extra = [sandboxCheck(d, now, built.reading), ...(list.state === "damaged" ? [{ id: "allowlist", ok: false, why: `${list.why}: nothing is held or sent until it is put right`.slice(0, 200) }] : [])];
     const engine = { ...built.reading.engine, checks: [...built.reading.engine.checks, ...extra] };
-    writeWhole(d.paths, { ...built.reading, engine });
+    const whole = { ...built.reading, engine };
+    writeWhole(d.paths, whole);
+    if (d.cloud) {
+      const known = (n: unknown): number => (typeof n === "number" ? n : 0);
+      const summary = summaryOfEngine(whole, d.cloud.label, now, { cpu: known(health.cpu_pct), memPct: known(health.ram_used_pct), diskPct: diskPct(d.home ?? homedir()) });
+      await tendEngineCloud(d.cloud.cloud, summary, d.cloud.label, d.version, st.tend, now, d.log);
+    }
     if (list.state === "ok") await holdOffList(d, st, now, built.reading, list.projects);
     return { ok: true };
   }
@@ -169,6 +201,7 @@ export async function readEngineOnce(d: EngineLoopDeps, since: number, state: En
 /** The loop: a reading now, then every READ_EVERY_MS after the last finished. Never returns. */
 export async function engineLoop(d: EngineLoopDeps, sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms))): Promise<never> {
   const since = d.clock();
+  if (d.cloud && d.decide && d.submit) void enginePhoneLoop({ cloud: d.cloud.cloud, decide: d.decide, submit: d.submit, clock: d.clock, log: d.log });
   const state = freshEngineState();
   for (;;) {
     try {

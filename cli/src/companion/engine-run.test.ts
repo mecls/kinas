@@ -5,6 +5,8 @@ import { join } from "node:path";
 import { parseReading } from "@kinas/engine-contract";
 import { HERMES_PIN, healthNow, pinnedVersion, readEngineOnce, readRunnerStatus, type EngineLoopDeps } from "./engine-run.ts";
 import type { Kanban, KanbanCall, KanbanResult } from "./kanban.ts";
+import { CloudError, freshTend } from "./cloud.ts";
+import { engineFileCloud } from "./engine-cloud.ts";
 import { fakeProc } from "./fake-proc.ts";
 import { companionPaths } from "./paths.ts";
 import { NOW as S_NOW, UID, record, tree, idleTree } from "./runner-link.test-support.ts";
@@ -436,6 +438,70 @@ describe("the cloud allow-list in the reading, and a card off it (Slice 7; PRD r
       expect(w.logs.filter((l) => l.includes("allow-list")).length).toBe(1);
       expect(w.logs.join("\n")).not.toContain("client-portal");
       expect(existsSync(w.paths.engineReading)).toBe(true);
+    } finally {
+      w.done();
+    }
+  });
+});
+
+describe("the engine's companion and the cloud store (Slice 8; cloud option A)", () => {
+  const storeFile = () => join(mkdtempSync(join(tmpdir(), "kinas-engine-store-")), "cloud.jsonl");
+  const ops = (file: string) => (existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").map((l) => JSON.parse(l) as { op: string; summary?: { board: { task: string; word: string }[]; waiting: unknown[]; allowlist: string[]; label: string } }) : []);
+
+  test("with no store, nothing is sent anywhere: the reading is written and that is all (the lab until the cut-over)", async () => {
+    const w = world();
+    try {
+      await readEngineOnce(w.deps, NOW, null);
+      expect(existsSync(w.paths.engineReading)).toBe(true);
+      expect(w.logs.filter((l) => /cloud/.test(l))).toEqual([]);
+    } finally {
+      w.done();
+    }
+  });
+
+  test("with a store, each reading tells it a beat and the summary in the phone's own words, and the allow-list's names", async () => {
+    const w = world();
+    try {
+      const file = storeFile();
+      const deps = { ...w.deps, cloud: { cloud: engineFileCloud(file), label: "lab" } };
+      mkdirSync(w.paths.runnerDir, { recursive: true });
+      writeFileSync(join(w.paths.runnerDir, "allowlist.json"), '{"v":1,"projects":["kinas"]}');
+      const state = { cache: new Map(), cpu: null, blockTried: new Map(), blockSaid: new Set(), tend: freshTend() } as never;
+      await readEngineOnce(deps, NOW, state);
+      const [beat, reading] = ops(file);
+      expect(beat!.op).toBe("heartbeat");
+      expect(reading!.op).toBe("replaceReading");
+      expect(reading!.summary!.label).toBe("lab");
+      expect(reading!.summary!.allowlist).toEqual(["kinas"]);
+      expect(reading!.summary!.board.map((t) => t.task).sort()).toEqual(["t_a1000001", "t_b2000002", "t_c3000003"]);
+      // The same reading a moment later is not told again.
+      await readEngineOnce({ ...deps, clock: () => NOW + 15_000 }, NOW, state);
+      expect(ops(file).length).toBe(2);
+    } finally {
+      w.done();
+    }
+  });
+
+  test("a store that fails is logged by its word alone and never stops the reading from being written", async () => {
+    const w = world();
+    try {
+      const file = storeFile();
+      const down = { ...engineFileCloud(file), heartbeat: async () => { throw new CloudError("unreachable"); } };
+      await readEngineOnce({ ...w.deps, cloud: { cloud: down, label: "lab" } }, NOW, null);
+      expect(existsSync(w.paths.engineReading)).toBe(true);
+      expect(w.logs).toContain("companion: cloud failed (unreachable)");
+    } finally {
+      w.done();
+    }
+  });
+
+  test("the summary the store is told holds nothing the store must not see: no path, branch, link or key from the cards", async () => {
+    const w = world();
+    try {
+      const file = storeFile();
+      await readEngineOnce({ ...w.deps, cloud: { cloud: engineFileCloud(file), label: "lab" } }, NOW, null);
+      const text = readFileSync(file, "utf8");
+      for (const bad of ["/work/example", "wt/x", "https://", "worktree", "ghp_"]) expect(text, bad).not.toContain(bad);
     } finally {
       w.done();
     }

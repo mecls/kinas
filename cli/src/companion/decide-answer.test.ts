@@ -143,6 +143,20 @@ describe("an answer to a question that is no longer the open one (test 14: a sta
     expect(await decide(w.deps, answerReq({ key: "b3-1796588300", requestId: "mac-ans-0002" }))).toEqual({ outcome: "delivered" });
   });
 
+  test("a card Hermes answers with is the card that was asked for: any other is the engine's trouble, with nothing written", async () => {
+    const w = world();
+    const k = w.deps.merge.kanban;
+    w.deps.merge.kanban = {
+      async run(c) {
+        const r = await k.run(c);
+        if (c.call === "show" && r.ok && "json" in r) (r.json as { task: { id: string } }).task.id = "t_ffffffff";
+        return r;
+      },
+    };
+    expect(await decide(w.deps, answerReq())).toMatchObject({ outcome: "refused", reason: "kanban-failed" });
+    expect(writes(w.calls)).toEqual([]);
+  });
+
   test("a card Hermes cannot show is refused as the engine's trouble, with nothing written", async () => {
     const w = world({ fail: "show" });
     expect(await decide(w.deps, answerReq())).toMatchObject({ outcome: "refused", reason: "kanban-failed" });

@@ -531,6 +531,37 @@ mod tests {
         }
     }
 
+    /// Fails if the store's guard is still held while the door is called (ADR 0005): a reader on another thread must be able to
+    /// take it from inside the call.
+    #[test]
+    fn the_store_is_free_while_the_door_is_called() {
+        let (_d, store) = open();
+        let store = std::sync::Arc::new(store);
+        let free = |store: &std::sync::Arc<Store>| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let other = store.clone();
+            std::thread::spawn(move || {
+                drop(other.conn());
+                let _ = tx.send(());
+            });
+            rx.recv_timeout(std::time::Duration::from_secs(2)).is_ok()
+        };
+        let seen = std::cell::Cell::new(None);
+        submit(&store, "kinas", "words", ID, None, NOW, |_, _| {
+            seen.set(Some(free(&store)));
+            Ok(json!({"v": 1, "engine": "hermes", "outcome": "created", "task": TASK}))
+        })
+        .unwrap();
+        assert_eq!(seen.get(), Some(true), "a submit holds the store while it waits for the door");
+        seen.set(None);
+        set_allowlist(&store, "kinas", true, |_, _| {
+            seen.set(Some(free(&store)));
+            Ok(json!({"v": 1, "engine": "hermes", "outcome": "changed", "allowlist": []}))
+        })
+        .unwrap();
+        assert_eq!(seen.get(), Some(true), "an allow-list change holds the store while it waits for the door");
+    }
+
     // ----- what goes out -----
 
     /// Fails if the request id is rewritten, the words are touched, or what is asked differs from one call to the next: the

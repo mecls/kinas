@@ -18,6 +18,7 @@ import { engineLoop } from "./engine-run.ts";
 import { kanbanRunner } from "./kanban.ts";
 import { lastReading, loop, readOnce, type Deps } from "./run.ts";
 import type { SetupDeps } from "./setup.ts";
+import { tokenCommand } from "./engine-token.ts";
 import { workerToken, type TokenDeps } from "./tokens.ts";
 import { answersMayFlow, REFUSED_EXIT, workerLaunch, type WorkerDeps } from "./worker.ts";
 
@@ -26,6 +27,7 @@ export const COMPANION_USAGE = [
   "  companion rpc       (on the VPS) answer one request from Kinas on the Mac: JSON on stdin, JSON on stdout",
   "  companion worker-launch <task id> <folder> <claude's arguments…>",
   "                      (on the VPS, run by Kinas's claude wrapper) a Firstmate worker's sandbox settings, or why not",
+  "  companion token mint <owner/name> | token revoke   (on the lab, run by the runner) a task's GitHub token on stdout; its end, the token on stdin",
 ];
 
 /** Herdr's session the crew runs in on the VPS (ADR 0024). */
@@ -192,6 +194,10 @@ export async function companion(args: string[]): Promise<number> {
     }
     process.stdout.write(`${out.sha256}\n${out.file}\n${out.tmp}\n`);
     return 0;
+  }
+  if (sub === "token") {
+    const paths = companionPaths();
+    return tokenCommand(rest, { deps: tokenDeps(paths), stdin: () => readStdin(8193), out: (t) => void process.stdout.write(t), err: (t) => void process.stderr.write(t) });
   }
   process.stderr.write(`usage:\n${COMPANION_USAGE.join("\n")}\n`);
   return 64;

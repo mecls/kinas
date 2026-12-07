@@ -96,8 +96,8 @@ export function jwt(app: App, nowMs: number): string {
   return `${head}.${body}.${b64url(sig)}`;
 }
 
-const OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
-const NAME = /^[A-Za-z0-9._-]{1,100}$/;
+export const OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
+export const NAME = /^[A-Za-z0-9._-]{1,100}$/;
 
 /** `owner/name` from an origin URL on github.com — ssh (both spellings) or https — and nothing else. */
 export function repoOf(url: string): Repo | null {

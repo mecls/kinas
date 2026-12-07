@@ -167,19 +167,24 @@ pub(crate) fn before_the_decision(conn: &Connection, org: &str, task: &str, key:
     crate::place::engine_place(conn, org).ok_or_else(|| refuse("no_engine_address", crate::readers::crew::engine::NO_ADDRESS))
 }
 
-/// A request id for one call: `mac-<unix ms>-<8 lowercase hex>`, the hex from the random tail of a v7 UUID. A resend of
-/// the same call is not made here: each call is a new id.
+/// The process's own count of request ids made: one more each call, so no two ids of one run can be the same whatever the
+/// clock and the random tail do. (The companion takes a repeated id for the same request, so a repeat would skip an Approve.)
+static REQUEST_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 pub(crate) fn next_counter() -> u64 {
-    0
+    REQUEST_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
-pub(crate) fn make_request_id(ms: i64, _counter: u64, tail: &str) -> String {
-    format!("mac-{ms}-{tail}")
+/// `mac-<unix ms>-<count in hex>-<4 hex>`: at most 4 + 20 + 16 + 4 + 3 characters, inside the companion's pattern.
+pub(crate) fn make_request_id(ms: i64, counter: u64, tail: &str) -> String {
+    format!("mac-{ms}-{counter:x}-{tail}")
 }
 
+/// A request id for one call. The count makes it unique within a run; the time and the random tail keep it apart from the
+/// ids of an earlier run (the count starts again at zero).
 pub(crate) fn new_request_id() -> String {
     let random = uuid::Uuid::now_v7().simple().to_string();
-    format!("mac-{}-{}", crate::store::now_ms(), &random[random.len() - 8..])
+    make_request_id(crate::store::now_ms(), next_counter(), &random[random.len() - 4..])
 }
 
 const MAX_WHY: usize = 240;

@@ -96,8 +96,8 @@ export function jwt(app: App, nowMs: number): string {
   return `${head}.${body}.${b64url(sig)}`;
 }
 
-export const OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
-export const NAME = /^[A-Za-z0-9._-]{1,100}$/;
+const OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
+const NAME = /^[A-Za-z0-9._-]{1,100}$/;
 
 /** `owner/name` from an origin URL on github.com — ssh (both spellings) or https — and nothing else. */
 export function repoOf(url: string): Repo | null {
@@ -111,8 +111,7 @@ export function repoOf(url: string): Repo | null {
   return { owner, name };
 }
 
-/** One call to api.github.com: a fixed base, a method, a path built by the caller from validated parts, a bearer token. Never throws; a GitHub that does not answer is a `problem`. */
-export async function githubCall(d: AppDeps, method: string, path: string, auth: string, body?: unknown): Promise<{ status: number; doc: unknown } | { problem: string }> {
+async function call(d: AppDeps, method: string, path: string, auth: string, body?: unknown): Promise<{ status: number; doc: unknown } | { problem: string }> {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), TIMEOUT_MS);
   try {
@@ -163,7 +162,7 @@ const describe = (p: unknown) =>
 
 /** The App's installation for one repository: refused when the App isn't installed there. */
 export async function installationOf(d: AppDeps, app: App, repo: Repo): Promise<{ id: number } | { problem: string }> {
-  const r = await githubCall(d, "GET", `/repos/${repo.owner}/${repo.name}/installation`, jwt(app, d.now()));
+  const r = await call(d, "GET", `/repos/${repo.owner}/${repo.name}/installation`, jwt(app, d.now()));
   if ("problem" in r) return r;
   if (r.status === 404) return { problem: `the App isn't installed on ${repo.owner}/${repo.name}` };
   if (r.status === 401) return { problem: "GitHub refused the App's key" };
@@ -185,7 +184,7 @@ export interface Minted {
  * reaching further than asked is never written.
  */
 export async function mint(d: AppDeps, app: App, installation: number, repo: Repo): Promise<Minted | { problem: string }> {
-  const r = await githubCall(d, "POST", `/app/installations/${installation}/access_tokens`, jwt(app, d.now()), { repositories: [repo.name], permissions: APP_PERMISSIONS });
+  const r = await call(d, "POST", `/app/installations/${installation}/access_tokens`, jwt(app, d.now()), { repositories: [repo.name], permissions: APP_PERMISSIONS });
   if ("problem" in r) return r;
   if (r.status !== 201) return { problem: `GitHub answered ${r.status} for a token` };
   const token = field(r.doc, "token");
@@ -202,13 +201,13 @@ export async function mint(d: AppDeps, app: App, installation: number, repo: Rep
 
 /** Ends a token before its hour (204). A token already expired or revoked answers 401: ended either way. */
 export async function revoke(d: AppDeps, token: string): Promise<boolean> {
-  const r = await githubCall(d, "DELETE", "/installation/token", token);
+  const r = await call(d, "DELETE", "/installation/token", token);
   return !("problem" in r) && (r.status === 204 || r.status === 401);
 }
 
 /** The App GitHub knows, with exactly the three permissions; else why not. */
 export async function appCheck(d: AppDeps, app: App): Promise<{ name: string } | { problem: string }> {
-  const r = await githubCall(d, "GET", "/app", jwt(app, d.now()));
+  const r = await call(d, "GET", "/app", jwt(app, d.now()));
   if ("problem" in r) return r;
   if (r.status === 401) return { problem: "GitHub refused the App's key: check app.json's id and key.pem" };
   if (r.status !== 200) return { problem: `GitHub answered ${r.status} for the App` };

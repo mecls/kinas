@@ -3,7 +3,8 @@
 // sandbox; the runner, outside the box, asks for a token for one repository, pushes the tested commit with it, and ends it. The token goes
 // out once, on stdout, and comes back in on stdin for the revoke; it is never in an argument list and never in a refusal.
 
-import { installationOf, mint, NAME, OWNER, readApp, revoke, type AppDeps, type Repo } from "./github-app.ts";
+import { NAME, OWNER } from "./engine-github.ts";
+import { installationOf, mint, readApp, revoke, type AppDeps, type Repo } from "./github-app.ts";
 
 export interface MintReply {
   v: 1;

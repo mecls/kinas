@@ -11,7 +11,8 @@
 // protection, rulesets) refuse a merge whose required checks are not green. The App cannot read check runs or commit statuses; widening it to do
 // so is the captain's decision (ADR 0029 term 1). A repository with no required checks has none to wait for, and `clean` says so.
 
-import { githubCall, revoke, type AppDeps } from "./github-app.ts";
+import { githubCall } from "./engine-github.ts";
+import { revoke, type AppDeps } from "./github-app.ts";
 import { parseRepo, tokenMint } from "./engine-token.ts";
 import type { Kanban, KanbanRun } from "./kanban.ts";
 import { normalizeShow } from "./kanban.ts";

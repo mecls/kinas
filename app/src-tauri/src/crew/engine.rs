@@ -169,6 +169,14 @@ pub(crate) fn before_the_decision(conn: &Connection, org: &str, task: &str, key:
 
 /// A request id for one call: `mac-<unix ms>-<8 lowercase hex>`, the hex from the random tail of a v7 UUID. A resend of
 /// the same call is not made here: each call is a new id.
+pub(crate) fn next_counter() -> u64 {
+    0
+}
+
+pub(crate) fn make_request_id(ms: i64, _counter: u64, tail: &str) -> String {
+    format!("mac-{ms}-{tail}")
+}
+
 pub(crate) fn new_request_id() -> String {
     let random = uuid::Uuid::now_v7().simple().to_string();
     format!("mac-{}-{}", crate::store::now_ms(), &random[random.len() - 8..])
@@ -533,24 +541,51 @@ mod tests {
         assert_eq!(at("short".into()), "short");
     }
 
-    /// Fails if a request id is not made per call, is not the pattern the companion accepts, or comes from nothing random.
+    fn id_pattern(id: &str) -> bool {
+        let b = id.as_bytes();
+        (1..=96).contains(&b.len()) && b[0].is_ascii_alphanumeric() && b.iter().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b':' | b'-'))
+    }
+
+    /// Fails if a request id is not made per call, is not the pattern the companion accepts, or has the wrong parts.
     #[test]
     fn request_ids_are_distinct_and_always_the_pattern() {
-        let pattern = |id: &str| {
-            let b = id.as_bytes();
-            (1..=96).contains(&b.len()) && b[0].is_ascii_alphanumeric() && b.iter().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b':' | b'-'))
-        };
         let mut seen = std::collections::HashSet::new();
         for _ in 0..1000 {
             let id = new_request_id();
-            assert!(pattern(&id), "{id}");
+            assert!(id_pattern(&id), "{id}");
             let parts: Vec<&str> = id.split('-').collect();
-            assert_eq!(parts.len(), 3, "{id}");
+            assert_eq!(parts.len(), 4, "{id}");
             assert_eq!(parts[0], "mac");
             assert!(parts[1].len() == 13 && parts[1].bytes().all(|c| c.is_ascii_digit()), "{id}");
-            assert!(parts[2].len() == 8 && parts[2].bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)), "{id}");
+            assert!(!parts[2].is_empty() && parts[2].bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)), "{id}");
+            assert!(parts[3].len() == 4 && parts[3].bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)), "{id}");
             assert!(seen.insert(id.clone()), "{id} came twice");
         }
+    }
+
+    /// Fails if two calls in the same millisecond with the same random tail can share an id: the companion takes a repeated id
+    /// for the same request, and an Approve would be skipped.
+    #[test]
+    fn the_same_millisecond_and_the_same_random_tail_still_give_distinct_ids() {
+        let ids: Vec<String> = (0..10_000u64).map(|n| make_request_id(1796590000000, n, "0a1b")).collect();
+        let distinct: std::collections::HashSet<&String> = ids.iter().collect();
+        assert_eq!(distinct.len(), ids.len());
+        assert_eq!(make_request_id(1796590000000, 255, "0a1b"), "mac-1796590000000-ff-0a1b");
+        assert_eq!(make_request_id(1796590000000, 0, "0a1b"), "mac-1796590000000-0-0a1b");
+        assert!(ids.iter().all(|id| id_pattern(id)));
+        // The largest counter still fits the pattern's length.
+        assert!(id_pattern(&make_request_id(i64::MAX, u64::MAX, "ffff")));
+        // And the process's own counter never repeats a value, whatever the clock and the tail do.
+        let counters: std::collections::HashSet<u64> = (0..5000).map(|_| next_counter()).collect();
+        assert_eq!(counters.len(), 5000);
+    }
+
+    /// Fails if the process's counter is shared by nothing: ids made from many threads at once must all differ.
+    #[test]
+    fn ids_made_on_many_threads_at_once_are_all_distinct() {
+        let handles: Vec<_> = (0..8).map(|_| std::thread::spawn(|| (0..500).map(|_| new_request_id()).collect::<Vec<_>>())).collect();
+        let all: Vec<String> = handles.into_iter().flat_map(|h| h.join().unwrap()).collect();
+        assert_eq!(all.iter().collect::<std::collections::HashSet<_>>().len(), 4000);
     }
 
     /// Fails if a refusal or a missing change is announced as a change to the crew, or a change is not.

@@ -198,6 +198,12 @@ impl Request {
         Request::SubmitTask(SubmitBody { project, words, request_id })
     }
 
+    /// STUB (red step).
+    pub(crate) fn decide_answer(task: String, key: String, words: String, request_id: String) -> Request {
+        let _ = words;
+        Request::decide(task, key, request_id)
+    }
+
     /// A project switched on or off the Hermes engine's allow-list.
     pub(crate) fn set_allowlist(project: String, on: bool) -> Request {
         Request::SetAllowlist(AllowlistBody { project, on, confirm: true })
@@ -485,6 +491,28 @@ mod tests {
         let v: serde_json::Value = serde_json::to_value(&r).unwrap();
         assert_eq!(v.as_object().unwrap().len(), 6);
         assert_eq!((&v["kind"], &v["from"]), (&serde_json::json!("approve"), &serde_json::json!("mac")));
+    }
+
+    /// Slice 8: the captain's answer to a worker's question is `decide` with `kind: "answer"`; `kind` and `from` are fixed words.
+    #[test]
+    fn a_decide_answer_request_is_exactly_the_companion_s_shape() {
+        let r = Request::decide_answer("t_0a1b2c3d".into(), "b4-1796590000".into(), "Yes — use the \"new\" one\nthanks".into(), "mac-1796590000000-0-0a1b".into());
+        assert_eq!(
+            serde_json::to_string(&r).unwrap(),
+            r#"{"verb":"decide","task":"t_0a1b2c3d","key":"b4-1796590000","kind":"answer","words":"Yes — use the \"new\" one\nthanks","request_id":"mac-1796590000000-0-0a1b","from":"mac"}"#
+        );
+        assert_eq!(r.name(), "decide");
+        assert_eq!(r.limit(), RPC_LIMIT);
+        let v: serde_json::Value = serde_json::to_value(&r).unwrap();
+        assert_eq!(v.as_object().unwrap().len(), 7);
+        assert_eq!((&v["kind"], &v["from"]), (&serde_json::json!("answer"), &serde_json::json!("mac")));
+        // The words and the request id go out as they came in, on every call.
+        let again = Request::decide_answer("t_0a1b2c3d".into(), "b4-1796590000".into(), "  a \u{a0}b\r\n ".into(), "mac-1796590000000-0-0a1b".into());
+        let v = serde_json::to_value(&again).unwrap();
+        assert_eq!((v["words"].as_str(), v["request_id"].as_str()), (Some("  a \u{a0}b\r\n "), Some("mac-1796590000000-0-0a1b")));
+        // An Approve is still an Approve: `kind` approve, no words.
+        let a = serde_json::to_value(Request::decide("t_0a1b2c3d".into(), "ready-x".into(), "r".into())).unwrap();
+        assert_eq!((a["kind"].as_str(), a.get("words")), (Some("approve"), None));
     }
 
     /// Slice 7: a submit is asked as the companion's validator takes it: a project, the words and the request id, nothing else.

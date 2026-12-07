@@ -5,7 +5,7 @@
 //! engine in use is Hermes with an address, and a reply that is not the Hermes engine's own, or not exactly the shape the
 //! contract fixes, is the one fixed line.
 
-use super::engine::{clip_why, reason_ok, refuse};
+use super::engine::{clip_why, reason_ok, refuse, DecideOutcome, EngineDecision};
 use super::engine_read::{engine_of, Engine};
 use super::remote_cmds::{reach_of, status_of, MachineState};
 use super::CrewError;
@@ -284,6 +284,38 @@ pub async fn crew_set_allowlist(app: AppHandle, project: String, on: bool) -> Re
     })
     .await
     .map_err(|e| CrewError::internal(format!("the allow-list did not finish: {e}")))?
+}
+
+// ----- the captain's answer to a worker's question (slice 8) -----
+
+/// STUB (red step).
+pub(crate) fn answer_key(_key: &str) -> bool {
+    false
+}
+
+/// STUB (red step).
+pub(crate) fn before_the_answer(conn: &Connection, org: &str, _task: &str, _key: &str, _words: &str, _request_id: &str) -> Result<(String, String), CrewError> {
+    engine_address(conn, org)
+}
+
+/// STUB (red step).
+pub(crate) fn after_an_answer(_outcome: DecideOutcome) -> (bool, bool) {
+    (false, false)
+}
+
+/// STUB (red step).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn answer(
+    _store: &Store,
+    _task: &str,
+    _key: &str,
+    _words: &str,
+    _request_id: &str,
+    _failing_since: Option<i64>,
+    _now: i64,
+    _call: impl FnOnce(&str, &Request) -> Result<serde_json::Value, Unreachable>,
+) -> Result<EngineDecision, CrewError> {
+    Err(refuse("stub", "stub"))
 }
 
 fn tell_the_crew(app: &AppHandle) {
@@ -860,6 +892,318 @@ mod tests {
         }
         let e = read_allowlist(Err(Unreachable::CompanionRefused), "lab").unwrap_err();
         assert_eq!((e.code, e.message.as_str()), ("not_hermes", NOT_HERMES));
+    }
+
+    // ----- the captain's answer (slice 8) -----
+
+    const KEY: &str = "b4-1796590000";
+    const NOT_A_QUESTION: &str = "That is not a question of the Hermes engine";
+
+    fn try_answer(store: &Store, task: &str, key: &str, words: &str, id: &str, door: &Door) -> Result<EngineDecision, CrewError> {
+        answer(store, task, key, words, id, None, NOW, |t, r| door.call(t, r))
+    }
+
+    fn delivered(edit: impl FnOnce(&mut Value)) -> Value {
+        let mut v = json!({"v": 1, "engine": "hermes", "outcome": "delivered"});
+        edit(&mut v);
+        v
+    }
+
+    fn answered() -> Door {
+        Door::says(delivered(|_| {}))
+    }
+
+    /// Fails if a key that is not a Hermes question's (`b`, the block count, `-`, the time) can start a call.
+    #[test]
+    fn only_b_digits_dash_digits_is_a_question_key() {
+        for good in ["b4-1796590000", "b0-0", "b1-1", "b1234567890-123456789012", "b4-1796590000000"] {
+            assert!(answer_key(good), "{good:?}");
+        }
+        let ready = format!("ready-{}", "0123456789abcdef0123456789abcdef01234567");
+        for bad in [
+            ready.as_str(), "", "b", "b4", "b4-", "b-1", "B4-1", "b4-1\n", "\nb4-1", " b4-1", "b4-1 ", "b4_1", "b4--1", "b4-1-2", "bx-1", "b4-x", "b4-1a",
+            "b12345678901-1", "b4-1234567890123", "b١-1", "b4-١", "b+4-1", "b4-+1", "b4-1\0", "57", "api-shape", "t_0a1b2c3d",
+        ] {
+            assert!(!answer_key(bad), "{bad:?}");
+        }
+    }
+
+    /// Fails if a call can start with a task that is not a card id, a key that is not a question's, words that are empty, too long
+    /// or holding a NUL, or a request id the companion would refuse; each says so in its own words, and the door is never touched.
+    #[test]
+    fn an_answer_refuses_bad_input_before_any_call() {
+        let (_d, store) = open();
+        let door = answered();
+        for bad in ["", "t_0A1B2C3D", "../x", "t_0a1b2c3", "t_0a1b2c3de", "t_0a1b2c3d\n", "live-9c2e", "t_0a1b2c3g"] {
+            let (c, m) = code(try_answer(&store, bad, KEY, "words", ID, &door));
+            assert_eq!((c, m.as_str()), ("bad_task", NOT_A_QUESTION), "{bad:?}");
+        }
+        let ready = format!("ready-{}", "0123456789abcdef0123456789abcdef01234567");
+        for bad in [ready.as_str(), "", "b", "b4", "b4-", "b-1", "B4-1", "b4-1\n", "b12345678901-1", "b4-1234567890123"] {
+            let (c, m) = code(try_answer(&store, TASK, bad, "words", ID, &door));
+            assert_eq!((c, m.as_str()), ("bad_task", NOT_A_QUESTION), "{bad:?}");
+        }
+        let multi_over = "é".repeat(4097); // 8194 bytes in 4097 characters
+        let over = "a".repeat(8193);
+        let (c, m) = code(try_answer(&store, TASK, KEY, "", ID, &door));
+        assert_eq!((c, m.as_str()), ("bad_words", "Say what the answer is"));
+        for bad in [over.as_str(), multi_over.as_str()] {
+            let (c, m) = code(try_answer(&store, TASK, KEY, bad, ID, &door));
+            assert_eq!((c, m.as_str()), ("bad_words", "An answer is at most 8192 bytes"), "{}", bad.len());
+        }
+        for bad in ["a\0b", "\0", "ends\0"] {
+            let (c, m) = code(try_answer(&store, TASK, KEY, bad, ID, &door));
+            assert_eq!((c, m.as_str()), ("bad_words", "An answer can't hold a NUL character"), "{bad:?}");
+        }
+        let long_id = "a".repeat(97);
+        for bad in ["", "-a", ".a", "a b", "a/b", "a\n", "é", long_id.as_str()] {
+            let (c, m) = code(try_answer(&store, TASK, KEY, "words", bad, &door));
+            assert_eq!((c, m.as_str()), ("bad_request", "That is not a request of the Hermes engine"), "{bad:?}");
+        }
+        assert_eq!(door.times(), 0, "no call was made");
+        // The limits themselves are allowed: 8192 bytes, in one byte or two a character, and anything but a NUL.
+        let ok = answered();
+        let eight_k = "a".repeat(8192);
+        let multi_ok = "é".repeat(4096);
+        for words in [eight_k.as_str(), multi_ok.as_str(), "a", " ", "line one\nline two\ttabbed\r\n", "emoji 😀", "bell \u{7} esc \u{1b} del \u{7f}"] {
+            assert!(try_answer(&store, TASK, KEY, words, ID, &ok).is_ok(), "{:?}", words.len());
+        }
+        assert_eq!(ok.times(), 7);
+    }
+
+    /// Fails if the checks run in another order: the input is judged first with no store read at all (a store that would
+    /// refuse for its engine says the input's code), then the engine, then its address, then whether the machine is known down.
+    #[test]
+    fn an_answer_checks_the_input_then_the_engine_then_the_address() {
+        let door = answered();
+        let (_f, fm) = firstmate();
+        let (_b, bare) = bare();
+        for store in [&fm, &bare] {
+            assert_eq!(code(try_answer(store, "nope", KEY, "words", ID, &door)).0, "bad_task");
+            assert_eq!(code(try_answer(store, TASK, "b4", "words", ID, &door)).0, "bad_task");
+            assert_eq!(code(try_answer(store, TASK, KEY, "", ID, &door)).0, "bad_words");
+            assert_eq!(code(try_answer(store, TASK, KEY, "words", "", &door)).0, "bad_request");
+        }
+        // Task and key before words before request id.
+        let (_o, open) = open();
+        assert_eq!(code(try_answer(&open, "nope", "b4", "", "", &door)).0, "bad_task");
+        assert_eq!(code(try_answer(&open, TASK, "b4", "", "", &door)).0, "bad_task");
+        assert_eq!(code(try_answer(&open, TASK, KEY, "", "", &door)).0, "bad_words");
+        assert_eq!(code(try_answer(&open, TASK, KEY, "a\0", "-", &door)).0, "bad_words");
+        // The Firstmate engine is refused whatever the address, and says so in its own words.
+        let (c, m) = code(try_answer(&fm, TASK, KEY, "words", ID, &door));
+        assert_eq!((c, m.as_str()), ("engine_not_ready", "The Hermes engine isn't the engine in use"));
+        // Hermes with no address says so and never falls back to the other machine.
+        let (c, m) = code(try_answer(&bare, TASK, KEY, "words", ID, &door));
+        assert_eq!((c, m.as_str()), ("no_engine_address", crate::readers::crew::engine::NO_ADDRESS));
+        // A machine known down is judged after the engine and the address: no engine, no address say so first.
+        for store in [&fm, &bare] {
+            bundle::remember(&store.conn(), store.org_id(), "lab", NOW - 1_000, Err(Unreachable::TimedOut)).unwrap();
+        }
+        assert_eq!(code(try_answer(&fm, TASK, KEY, "words", ID, &door)).0, "engine_not_ready");
+        assert_eq!(code(try_answer(&bare, TASK, KEY, "words", ID, &door)).0, "no_engine_address");
+        assert_eq!(door.times(), 0);
+    }
+
+    /// Fails if the target the call goes to is not the engine's own address.
+    #[test]
+    fn an_answer_goes_to_the_engines_address() {
+        let (_d, store) = open();
+        let door = answered();
+        try_answer(&store, TASK, KEY, "words", ID, &door).unwrap();
+        assert_eq!(door.asked.borrow()[0].0, "engine@203.0.113.25");
+    }
+
+    /// PRD rule 18 / ADR 0033: an answer is refused at once, in the door's words, while the Mac's own record says the machine is
+    /// unreachable now, and is never held on this Mac; while it is only reconnecting, running or not yet tried, the call is made.
+    #[test]
+    fn an_answer_is_refused_at_once_while_the_machine_is_known_unreachable() {
+        let ask = |setup: &dyn Fn(&Connection, &str), failing_since: Option<i64>| {
+            let (_d, store) = open();
+            setup(&store.conn(), store.org_id());
+            let door = answered();
+            let r = answer(&store, TASK, KEY, "words", ID, failing_since, NOW, |t, q| door.call(t, q));
+            (r, door.times())
+        };
+        let (r, calls) = ask(&|c, org| bundle::remember(c, org, "lab", NOW - 1_000, Err(Unreachable::TimedOut)).unwrap(), None);
+        let (c, m) = code(r);
+        assert_eq!((c, m.as_str(), calls), ("unreachable", "can't reach lab: timed out", 0));
+        let long_down = |c: &Connection, org: &str| {
+            bundle::remember(c, org, "lab", NOW - 600_000, Ok(&info())).unwrap();
+            bundle::remember(c, org, "lab", NOW - 1_000, Err(Unreachable::LoginRefused)).unwrap();
+        };
+        let (r, calls) = ask(&long_down, Some(NOW - 90_000));
+        assert_eq!((code(r), calls), (("unreachable", "can't reach lab: login refused".to_string()), 0));
+        let (r, calls) = ask(&long_down, Some(NOW - 5_000));
+        assert!(r.is_ok() && calls == 1, "a blip after a success is only reconnecting");
+        let (r, calls) = ask(&long_down, Some(NOW - 30_000));
+        assert_eq!((code(r).0, calls), ("unreachable", 0));
+        let (r, calls) = ask(&|c, org| bundle::remember(c, org, "lab", NOW, Ok(&info())).unwrap(), None);
+        assert!(r.is_ok() && calls == 1);
+        let (r, calls) = ask(&|_, _| {}, None);
+        assert!(r.is_ok() && calls == 1, "nothing tried yet: the call is made");
+        // The refusal never says the words.
+        let (_d, store) = open();
+        bundle::remember(&store.conn(), store.org_id(), "lab", NOW - 1_000, Err(Unreachable::TimedOut)).unwrap();
+        let door = answered();
+        let (_, m) = code(answer(&store, TASK, KEY, "private words", ID, None, NOW, |t, q| door.call(t, q)));
+        assert!(!m.contains("private"));
+    }
+
+    /// Fails if the store's guard is still held while the door is called (ADR 0005).
+    #[test]
+    fn the_store_is_free_while_an_answer_waits_for_the_door() {
+        let (_d, store) = open();
+        let store = std::sync::Arc::new(store);
+        let seen = std::cell::Cell::new(None);
+        answer(&store, TASK, KEY, "words", ID, None, NOW, |_, _| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let other = store.clone();
+            std::thread::spawn(move || {
+                drop(other.conn());
+                let _ = tx.send(());
+            });
+            seen.set(Some(rx.recv_timeout(std::time::Duration::from_secs(2)).is_ok()));
+            Ok(delivered(|_| {}))
+        })
+        .unwrap();
+        assert_eq!(seen.get(), Some(true), "an answer holds the store while it waits for the door");
+    }
+
+    /// Fails if the request id is rewritten, the words are touched, or what is asked differs from one call to the next: the
+    /// page makes the id and re-sends the same one after a door failure, with the same words, byte for byte.
+    #[test]
+    fn the_same_request_id_and_the_same_words_go_out_unchanged_every_time() {
+        let (_d, store) = open();
+        let words = "  keep my spaces — and my\nnewlines\r\n\u{a0}nbsp \t tab \"quoted\" \\ back 😀  ";
+        let down = Door::fails(Unreachable::TimedOut);
+        assert_eq!(code(try_answer(&store, TASK, KEY, words, ID, &down)).0, "unreachable");
+        let up = answered();
+        try_answer(&store, TASK, KEY, words, ID, &up).unwrap();
+        let again = Door::says(delivered(|v| { v["outcome"] = json!("already"); v["why"] = json!("That was answered a moment ago."); }));
+        try_answer(&store, TASK, KEY, words, ID, &again).unwrap();
+        let line = |d: &Door| d.asked.borrow()[0].1.clone();
+        assert_eq!(line(&down), line(&up));
+        assert_eq!(line(&up), line(&again));
+        let expected = format!("{{\"verb\":\"decide\",\"task\":\"{TASK}\",\"key\":\"{KEY}\",\"kind\":\"answer\",\"words\":{},\"request_id\":\"{ID}\",\"from\":\"mac\"}}", serde_json::to_string(words).unwrap());
+        assert_eq!(line(&up), expected);
+        let sent: Value = serde_json::from_str(&line(&up)).unwrap();
+        assert_eq!(sent["words"].as_str(), Some(words), "the words survive byte for byte");
+    }
+
+    fn read_answer(v: Value) -> Result<EngineDecision, CrewError> {
+        let (_d, store) = open();
+        answer(&store, TASK, KEY, "words", ID, None, NOW, |_, _| Ok(v))
+    }
+
+    /// Fails if a good reply is changed on its way to the page, or the page gets keys other than the three, or a missing one.
+    #[test]
+    fn each_good_answer_reply_is_passed_on_as_the_pages_outcome() {
+        let d = |v: Value| read_answer(v).unwrap();
+        assert_eq!(d(delivered(|_| {})), EngineDecision { outcome: DecideOutcome::Delivered, reason: None, why: None });
+        assert_eq!(
+            d(delivered(|v| { v["outcome"] = json!("already"); v["why"] = json!("That was answered a moment ago."); })),
+            EngineDecision { outcome: DecideOutcome::Already, reason: None, why: Some("That was answered a moment ago.".into()) }
+        );
+        assert_eq!(
+            d(delivered(|v| { v["outcome"] = json!("not_open"); v["why"] = json!("That question is not open any more."); })),
+            EngineDecision { outcome: DecideOutcome::NotOpen, reason: None, why: Some("That question is not open any more.".into()) }
+        );
+        assert_eq!(
+            d(delivered(|v| { v["outcome"] = json!("refused"); v["reason"] = json!("not-a-question"); v["why"] = json!("That card is not waiting for an answer."); })),
+            EngineDecision { outcome: DecideOutcome::Refused, reason: Some("not-a-question".into()), why: Some("That card is not waiting for an answer.".into()) }
+        );
+        assert_eq!(serde_json::to_value(d(delivered(|_| {}))).unwrap(), json!({"outcome": "delivered", "reason": null, "why": null}));
+        assert_eq!(
+            serde_json::to_value(d(delivered(|v| { v["outcome"] = json!("not_open"); v["why"] = json!("w"); }))).unwrap(),
+            json!({"outcome": "not_open", "reason": null, "why": "w"})
+        );
+        assert_eq!(
+            serde_json::to_value(d(delivered(|v| { v["outcome"] = json!("refused"); v["reason"] = json!("no-room"); v["why"] = json!("w"); }))).unwrap(),
+            json!({"outcome": "refused", "reason": "no-room", "why": "w"})
+        );
+        // A refusal's sentence is clipped to 240 characters, never inside one.
+        let long = d(delivered(|v| { v["outcome"] = json!("refused"); v["reason"] = json!("a"); v["why"] = json!("é".repeat(300)); }));
+        assert_eq!(long.why.unwrap().chars().count(), 240);
+    }
+
+    /// Fails if a reply that is not exactly the shape is let through to the page (the battery of Approve's, for an answer).
+    #[test]
+    fn an_answer_reply_that_is_not_exactly_the_shape_is_the_one_fixed_line() {
+        let refused = |f: &dyn Fn(&mut Value)| {
+            delivered(|v| {
+                v["outcome"] = json!("refused");
+                v["reason"] = json!("not-a-question");
+                v["why"] = json!("That card is not waiting for an answer.");
+                f(v);
+            })
+        };
+        let bad: Vec<(&str, Value)> = vec![
+            ("an extra field", delivered(|v| v["surprise"] = json!(1))),
+            ("a task on delivered", delivered(|v| v["task"] = json!(TASK))),
+            ("a missing reason on refused", refused(&|v| { v.as_object_mut().unwrap().remove("reason"); })),
+            ("a null reason on refused", refused(&|v| v["reason"] = Value::Null)),
+            ("a missing why on refused", refused(&|v| { v.as_object_mut().unwrap().remove("why"); })),
+            ("a reason on delivered", delivered(|v| v["reason"] = json!("not-a-question"))),
+            ("a null reason on delivered", delivered(|v| v["reason"] = Value::Null)),
+            ("a reason on already", delivered(|v| { v["outcome"] = json!("already"); v["why"] = json!("w"); v["reason"] = json!("x"); })),
+            ("a reason on not_open", delivered(|v| { v["outcome"] = json!("not_open"); v["why"] = json!("w"); v["reason"] = json!("x"); })),
+            ("a why on delivered", delivered(|v| v["why"] = json!("w"))),
+            ("no why on already", delivered(|v| v["outcome"] = json!("already"))),
+            ("no why on not_open", delivered(|v| v["outcome"] = json!("not_open"))),
+            ("a reason with capitals", refused(&|v| v["reason"] = json!("Not-A-Question"))),
+            ("a reason with a space", refused(&|v| v["reason"] = json!("not a question"))),
+            ("a reason with an underscore", refused(&|v| v["reason"] = json!("not_a_question"))),
+            ("an empty reason", refused(&|v| v["reason"] = json!(""))),
+            ("a reason of 41 characters", refused(&|v| v["reason"] = json!("a".repeat(41)))),
+            ("a reason that is a number", refused(&|v| v["reason"] = json!(3))),
+            ("a why that is a number", refused(&|v| v["why"] = json!(3))),
+            ("a null why on refused", refused(&|v| v["why"] = Value::Null)),
+            ("another engine", delivered(|v| v["engine"] = json!("firstmate"))),
+            ("no engine", delivered(|v| { v.as_object_mut().unwrap().remove("engine"); })),
+            ("another version", delivered(|v| v["v"] = json!(2))),
+            ("no version", delivered(|v| { v.as_object_mut().unwrap().remove("v"); })),
+            ("an outcome outside the list", delivered(|v| v["outcome"] = json!("answered"))),
+            ("an outcome of submit", delivered(|v| v["outcome"] = json!("created"))),
+            ("an outcome in capitals", delivered(|v| v["outcome"] = json!("Delivered"))),
+            ("an outcome that is not a string", delivered(|v| v["outcome"] = json!(1))),
+            ("a missing outcome", delivered(|v| { v.as_object_mut().unwrap().remove("outcome"); })),
+            ("an error reply", json!({"v": 1, "error": "refused", "why": "no such verb"})),
+            ("decide-unavailable", json!({"v": 1, "error": "decide-unavailable"})),
+            ("decide-failed", json!({"v": 1, "error": "decide-failed"})),
+            ("an empty object", json!({})),
+            ("not an object", json!([1])),
+            ("null", Value::Null),
+        ];
+        for (name, v) in bad {
+            let e = read_answer(v).unwrap_err();
+            assert_eq!((e.code, e.message.as_str()), ("not_hermes", NOT_HERMES), "{name}");
+        }
+        let (_d, store) = open();
+        let door = Door::fails(Unreachable::CompanionRefused);
+        let (c, m) = code(try_answer(&store, TASK, KEY, "words", ID, &door));
+        assert_eq!((c, m.as_str()), ("not_hermes", NOT_HERMES), "an old companion's exit 2");
+    }
+
+    /// Fails if a door failure is described in ssh's words, or says anything of the words.
+    #[test]
+    fn a_door_that_fails_on_an_answer_is_said_in_the_doors_words() {
+        let (_d, store) = open();
+        for why in [Unreachable::TimedOut, Unreachable::NotReachable, Unreachable::HostKeyChanged, Unreachable::LoginRefused, Unreachable::CompanionMissing, Unreachable::CompanionFailed, Unreachable::ReplyTooLarge, Unreachable::BadReply] {
+            let (c, m) = code(try_answer(&store, TASK, KEY, "private words", ID, &Door::fails(why)));
+            assert_eq!((c, m.as_str()), ("unreachable", why.words("lab").as_str()));
+            assert!(!m.contains("private"));
+        }
+    }
+
+    /// Fails if the pages are told to read again after a refusal, or are not told after a delivery, an old answer or a stale
+    /// question; only a delivery or an old answer (the item leaves) asks the readers for a reading now.
+    #[test]
+    fn what_the_pages_are_told_after_an_answer() {
+        assert_eq!(after_an_answer(DecideOutcome::Delivered), (true, true));
+        assert_eq!(after_an_answer(DecideOutcome::Already), (true, true));
+        assert_eq!(after_an_answer(DecideOutcome::NotOpen), (true, false));
+        assert_eq!(after_an_answer(DecideOutcome::Refused), (false, false));
     }
 
     // ----- telling the pages -----

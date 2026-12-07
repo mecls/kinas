@@ -162,6 +162,116 @@ describe("the Crew page with the Hermes engine", () => {
     await browser.saveScreenshot(join(shots, "engine-crew-approve.png"));
   });
 
+  // Slice 7, through the real door to the real companion CLI against the fake Hermes (PRD rules 6, 15, 18; AC-6, AC-18's refusal half). ⌘N opens the sheet on
+  // the Hermes engine; it offers only projects on the cloud allow-list; a refusal comes back in the engine's own words and the words stay; the lab being
+  // unreachable is refused at once and the words stay. No GitHub App is placed on the fake machine, so a submit stops at the App: the card itself is
+  // proven in the companion's tests and against the real Hermes. Nothing reaches GitHub or any cloud.
+  const WORDS = "Add a licence check to the build. It should read the LICENSE file.";
+  const sheet = () => ({
+    open: document.querySelector('[data-testid="new-task-sheet"]') !== null,
+    project: document.querySelector('[data-testid="new-task-project"]')?.textContent?.trim() ?? null,
+    words: (document.querySelector('[data-testid="new-task-words"]') as HTMLTextAreaElement | null)?.value ?? null,
+    sendOff: (document.querySelector('[data-testid="new-task-send"]') as HTMLButtonElement | null)?.disabled ?? null,
+    problem: document.querySelector('[data-testid="new-task-problem"]')?.textContent?.trim() ?? null,
+    off: document.querySelector('[data-testid="new-task-off"]')?.textContent?.trim() ?? null,
+    focusedWords: document.activeElement?.getAttribute("data-testid") === "new-task-words",
+  });
+  const typeWords = (text: string) =>
+    browser.execute((t: string) => {
+      const box = document.querySelector<HTMLTextAreaElement>('[data-testid="new-task-words"]')!;
+      const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+      set.call(box, t);
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    }, text);
+
+  it("⌘N opens the New task sheet with the keys in its box, offering only the projects on the allow-list, and Esc closes it keeping the words", async () => {
+    await go("Crew");
+    await browser.keys(["Meta", "n"]);
+    const open = await waitInPage(sheet, (p) => p.open, "⌘N never opened the sheet");
+    expect(open.focusedWords).toBe(true);
+    expect(open.sendOff).toBe(true);
+    await typeWords(WORDS);
+    const typed = await waitInPage(sheet, (p) => p.words === WORDS && p.sendOff === false, "the words never took, or Send stayed off");
+    expect(typed.project).not.toBeNull();
+    const offered = await browser.execute(async () => {
+      document.querySelector<HTMLButtonElement>('[data-testid="new-task-project"]')!.click();
+      await new Promise((r) => setTimeout(r, 300));
+      return [...document.querySelectorAll('[role="menu"] [role="menuitem"]')].map((i) => i.textContent?.trim());
+    });
+    expect([...offered].sort()).toEqual(["kinas", "scratch-repo"]);
+    await browser.keys(["Escape"]);
+    await browser.keys(["Escape"]);
+    await waitInPage(sheet, (p) => !p.open, "Esc never closed the sheet");
+    await browser.keys(["Meta", "n"]);
+    const again = await waitInPage(sheet, (p) => p.open, "the sheet did not open again");
+    expect(again.words).toBe(WORDS);
+    mkdirSync(shots, { recursive: true });
+    await browser.saveScreenshot(join(shots, "engine-new-task.png"));
+  });
+
+  it("a send the engine refuses comes back in the engine's own words, and the sheet keeps the words", async () => {
+    await browser.keys(["Meta", "Enter"]);
+    const refused = await waitInPage(sheet, (p) => p.problem !== null, "the refusal never showed");
+    // The fake machine has the project's folder and its origin but no GitHub App: the companion stops there, in its own sentence.
+    expect(refused.problem).toBe("The GitHub App isn't set up on the engine's machine, so no pull request could be made.");
+    expect(refused.words).toBe(WORDS);
+    expect(refused.open).toBe(true);
+    await browser.saveScreenshot(join(shots, "engine-new-task-refused.png"));
+  });
+
+  it("with the engine's machine unreachable a send is refused at once, in the door's words, and the words are kept (rule 18)", async () => {
+    setEngineDown(dataDir, true);
+    await browser.execute(() => document.querySelector<HTMLButtonElement>('[data-testid="new-task-send"]')!.click());
+    const down = await waitInPage(sheet, (p) => p.problem !== null && p.problem.includes("can't reach"), "the unreachable refusal never showed", 15000);
+    expect(down.words).toBe(WORDS);
+    expect(down.open).toBe(true);
+    setEngineDown(dataDir, false);
+    await browser.keys(["Escape"]);
+    await waitInPage(sheet, (p) => !p.open, "the sheet did not close");
+  });
+
+  it("the palette's New task command opens the same sheet", async () => {
+    await browser.keys(["Meta", "k"]);
+    await browser.execute(async () => {
+      const box = document.querySelector<HTMLInputElement>('[role="dialog"] input, input[aria-label*="alette" i], input[role="combobox"]');
+      if (box) {
+        const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+        set.call(box, "New task");
+        box.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+    });
+    await browser.keys(["Enter"]);
+    const open = await waitInPage(sheet, (p) => p.open, "the palette's New task never opened the sheet");
+    expect(open.words).toBe(WORDS);
+    await browser.keys(["Escape"]);
+    await waitInPage(sheet, (p) => !p.open, "the sheet did not close");
+  });
+
+  it("Settings' cloud allow-list card lists the projects on it, and removing one changes the file the runner reads", async () => {
+    await go("Settings");
+    const card = await waitInPage(
+      () => ({ list: [...document.querySelectorAll('[data-testid="allowlist-list"] li, [data-testid="allowlist-list"] tr')].map((r) => r.textContent?.trim() ?? ""), note: document.querySelector('[data-testid="allowlist-note"]')?.textContent ?? null }),
+      (p) => p.list.length >= 2,
+      "the allow-list card never drew",
+    );
+    expect(card.list.join(" ")).toContain("scratch-repo");
+    expect(card.note).toContain("cloud");
+    await browser.saveScreenshot(join(shots, "engine-allowlist.png"));
+    await browser.execute(() => {
+      const rows = [...document.querySelectorAll('[data-testid="allowlist-list"] li, [data-testid="allowlist-list"] tr')];
+      const row = rows.find((r) => r.textContent?.includes("scratch-repo"))!;
+      row.querySelector<HTMLButtonElement>('[data-testid="allowlist-remove"]')!.click();
+    });
+    await waitInPage(
+      () => document.querySelector('[data-testid="allowlist-list"]')?.textContent ?? "",
+      (t) => !t.includes("scratch-repo") && t.includes("kinas"),
+      "scratch-repo never left the card",
+    );
+    const onDisk = JSON.parse(readFileSync(join(dataDir, "fake-engine", "companion", "state", "runner", "allowlist.json"), "utf8")) as { v: number; projects: string[] };
+    expect(onDisk).toEqual({ v: 1, projects: ["kinas"] });
+    await go("Crew");
+  });
+
   it("keeps the last readings when the engine's machine stops answering, and says so (ADR 0004; rule 18)", async () => {
     mkdirSync(shots, { recursive: true });
     await browser.saveScreenshot(join(shots, "engine-crew.png"));

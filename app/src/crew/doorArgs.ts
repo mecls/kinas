@@ -3,3 +3,5 @@
 
 export const submitArgs = (project: string, words: string, requestId: string) => ({ project, words, requestId });
 export const allowlistArgs = (project: string, on: boolean) => ({ project, on });
+/** `crew_answer_engine`: a worker's question answered, with the id that makes a resend one answer. */
+export const answerEngineArgs = (task: string, key: string, words: string, requestId: string) => ({ task, key, words, requestId });

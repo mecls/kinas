@@ -3,7 +3,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { allowlistArgs, submitArgs } from "./crew/doorArgs.ts";
+import { allowlistArgs, answerEngineArgs, submitArgs } from "./crew/doorArgs.ts";
 
 export type ReadingState = "fresh" | "stale" | "dead" | "reset";
 export type Subscription = "claude-plan" | "ollama-cloud";
@@ -987,6 +987,14 @@ export interface EngineDecision {
 }
 /** The captain's Approve for a Hermes task: the decision's key names the commit that was tested, and nothing is merged unless it still is that commit. */
 export const decideCrew = (task: string, key: string) => invoke<EngineDecision>("crew_decide", { task, key });
+
+/**
+ * The captain's answer to a worker's question on the Hermes engine (`crew_answer_engine`; build spec §20 D2): the words and a request id.
+ * The page makes the id and re-sends it for the same task, key and words after a door failure, so the companion sees one answer. A
+ * CrewError (`bad_task`, `bad_words`, `bad_request`, `engine_not_ready`, `no_engine_address`, `unreachable`, `not_hermes`, `internal`)
+ * means nothing was sent; `unreachable` comes at once, and the box keeps the words.
+ */
+export const answerEngine = (task: string, key: string, words: string, requestId: string) => invoke<EngineDecision>("crew_answer_engine", answerEngineArgs(task, key, words, requestId));
 
 /**
  * What the Hermes engine's companion answered to a New task (`crew_submit`; PRD §3.1, rules 6, 15, 18): one card made, the same request

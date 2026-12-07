@@ -130,3 +130,90 @@ describe("the pieces", () => {
     expect(typeof cpu === "number" && cpu >= 0 && cpu <= 100).toBe(true);
   });
 });
+
+describe("what the runner's two small files add to a reading (Slice 4)", () => {
+  const model = (over: Record<string, unknown> = {}) => JSON.stringify({ v: 1, lane: "pi-local", at: NOW - 2_000, busy: true, active: 1, queued: 0, ...over });
+  const speed = (...seconds: number[]) => JSON.stringify({ v: 1, lane: "pi-local", runs: seconds.map((s, i) => ({ task: `t_de18430${i}`, ended_at: NOW - 1000, seconds: s, first_token_s: 80, tokens_in: 9000, tokens_out: 250, outcome: "review" })) });
+  const queued = (paths: { engineReading: string }) => stored(paths).tasks.find((t: { id: string }) => t.id === "t_c3000003");
+
+  test("a fresh model file puts the model's state in the health line, and a stale one leaves it unknown", async () => {
+    const w = world();
+    try {
+      mkdirSync(w.paths.runnerDir, { recursive: true });
+      writeFileSync(join(w.paths.runnerDir, "pi-local.model.json"), model());
+      await readEngineOnce(w.deps, NOW, null);
+      expect(stored(w.paths).health.model_busy).toBe(true);
+      writeFileSync(join(w.paths.runnerDir, "pi-local.model.json"), model({ at: NOW - 3_600_000 }));
+      await readEngineOnce(w.deps, NOW, null);
+      expect(stored(w.paths).health.model_busy).toBe("unknown");
+    } finally {
+      w.done();
+    }
+  });
+
+  test("a queued local card has a wait from the median of three runs, and none from two", async () => {
+    const w = world();
+    try {
+      mkdirSync(w.paths.runnerDir, { recursive: true });
+      writeFileSync(join(w.paths.runnerDir, "pi-local.speed.json"), speed(181, 174, 394));
+      await readEngineOnce(w.deps, NOW, null);
+      expect(queued(w.paths)).toMatchObject({ word: "queued", queue_position: 1, wait_estimate_s: 181 });
+      writeFileSync(join(w.paths.runnerDir, "pi-local.speed.json"), speed(181, 174));
+      await readEngineOnce(w.deps, NOW, null);
+      expect(queued(w.paths)).toMatchObject({ word: "queued", wait_estimate_s: null });
+    } finally {
+      w.done();
+    }
+  });
+
+  test("with neither file the reading is as before: the model unknown and no wait", async () => {
+    const w = world();
+    try {
+      await readEngineOnce(w.deps, NOW, null);
+      expect(stored(w.paths).health.model_busy).toBe("unknown");
+      expect(queued(w.paths).wait_estimate_s).toBeNull();
+    } finally {
+      w.done();
+    }
+  });
+});
+
+describe("a long silence is waiting for the model only while the model is busy (AC-8)", () => {
+  const id = "t_c3000003";
+  // The recorded local card, made a running one: an open run, and a runner that holds it and last heard from the worker 15 minutes ago
+  // (past the idle limit of 10, inside the unknown limit of 25), its own timer beating.
+  function running(): Kanban {
+    const list = fx("list.synthetic.json").map((c: { id: string }) => (c.id === id ? { ...c, status: "running", started_at: NOW / 1000 - 1800 } : c));
+    const show = fx("show.ready.synthetic.json");
+    show.task = { ...show.task, status: "running", started_at: NOW / 1000 - 1800 };
+    show.runs = [{ id: 7, profile: "pi-local", step_key: null, status: "running", outcome: null, summary: null, error: null, metadata: null, worker_pid: null, started_at: NOW / 1000 - 1800, ended_at: null }];
+    const base = kanban();
+    return {
+      async run(call) {
+        if (call.call === "list") return { ok: true, json: list };
+        if (call.call === "show" && call.id === id) return { ok: true, json: show };
+        return base.run(call);
+      },
+    };
+  }
+  const wordOf = async (modelFile: string | null) => {
+    const w = world(running());
+    try {
+      mkdirSync(w.paths.runnerDir, { recursive: true });
+      writeFileSync(join(w.paths.runnerDir, "pi-local.status.json"), JSON.stringify({ v: 1, lane: "pi-local", task: id, phase: "waiting-model", last_event_at: NOW - 15 * 60_000, heartbeat_at: NOW - 2_000, activity: "waiting for the model" }));
+      if (modelFile !== null) writeFileSync(join(w.paths.runnerDir, "pi-local.model.json"), modelFile);
+      await readEngineOnce(w.deps, NOW, null);
+      return stored(w.paths).tasks.find((t: { id: string }) => t.id === id).word;
+    } finally {
+      w.done();
+    }
+  };
+  const model = (busy: unknown) => JSON.stringify({ v: 1, lane: "pi-local", at: NOW - 2_000, busy, active: busy === true ? 1 : 0, queued: 0 });
+
+  test("busy: waiting for the model; idle: stuck; not known: still waiting, the longer rule", async () => {
+    expect(await wordOf(model(true))).toBe("waiting-model");
+    expect(await wordOf(model(false))).toBe("stuck");
+    expect(await wordOf(model("unknown"))).toBe("waiting-model");
+    expect(await wordOf(null)).toBe("waiting-model");
+  });
+});

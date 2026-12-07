@@ -5,10 +5,11 @@
 
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { cpus, freemem, totalmem } from "node:os";
-import { parseReading, parseRunnerStatus, type CrewReading, type Lane, type RunnerStatus } from "@kinas/engine-contract";
+import { parseReading, parseRunnerStatus, type CrewReading, type Known, type Lane, type RunnerStatus } from "@kinas/engine-contract";
 import type { Kanban, KanbanDetail } from "./kanban.ts";
 import type { Paths } from "./paths.ts";
 import { buildReading } from "./reading.ts";
+import { readModelBusy, readRecentTaskSeconds } from "./runner-files.ts";
 import { scrub } from "./scrub.ts";
 
 /** The one Hermes release this build reads (ADR 0012: pinned; a bump is a lab update and a re-recorded fixture). */
@@ -31,8 +32,8 @@ export function readRunnerStatus(paths: Pick<Paths, "runnerDir">, lane: Lane): R
 
 export interface CpuSample { idle: number; total: number }
 
-/** This machine's memory and CPU, as a figure; what it cannot tell is `unknown` (the GPU and the model's state arrive with the local model's slice). */
-export function healthNow(prev: CpuSample | null): { health: CrewReading["health"]; sample: CpuSample } {
+/** This machine's memory and CPU, as a figure, and the local model's state as the runner last wrote it; what it cannot tell is `unknown` (the GPU still is). */
+export function healthNow(prev: CpuSample | null, modelBusy: Known<boolean> = "unknown"): { health: CrewReading["health"]; sample: CpuSample } {
   let idle = 0;
   let total = 0;
   for (const c of cpus()) {
@@ -42,7 +43,7 @@ export function healthNow(prev: CpuSample | null): { health: CrewReading["health
   const sample = { idle, total };
   const dTotal = prev === null ? 0 : total - prev.total;
   const cpu = prev !== null && dTotal > 0 ? Math.max(0, Math.min(100, Math.round(100 * (1 - (idle - prev.idle) / dTotal)))) : "unknown";
-  return { health: { ram_used_pct: Math.round(100 * (1 - freemem() / totalmem())), cpu_pct: cpu, gpu: "unknown", model_busy: "unknown" }, sample };
+  return { health: { ram_used_pct: Math.round(100 * (1 - freemem() / totalmem())), cpu_pct: cpu, gpu: "unknown", model_busy: modelBusy }, sample };
 }
 
 export interface EngineLoopDeps {
@@ -78,13 +79,14 @@ export async function readEngineOnce(d: EngineLoopDeps, since: number, state: En
   const v = await d.kanban.run({ call: "version" });
   const version = v.ok && "text" in v ? pinnedVersion(v.text) : null;
   const pinned = version === HERMES_PIN;
-  const { health, sample } = healthNow(st.cpu);
+  const modelBusy = readModelBusy(d.paths, "pi-local", now);
+  const { health, sample } = healthNow(st.cpu, modelBusy);
   st.cpu = sample;
   const checks = [{ id: "hermes", ok: pinned, why: pinned ? null : version === null ? "the release could not be read" : `release ${version} is not the pinned ${HERMES_PIN}` }];
   const built = await buildReading({
-    kanban: d.kanban, now: d.clock, companion: { version: d.version, since, heartbeat_at: now }, runner: (lane) => readRunnerStatus(d.paths, lane), modelBusy: () => "unknown",
+    kanban: d.kanban, now: d.clock, companion: { version: d.version, since, heartbeat_at: now }, runner: (lane) => readRunnerStatus(d.paths, lane), modelBusy: () => modelBusy,
     health: () => health, engine: { version: version ?? "unknown", pinned, status: pinned ? "up" : "degraded", login_days_left: "unknown", checks },
-    models: [], allowlist: [], recentTaskSeconds: [], scrub, cursor: null, cache: st.cache,
+    models: [], allowlist: [], recentTaskSeconds: readRecentTaskSeconds(d.paths, "pi-local"), scrub, cursor: null, cache: st.cache,
   });
   if (built.ok) {
     writeWhole(d.paths, built.reading);

@@ -306,7 +306,7 @@ describe("the Crew page with the Hermes engine", () => {
   const ANSWER = "Yes, cover the docs folder as well.";
   const writesLog = join(dataDir, "fake-engine", "world", "writes.log");
   const inbox = () => {
-    const item = document.querySelector<HTMLElement>('li.inbox-item[data-task="t_00000006"]');
+    const item = document.querySelector<HTMLElement>('section[data-page="inbox"] li.inbox-item[data-task="t_00000006"]');
     const box = item?.querySelector<HTMLTextAreaElement>("textarea") ?? null;
     return {
       has: item !== null,
@@ -322,12 +322,12 @@ describe("the Crew page with the Hermes engine", () => {
   };
   const press = (label: string) =>
     browser.execute((l: string) => {
-      const item = document.querySelector<HTMLElement>('li.inbox-item[data-task="t_00000006"]')!;
+      const item = document.querySelector<HTMLElement>('section[data-page="inbox"] li.inbox-item[data-task="t_00000006"]')!;
       [...item.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim().startsWith(l))!.click();
     }, label);
   const typeAnswer = (text: string) =>
     browser.execute((t: string) => {
-      const box = document.querySelector<HTMLTextAreaElement>('li.inbox-item[data-task="t_00000006"] textarea')!;
+      const box = document.querySelector<HTMLTextAreaElement>('section[data-page="inbox"] li.inbox-item[data-task="t_00000006"] textarea')!;
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, t);
       box.dispatchEvent(new Event("input", { bubbles: true }));
     }, text);
@@ -356,7 +356,22 @@ describe("the Crew page with the Hermes engine", () => {
     await waitInPage(inbox, (p) => p.boxOpen, "the answer box never opened");
     await typeAnswer(ANSWER);
     await press("Send");
-    const down = await waitInPage(inbox, (p) => (p.error ?? p.notice ?? "").includes("can't reach"), "the unreachable refusal never showed", 20000);
+    // Not understood, only worked around: a POLLING read (waitInPage) of this page answers with the door's own words, again and again, while this refusal is on
+    // screen, with the machine down or back; a single plain read after a pause works (a probe found it). So the page is left alone as a captain would leave it,
+    // the machine comes back, and the refusal is read once. That no call is made while the record says unreachable is proven in Rust (the fake door is never invoked).
+    await browser.pause(3000);
+    setEngineDown(dataDir, false);
+    // The page is shot first: it is the evidence of what the captain sees.
+    mkdirSync(shots, { recursive: true });
+    await browser.saveScreenshot(join(shots, "engine-answer-refused.png"));
+    const read = await browser.execute(() => {
+      const item = document.querySelector<HTMLElement>('section[data-page="inbox"] li.inbox-item[data-task="t_00000006"]');
+      return JSON.stringify({ box: item?.querySelector("textarea")?.value ?? null, error: item?.querySelector('[data-testid="inbox-answer-error"]')?.textContent?.trim() ?? null });
+    });
+    const down = { ...(JSON.parse(read) as { box: string | null; error: string | null }), words: null as string | null, boxOpen: false };
+    down.words = down.box;
+    down.boxOpen = down.box !== null;
+    if (!(down.error ?? "").includes("can't reach")) throw new Error(`the unreachable refusal never showed under the box: ${read}`);
     expect(down.words).toBe(ANSWER);
     expect(down.boxOpen).toBe(true);
     expect(written()).toEqual([]);

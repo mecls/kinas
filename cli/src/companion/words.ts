@@ -4,7 +4,7 @@
 // local speed: a prefill of a fresh session takes minutes and a busy model is never stuck (PRD rule 9, AC-8).
 
 import type { Known, RunnerMetadata, RunnerStatus, TaskWord } from "@kinas/engine-contract";
-import type { KanbanCard, KanbanDetail } from "./kanban.ts";
+import { latestLoop, type KanbanCard, type KanbanDetail } from "./kanban.ts";
 
 export const STUCK = {
   /** No worker event for this long while the model is idle: the next request should have come seconds ago. */
@@ -46,6 +46,8 @@ export function taskWord(i: WordInput): TaskWord {
     case "todo":
     case "scheduled":
     case "ready":
+      // Hermes holds a card in triage after a second block of one kind: it needs the captain, and it is not waiting for the model.
+      if (card.status === "triage" && i.detail !== null && latestLoop(i.detail) !== null) return "needs-you";
       return isPlanner(card) ? "planning" : "queued";
     case "done":
       return isPlanner(card) ? "closed" : i.meta?.pr ? "merged" : "closed";

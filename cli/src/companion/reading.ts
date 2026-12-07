@@ -7,7 +7,7 @@ import {
   parseReading, parseRunnerMetadata, type CrewReading, type DecisionOut, type EngineCheck, type EngineInfo, type EventOut, type EventWord, type Known, type Lane, type ModelOut,
   type RunnerMetadata, type RunnerStatus, type TaskOut, type WorkerOut,
 } from "@kinas/engine-contract";
-import { latestBlock, normalizeCard, normalizeShow, type Block, type Kanban, type KanbanCard, type KanbanDetail, type KanbanRun } from "./kanban.ts";
+import { latestBlock, latestLoop, normalizeCard, normalizeShow, type Block, type Kanban, type KanbanCard, type KanbanDetail, type KanbanRun } from "./kanban.ts";
 import { queuePosition, waitEstimate } from "./queue.ts";
 import { isShown, taskWord } from "./words.ts";
 
@@ -161,9 +161,11 @@ export async function buildReading(d: EngineReadDeps): Promise<BuildResult> {
     }
 
     const block: Block | null = latestBlock(detail);
+    const loop: Block | null = block === null ? latestLoop(detail) : null;
     // Only a block that asks for a human DECISION is a question the captain can answer; a failure, a refusal or a limit is held with its one-line reason.
     if (block && block.kind === "needs_input") decisions.push({ task: card.id, key: block.key, kind: "question", summary: cap(d.scrub(block.reason), 2000) || "A worker has a question", opened_at: block.at });
     else if (block) decisions.push({ task: card.id, key: block.key, kind: "failed-needs-you", summary: cap(d.scrub(block.reason), 2000) || "A task is held and needs you", opened_at: block.at });
+    else if (loop) decisions.push({ task: card.id, key: loop.key, kind: "failed-needs-you", summary: cap(`This task asked a second question, and Hermes holds a task to one: ${d.scrub(loop.reason)}`, 2000), opened_at: loop.at });
     else if (word === "ready") decisions.push({ task: card.id, key: meta ? readyKey(meta) : "ready", kind: "ready-to-merge", summary: "A pull request is ready to merge", opened_at: meta?.ended_at ?? card.completed_at ?? now });
     else if (word === "failed") decisions.push({ task: card.id, key: "failed", kind: "failed-needs-you", summary: "A task failed and needs you", opened_at: meta?.ended_at ?? card.completed_at ?? now });
 

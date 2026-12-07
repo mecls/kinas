@@ -153,6 +153,23 @@ describe("the reading is built from Kanban's own JSON, and validated by the cont
     }
   });
 
+  test("a card Hermes held in triage after a second question is held for the captain, with the question, and no answer box", async () => {
+    const show = fx("show.blocked.synthetic.json");
+    show.task.tenant = "scratch-repo";
+    show.task.status = "triage";
+    show.events = show.events.filter((e: { kind: string }) => e.kind !== "blocked");
+    show.events.push({ kind: "block_loop_detected", payload: { reason: "Is /home/example-user/x.ts the right file on branch fm/x?", kind: "needs_input", recurrences: 2, limit: 2 }, created_at: 1796588400, run_id: 4 });
+    const r = await buildReading(deps({ kanban: fakeKanban({ list: listWith({ t_b2000002: { status: "triage", tenant: "scratch-repo" } }), show: { t_b2000002: show } }) }));
+    if (!r.ok) throw new Error(r.why);
+    const d = r.reading.decisions.find((x) => x.task === "t_b2000002")!;
+    expect(d).toMatchObject({ kind: "failed-needs-you", key: "b4-1796588400" });
+    expect(d.summary).toMatch(/second question/i);
+    expect(d.summary).toMatch(/Is .* the right file/);
+    expect(d.summary).not.toContain("/home/example-user");
+    expect(d.summary).not.toContain("fm/x");
+    expect(r.reading.tasks.find((x) => x.id === "t_b2000002")!.word).toBe("needs-you");
+  });
+
   test("a title with a path or a branch is scrubbed before it is a title", async () => {
     const list = fx("list.synthetic.json");
     list[2].title = "Fix /home/example-user/app/src/pay.ts on branch fm/pay-fix";

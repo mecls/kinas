@@ -38,6 +38,31 @@ describe("waiting for a worker", () => {
   });
 });
 
+// Real Hermes 0.23.6 sends a card to `triage`, not `blocked`, when it is blocked a second time for the same kind (a block recurs at most twice): the card
+// carries a `block_loop_detected` event with the reason. Such a card is not queued work; it needs the captain.
+describe("a card Hermes held after a second block of one kind", () => {
+  const loop = (c: KanbanCard) => ({ ...detail(c), events: [{ kind: "block_loop_detected", at: NOW - MIN, run_id: 3, reason: "Which Python version?", block_kind: null }] });
+  test("in triage with the loop event is needs-you, whoever its lane is", () => {
+    for (const assignee of ["pi-local", "pi-cloud"]) {
+      const c = card({ status: "triage", assignee });
+      expect(taskWord(input({ card: c, detail: loop(c) })), assignee).toBe("needs-you");
+    }
+  });
+  test("in triage with no such event is still queued, and the event on a card that is not in triage changes nothing", () => {
+    const c = card({ status: "triage" });
+    expect(taskWord(input({ card: c, detail: detail(c) }))).toBe("queued");
+    const ready = card({ status: "ready" });
+    expect(taskWord(input({ card: ready, detail: loop(ready) }))).toBe("queued");
+  });
+  test("a planner's card in triage with the loop event is needs-you too", () => {
+    const c = card({ status: "triage", assignee: "cto" });
+    expect(taskWord(input({ card: c, detail: loop(c) }))).toBe("needs-you");
+  });
+  test("no detail at all is queued: nothing is guessed", () => {
+    expect(taskWord(input({ card: card({ status: "triage" }), detail: null }))).toBe("queued");
+  });
+});
+
 describe("running", () => {
   test("with no runner reading, the word is unknown, never a guess", () => {
     expect(taskWord(running({ runner: null }))).toBe("unknown");

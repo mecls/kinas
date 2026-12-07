@@ -365,7 +365,6 @@ describe("the Crew page with the Hermes engine", () => {
 
   it("the answer, sent again, is delivered: Hermes records the captain's comment and then the unblock, and the Mac says the worker continues", async () => {
     await press("Send");
-    await waitInPage(() => ({ n: 0 }), () => true, "", 1);
     await browser.waitUntil(async () => written().length >= 2, { timeout: 30000, timeoutMsg: `Hermes never recorded the answer; wrote: ${JSON.stringify(written())}` });
     expect(written()).toEqual([`comment:${ANSWER}`, "unblock"]);
     const sent = await waitInPage(inbox, (p) => (p.notice ?? "").startsWith("Sent to the worker"), "the Mac never said the answer was sent");

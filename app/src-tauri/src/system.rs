@@ -97,7 +97,7 @@ pub fn has_command_modifier(chord: &str) -> bool {
 }
 
 /// The app actions with an in-window shortcut (app/src/settings/shortcuts.ts, keymap.md).
-pub const SHORTCUT_ACTIONS: [&str; 9] = ["palette", "go.home", "go.work", "go.crew", "go.usage", "go.inbox", "go.factory", "sidebar", "settings"];
+pub const SHORTCUT_ACTIONS: [&str; 10] = ["palette", "go.home", "go.work", "go.crew", "go.usage", "go.inbox", "go.factory", "new.task", "sidebar", "settings"];
 
 /// In-window shortcuts as Settings saves them: known actions, one chord each, and every chord with ⌘ so a shortcut
 /// never takes a key from the terminal (R31). The webview explains clashes before a change gets this far.

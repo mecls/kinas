@@ -14,7 +14,7 @@ const START = weekStart(NOW);
 const HOUR = 3_600_000;
 let n = 0;
 const task = (over: Partial<EngineFactoryTask> = {}): EngineFactoryTask => ({
-  id: `t-${++n}`, project: "scratch-repo", first_seen_at: START + HOUR, ended_at: START + 2 * HOUR, outcome: "merged", model_kind: "local", model: "m-fast", runs: 1, corrections: 0,
+  id: `t-${++n}`, project: "scratch-repo", first_seen_at: START + HOUR, requested_at: START + HOUR, ended_at: START + 2 * HOUR, outcome: "merged", model_kind: "local", model: "m-fast", runs: 1, corrections: 0,
   first_run_success: true, escalation: null, waiting_ms: 0, tokens_in: 1000, tokens_out: 500, tokens_source: "estimated", ...over,
 });
 const draw = (tasks: EngineFactoryTask[]) =>

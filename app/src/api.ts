@@ -1067,7 +1067,10 @@ export const setDefaultModel = (id: string, requestId: string) => invoke<EngineD
 export interface EngineFactoryTask {
   id: string;
   project: string;
+  /** When the Mac first saw the task: a place in a week, never a start time. */
   first_seen_at: number;
+  /** When the task was asked for, as the engine's store holds it; null when it holds none. A duration starts here and nowhere else. */
+  requested_at: number | null;
   ended_at: number | null;
   outcome: "merged" | "closed" | "failed" | "open";
   model_kind: "local" | "cloud";

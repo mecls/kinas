@@ -10,7 +10,7 @@ const NOW = Date.UTC(2026, 11, 9, 12, 0, 0);
 const START = weekStart(NOW);
 const END = weekEnd(START);
 const task = (over: Partial<EngineFactoryTask> = {}): EngineFactoryTask => ({
-  id: "t1", project: "p", first_seen_at: START + 1000, ended_at: null, outcome: "open", model_kind: "local", model: "m", runs: 1, corrections: 0, first_run_success: false,
+  id: "t1", project: "p", first_seen_at: START + 1000, requested_at: START + 1000, ended_at: null, outcome: "open", model_kind: "local", model: "m", runs: 1, corrections: 0, first_run_success: false,
   escalation: null, waiting_ms: null, tokens_in: null, tokens_out: null, tokens_source: "unknown", ...over,
 });
 

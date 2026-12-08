@@ -12,7 +12,7 @@ const HOUR = 3_600_000;
 const clock = (ms: number) => `C${ms}`;
 let n = 0;
 const task = (over: Partial<EngineFactoryTask> = {}): EngineFactoryTask => ({
-  id: `t-${++n}`, project: "scratch-repo", first_seen_at: START + HOUR, ended_at: START + 2 * HOUR, outcome: "merged", model_kind: "local", model: "m-fast", runs: 1, corrections: 0,
+  id: `t-${++n}`, project: "scratch-repo", first_seen_at: START + HOUR, requested_at: START + HOUR, ended_at: START + 2 * HOUR, outcome: "merged", model_kind: "local", model: "m-fast", runs: 1, corrections: 0,
   first_run_success: true, escalation: null, waiting_ms: 0, tokens_in: 1000, tokens_out: 500, tokens_source: "estimated", ...over,
 });
 const data = (tasks: EngineFactoryTask[], over: Partial<EngineFactory> = {}): EngineFactory => ({ tasks, as_of: NOW, fresh: true, ...over });
@@ -21,11 +21,11 @@ const fig = (v: ReturnType<typeof view>, key: string) => v.figures.find((f) => f
 
 describe("the week's numbers", () => {
   const tasks = [
-    task({ first_run_success: true, outcome: "merged", model_kind: "local", ended_at: START + 3 * HOUR, first_seen_at: START + HOUR, corrections: 0, waiting_ms: HOUR }),
-    task({ first_run_success: false, outcome: "merged", model_kind: "local", ended_at: START + 5 * HOUR, first_seen_at: START + HOUR, corrections: 2, waiting_ms: 2 * HOUR }),
-    task({ first_run_success: true, outcome: "merged", model_kind: "cloud", model: "c-one", ended_at: START + 30 * 60_000 + HOUR, first_seen_at: START + HOUR, corrections: 1, waiting_ms: 0, escalation: { reason: "corrections-limit", at: START + 2 * HOUR } }),
-    task({ first_run_success: false, outcome: "failed", model_kind: "local", ended_at: START + 6 * HOUR, first_seen_at: START + HOUR, corrections: 3, waiting_ms: 30 * 60_000 }),
-    task({ first_run_success: false, outcome: "closed", model_kind: "local", ended_at: START + 7 * HOUR, first_seen_at: START + HOUR, corrections: 0, waiting_ms: 0 }),
+    task({ first_run_success: true, outcome: "merged", model_kind: "local", ended_at: START + 3 * HOUR, first_seen_at: START + HOUR, requested_at: START + HOUR, corrections: 0, waiting_ms: HOUR }),
+    task({ first_run_success: false, outcome: "merged", model_kind: "local", ended_at: START + 5 * HOUR, first_seen_at: START + HOUR, requested_at: START + HOUR, corrections: 2, waiting_ms: 2 * HOUR }),
+    task({ first_run_success: true, outcome: "merged", model_kind: "cloud", model: "c-one", ended_at: START + 30 * 60_000 + HOUR, first_seen_at: START + HOUR, requested_at: START + HOUR, corrections: 1, waiting_ms: 0, escalation: { reason: "corrections-limit", at: START + 2 * HOUR } }),
+    task({ first_run_success: false, outcome: "failed", model_kind: "local", ended_at: START + 6 * HOUR, first_seen_at: START + HOUR, requested_at: START + HOUR, corrections: 3, waiting_ms: 30 * 60_000 }),
+    task({ first_run_success: false, outcome: "closed", model_kind: "local", ended_at: START + 7 * HOUR, first_seen_at: START + HOUR, requested_at: START + HOUR, corrections: 0, waiting_ms: 0 }),
     task({ outcome: "open", ended_at: null }),
     task({ outcome: "merged", ended_at: START - HOUR }),
   ];
@@ -75,6 +75,27 @@ describe("what is not known is said as not known", () => {
     expect(fig(v, "waiting").detail).toBe("1 task's waiting time is unknown");
   });
   test("every waiting time unknown is the word unknown, not zero", () => expect(fig(view([task({ waiting_ms: null })]), "waiting").value).toBe("unknown"));
+  test("a duration comes from the request to the end, never from when the Mac first saw the task", () => {
+    const t = task({ first_seen_at: START + 10 * HOUR, requested_at: START + HOUR, ended_at: START + 3 * HOUR });
+    expect(fig(view([t]), "average").value).toBe("2 h local");
+  });
+  test("a task with no request time is left out of the average and the figure says how many", () => {
+    const v = view([task({ requested_at: START + HOUR, ended_at: START + 2 * HOUR }), task({ requested_at: null, ended_at: START + 9 * HOUR })]);
+    expect(fig(v, "average").value).toBe("1 h local");
+    expect(fig(v, "average").detail).toBe("no cloud tasks · 1 task without a start time left out");
+  });
+  test("when no task has a request time the average is the word unknown, never a zero", () => {
+    const v = view([task({ requested_at: null }), task({ requested_at: null, model_kind: "cloud", model: "c" })]);
+    expect(fig(v, "average").value).toBe("unknown");
+    expect(fig(v, "average").detail).toBe("no start time recorded");
+    expect(JSON.stringify(v.figures)).not.toContain("0 min local");
+  });
+  test("a side whose tasks all lack a start time says unknown for that side only", () => {
+    const v = view([task({ requested_at: null }), task({ model_kind: "cloud", model: "c", requested_at: START + HOUR, ended_at: START + 90 * 60_000 })]);
+    expect(fig(v, "average").value).toBe("unknown local");
+    expect(fig(v, "average").detail).toBe("30 min cloud · 1 task without a start time left out");
+  });
+  test("a request time after the end is not a duration", () => expect(fig(view([task({ requested_at: START + 5 * HOUR, ended_at: START + HOUR })]), "average").value).toBe("unknown"));
   test("no local task, or no cloud task, says so and does not guess", () => {
     const cloud = view([task({ model_kind: "cloud", model: "c" })]);
     expect(fig(cloud, "average").value).toBe("no local tasks");

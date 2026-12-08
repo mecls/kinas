@@ -62,10 +62,30 @@ export interface EngineFactoryView {
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
-/** The mean time the tasks took, first sight to end; null for none. */
+/** How long a task took: from when it was asked for to its end. Null without both, or when the end is before the start: never from `first_seen_at`, which is when the Mac saw it. */
+function took(t: EngineFactoryTask): number | null {
+  if (t.requested_at === null || t.ended_at === null || t.ended_at < t.requested_at) return null;
+  return t.ended_at - t.requested_at;
+}
+
+/** The mean of the durations that can be known; null when none can. */
 function mean(tasks: readonly EngineFactoryTask[]): number | null {
-  if (tasks.length === 0) return null;
-  return tasks.reduce((s, t) => s + Math.max(0, (t.ended_at ?? t.first_seen_at) - t.first_seen_at), 0) / tasks.length;
+  const known = tasks.map(took).filter((d): d is number => d !== null);
+  return known.length === 0 ? null : known.reduce((s, d) => s + d, 0) / known.length;
+}
+
+/** The average completion time as two lines: the local figure, and the cloud one with a note of what was left out. Never a zero it did not measure. */
+function average(local: readonly EngineFactoryTask[], cloud: readonly EngineFactoryTask[]): { value: string; detail: string } {
+  const all = [...local, ...cloud];
+  const left = all.filter((t) => took(t) === null).length;
+  if (all.length > 0 && left === all.length) return { value: "unknown", detail: "no start time recorded" };
+  const side = (tasks: readonly EngineFactoryTask[], word: string) => {
+    if (tasks.length === 0) return `no ${word} tasks`;
+    const m = mean(tasks);
+    return m === null ? `unknown ${word}` : `${durationWords(m)} ${word}`;
+  };
+  const note = left > 0 ? ` · ${plural(left, "task", "tasks")} without a start time left out` : "";
+  return { value: side(local, "local"), detail: `${side(cloud, "cloud")}${note}` };
 }
 
 function waiting(done: readonly EngineFactoryTask[]): { value: string; detail: string } {
@@ -87,8 +107,7 @@ export function engineFactoryView(data: EngineFactory, now: number, offset: numb
   const firstRun = done.filter((t) => t.first_run_success);
   const local = done.filter((t) => t.model_kind === "local");
   const cloud = done.filter((t) => t.model_kind === "cloud");
-  const avgLocal = mean(local);
-  const avgCloud = mean(cloud);
+  const avg = average(local, cloud);
   const fixes = done.reduce((s, t) => s + t.corrections, 0);
   const wait = waiting(done);
   const escalations = inThisWeek
@@ -130,7 +149,7 @@ export function engineFactoryView(data: EngineFactory, now: number, offset: numb
       { key: "completed", title: "Tasks completed", value: String(done.length), unit: done.length === 1 ? "task" : "tasks", detail: "merged, closed or failed" },
       { key: "merged", title: "Merged", value: String(merged.length), unit: merged.length === 1 ? "task" : "tasks", detail: "the pull request landed" },
       { key: "first-run", title: "First-run success", value: `${firstRun.length} of ${done.length}`, unit: "", detail: "passed its tests with no correction" },
-      { key: "average", title: "Average completion time", value: avgLocal === null ? "no local tasks" : `${durationWords(avgLocal)} local`, unit: "", detail: avgCloud === null ? "no cloud tasks" : `${durationWords(avgCloud)} cloud` },
+      { key: "average", title: "Average completion time", value: avg.value, unit: "", detail: avg.detail },
       { key: "waiting", title: "Time waiting for your decisions", value: wait.value, unit: "", detail: wait.detail },
       { key: "failed", title: "Failed tasks", value: String(failed.length), unit: failed.length === 1 ? "task" : "tasks", detail: "ended without a pull request" },
       { key: "corrections", title: "Corrections", value: String(fixes), unit: "", detail: done.length === 0 ? "none" : `${Number((fixes / done.length).toFixed(1))} a task` },

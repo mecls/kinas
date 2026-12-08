@@ -18,7 +18,7 @@ const header = (over: Partial<EngineHeaderView> = {}): EngineHeaderView => ({
 });
 let n = 0;
 const task = (over: Partial<EngineFactoryTask> = {}): EngineFactoryTask => ({
-  id: `t${++n}`, project: "p", first_seen_at: START + 1000, ended_at: START + 5000, outcome: "merged", model_kind: "local", model: "m-fast", runs: 1, corrections: 0, first_run_success: true,
+  id: `t${++n}`, project: "p", first_seen_at: START + 1000, requested_at: START + 1000, ended_at: START + 5000, outcome: "merged", model_kind: "local", model: "m-fast", runs: 1, corrections: 0, first_run_success: true,
   escalation: null, waiting_ms: 0, tokens_in: 1000, tokens_out: 500, tokens_source: "estimated", ...over,
 });
 const factory = (tasks: EngineFactoryTask[]): EngineFactory => ({ tasks, as_of: NOW, fresh: true });

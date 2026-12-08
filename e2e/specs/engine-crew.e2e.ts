@@ -121,7 +121,8 @@ describe("the Crew page with the Hermes engine", () => {
       "the worker panel never drew",
     );
     expect(panel.approveOff).toBe("Approve is off: The tests were not run.");
-    expect(panel.advisory).toContain("Hermes has not reviewed yet.");
+    // No review was asked for, so the panel says nothing of one (Slice 9: an advisory of `none` draws no line).
+    expect(panel.advisory).toBeNull();
     // The runner's feed, read live through the door (the companion's worker-log), oldest first, as text.
     const feed = await waitInPage(
       () => document.querySelector('[data-testid="engine-feed"]')?.textContent ?? "",
@@ -272,33 +273,6 @@ describe("the Crew page with the Hermes engine", () => {
     await waitInPage(sheet, (p) => !p.open, "the sheet did not close");
   });
 
-  it("Settings' cloud allow-list card lists the projects on it, and removing one changes the file the runner reads", async () => {
-    await go("Settings");
-    const card = await waitInPage(
-      () => ({ list: [...document.querySelectorAll('[data-testid="allowlist-list"] li, [data-testid="allowlist-list"] tr')].map((r) => r.textContent?.trim() ?? ""), note: document.querySelector('[data-testid="allowlist-note"]')?.textContent ?? null }),
-      (p) => p.list.length >= 2,
-      "the allow-list card never drew",
-    );
-    expect(card.list.join(" ")).toContain("scratch-repo");
-    expect(card.note).toContain("cloud");
-    await browser.execute(() => document.querySelector('[data-testid="allowlist-list"]')?.scrollIntoView({ block: "center" }));
-    await browser.pause(400);
-    await browser.saveScreenshot(join(shots, "engine-allowlist.png"));
-    await browser.execute(() => {
-      const rows = [...document.querySelectorAll('[data-testid="allowlist-list"] li, [data-testid="allowlist-list"] tr')];
-      const row = rows.find((r) => r.textContent?.includes("scratch-repo"))!;
-      row.querySelector<HTMLButtonElement>('[data-testid="allowlist-remove"]')!.click();
-    });
-    await waitInPage(
-      () => document.querySelector('[data-testid="allowlist-list"]')?.textContent ?? "",
-      (t) => !t.includes("scratch-repo") && t.includes("kinas"),
-      "scratch-repo never left the card",
-    );
-    const onDisk = JSON.parse(readFileSync(join(dataDir, "fake-engine", "companion", "state", "runner", "allowlist.json"), "utf8")) as { v: number; projects: string[] };
-    expect(onDisk).toEqual({ v: 1, projects: ["kinas"] });
-    await go("Crew");
-  });
-
   // Slice 8, through the real door to the real companion CLI against the fake Hermes (ADR 0033 and 0036; AC-5's Mac half): a worker's question is in the Inbox
   // from the worker; Deny says it is not built; the lab being unreachable refuses an answer at once and the box keeps the words; the answer, once delivered, is
   // a comment by the captain and an unblock that Hermes records; a second answer to the same question finds it answered. The reading here is static, so the item
@@ -343,9 +317,10 @@ describe("the Crew page with the Hermes engine", () => {
     await browser.saveScreenshot(join(shots, "engine-question.png"));
   });
 
-  it("Deny is not built: it says so, opens no box, and sends nothing", async () => {
+  it("Deny on a question is not a button to press: it says to answer in words, opens no box, and sends nothing", async () => {
     await press("Deny");
-    const said = await waitInPage(inbox, (p) => p.notice !== null && p.notice.startsWith("Deny arrives with corrections"), "Deny never said it was not built");
+    const said = await waitInPage(inbox, (p) => p.notice !== null && p.notice.startsWith("Answer in words"), "Deny never said what to do instead");
+    expect(said.notice).toBe("Answer in words: say what the worker should do instead");
     expect(said.boxOpen).toBe(false);
     expect(written()).toEqual([]);
   });
@@ -394,6 +369,138 @@ describe("the Crew page with the Hermes engine", () => {
     await press("Send");
     await waitInPage(inbox, (p) => (p.notice ?? "") === "Already answered", "the second answer was not said to be answered already");
     expect(written()).toEqual([`comment:${ANSWER}`, "unblock"]);
+    await go("Crew");
+  });
+
+  // Slice 9 (build spec §22 D2, D5, D6), through the real door to the real companion CLI against the fake Hermes: a held card has Retry and Escalate (Escalate
+  // only for a project on the allow-list), a card Hermes parked has neither; Retry unblocks; Escalate asks twice and then writes the reason, the lane, and the
+  // unblock in that order; the captain's Deny of the ready pull request is a comment by the captain and the card sent back to ready. The reading here is static, so
+  // the items stay in the Inbox: that they leave when the cards move on is the companion's and the reading's job, proven in their tests.
+  const item = (task: string) => `section[data-page="inbox"] li.inbox-item[data-task="${task}"]`;
+  const itemState = (task: string) =>
+    browser.execute((sel: string) => {
+      const el = document.querySelector<HTMLElement>(sel);
+      const btn = (id: string) => el?.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`) ?? null;
+      return {
+        has: el !== null,
+        key: el?.getAttribute("data-key") ?? null,
+        retry: btn("inbox-retry") !== null,
+        escalate: btn("inbox-escalate") !== null,
+        armed: btn("inbox-escalate")?.getAttribute("data-armed") ?? null,
+        escalateText: btn("inbox-escalate")?.textContent?.trim() ?? null,
+        deny: btn("inbox-deny") !== null,
+        boxOpen: el?.querySelector("textarea") != null,
+        words: el?.querySelector<HTMLTextAreaElement>("textarea")?.value ?? null,
+        error: el?.querySelector('[data-testid="inbox-action-error"], [data-testid="inbox-answer-error"]')?.textContent?.trim() ?? null,
+        notice: document.querySelector(".sidebar-notice")?.textContent?.trim() ?? null,
+      };
+    }, item(task));
+  const click = (task: string, testid: string) =>
+    browser.execute((sel: string, id: string) => document.querySelector<HTMLElement>(sel)!.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!.click(), item(task), testid);
+  const typeNote = (task: string, text: string) =>
+    browser.execute((sel: string, t: string) => {
+      const box = document.querySelector<HTMLElement>(sel)!.querySelector<HTMLTextAreaElement>("textarea")!;
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, t);
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    }, item(task), text);
+  type ItemState = Awaited<ReturnType<typeof itemState>>;
+  /** Polls an item's state from the test side (itemState already runs in the page); a read that throws is tried again. */
+  async function until(task: string, ok: (v: ItemState) => boolean, timeoutMsg: string): Promise<ItemState> {
+    let last: ItemState | undefined;
+    await browser.waitUntil(
+      async () => {
+        try {
+          last = await itemState(task);
+        } catch {
+          return false;
+        }
+        return ok(last);
+      },
+      { timeout: 30000, interval: 300, timeoutMsg: `${timeoutMsg}; last read: ${JSON.stringify(last)}` },
+    );
+    return last!;
+  }
+  const NOTE = "Also cover the docs folder, and add a test for it.";
+  const before = () => written().length;
+
+  it("a card held for a failure has Retry and Escalate; one Hermes parked has neither; a ready pull request has Deny", async () => {
+    await go("Inbox");
+    const a = await until("t_0000000a", (v) => v.has, "the held card never reached the Inbox");
+    expect(a.key).toBe("b7-1796590500");
+    expect(a.retry).toBe(true);
+    expect(a.escalate).toBe(true);
+    const parked = await itemState("t_0000000c");
+    expect(parked.key).toBe("l9-1796590700");
+    expect(parked.retry).toBe(false);
+    expect(parked.escalate).toBe(false);
+    const ready = await itemState("t_000000f0");
+    expect(ready.deny).toBe(true);
+    mkdirSync(shots, { recursive: true });
+    await browser.saveScreenshot(join(shots, "engine-held.png"));
+  });
+
+  it("Retry unblocks the held card, and the Mac says the worker starts again", async () => {
+    const n = before();
+    await click("t_0000000a", "inbox-retry");
+    await browser.waitUntil(async () => written().length > n, { timeout: 30000, timeoutMsg: `Hermes never recorded the retry; wrote: ${JSON.stringify(written())}` });
+    expect(written().slice(n)).toEqual(["retry-unblock"]);
+    await until("t_0000000a", (v) => (v.notice ?? "") === "Retrying: the worker starts again", "the Mac never said the worker starts again");
+  });
+
+  it("Escalate asks twice: the first press sends nothing, the second writes the reason, the cloud lane and the unblock, in that order", async () => {
+    const n = before();
+    await click("t_0000000b", "inbox-escalate");
+    const armed = await until("t_0000000b", (v) => v.armed === "true", "Escalate never armed");
+    expect(armed.escalate).toBe(true);
+    await browser.pause(1500);
+    expect(written().length).toBe(n);
+    await browser.saveScreenshot(join(shots, "engine-escalate-armed.png"));
+    await click("t_0000000b", "inbox-escalate");
+    await browser.waitUntil(async () => written().length >= n + 3, { timeout: 30000, timeoutMsg: `Hermes never recorded the escalation; wrote: ${JSON.stringify(written().slice(n))}` });
+    expect(written().slice(n)).toEqual(["escalate-note:escalate:captain", "assign:pi-cloud", "escalate-unblock"]);
+    await until("t_0000000b", (v) => (v.notice ?? "") === "Sent to a cloud model", "the Mac never said it was sent to a cloud model");
+  });
+
+  it("Deny on the ready pull request opens a note box; the note is the captain's comment, and the card is sent back to ready", async () => {
+    const n = before();
+    await click("t_000000f0", "inbox-deny");
+    await until("t_000000f0", (v) => v.boxOpen, "the note box never opened");
+    await typeNote("t_000000f0", NOTE);
+    await browser.saveScreenshot(join(shots, "engine-deny-box.png"));
+    await click("t_000000f0", "inbox-box-send");
+    await browser.waitUntil(async () => written().length >= n + 2, { timeout: 30000, timeoutMsg: `Hermes never recorded the correction; wrote: ${JSON.stringify(written().slice(n))}` });
+    expect(written().slice(n)).toEqual([`deny-note:${NOTE}`, "reopen-review"]);
+    await until("t_000000f0", (v) => (v.notice ?? "") === "Sent back to the worker as a correction", "the Mac never said the correction was sent");
+    await browser.saveScreenshot(join(shots, "engine-denied.png"));
+    await go("Crew");
+  });
+
+  // Last of the Settings steps because it REMOVES a project from the allow-list (the card's Add offers only folders the Mac itself knows, so the fake cannot put it
+  // back through the page), and the steps above need the project on the list: Escalate is offered only for a project that is.
+  it("Settings' cloud allow-list card lists the projects on it, and removing one changes the file the runner reads", async () => {
+    await go("Settings");
+    const card = await waitInPage(
+      () => ({ list: [...document.querySelectorAll('[data-testid="allowlist-list"] li, [data-testid="allowlist-list"] tr')].map((r) => r.textContent?.trim() ?? ""), note: document.querySelector('[data-testid="allowlist-note"]')?.textContent ?? null }),
+      (p) => p.list.length >= 2,
+      "the allow-list card never drew",
+    );
+    expect(card.list.join(" ")).toContain("scratch-repo");
+    expect(card.note).toContain("cloud");
+    await browser.execute(() => document.querySelector('[data-testid="allowlist-list"]')?.scrollIntoView({ block: "center" }));
+    await browser.pause(400);
+    await browser.saveScreenshot(join(shots, "engine-allowlist.png"));
+    await browser.execute(() => {
+      const rows = [...document.querySelectorAll('[data-testid="allowlist-list"] li, [data-testid="allowlist-list"] tr')];
+      const row = rows.find((r) => r.textContent?.includes("scratch-repo"))!;
+      row.querySelector<HTMLButtonElement>('[data-testid="allowlist-remove"]')!.click();
+    });
+    await waitInPage(
+      () => document.querySelector('[data-testid="allowlist-list"]')?.textContent ?? "",
+      (t) => !t.includes("scratch-repo") && t.includes("kinas"),
+      "scratch-repo never left the card",
+    );
+    const onDisk = JSON.parse(readFileSync(join(dataDir, "fake-engine", "companion", "state", "runner", "allowlist.json"), "utf8")) as { v: number; projects: string[] };
+    expect(onDisk).toEqual({ v: 1, projects: ["kinas"] });
     await go("Crew");
   });
 

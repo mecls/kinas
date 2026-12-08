@@ -55,3 +55,12 @@
 .factory .ui-table tr[data-selected="true"] td {
   background: var(--accent-soft);
 }
+
+/* 1.15, the Hermes engine (slice 10): a model's tokens, one line for each source. Tokens only. */
+.factory-engine-tokens {
+  display: grid;
+  gap: var(--space-1);
+}
+.factory-engine-token[data-basis="unknown"] {
+  color: var(--ink-2);
+}

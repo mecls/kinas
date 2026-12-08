@@ -41,6 +41,7 @@ import {
 import { applyAccent } from "./theme.ts";
 import { SettingsPage } from "./pages/Settings.tsx";
 import { FactoryPage } from "./pages/Factory.tsx";
+import { EngineFactoryPage } from "./pages/EngineFactory.tsx";
 import { UsagePage } from "./pages/Usage.tsx";
 import { useUsageSnapshot } from "./usage/useUsageSnapshot.ts";
 import { WorkPage } from "./pages/Work.tsx";
@@ -956,7 +957,8 @@ export function App() {
             <UsagePage snapshot={usage.snapshot} error={usage.error} crew={crew} crewError={crewError} active={page === "usage"} />
           </section>
           <section className="page" data-page="factory" hidden={page !== "factory"}>
-            <FactoryPage active={page === "factory"} />
+            {/* The Hermes engine has its own weeks (DESIGN.md 1.15, slice 10); with the first mate as the engine the page is the one it was. */}
+            {crew?.engine != null ? <EngineFactoryPage active={page === "factory"} /> : <FactoryPage active={page === "factory"} />}
           </section>
           <section className="page" data-page="work" hidden={page !== "work"}>
             <WorkPage active={page === "work"} shortcuts={shortcuts} machine={machine} />

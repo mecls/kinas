@@ -94,11 +94,11 @@ was, the terminal included. With no project on the cloud allow-list the picker i
 
 | Key, in the dialog | Action |
 |---|---|
-| Enter | Confirm: change the default local model. Ignored while a request is on its way and while the key is held down (a repeat) |
+| Enter | Confirm: change the default local model (with Cancel focused, Enter presses Cancel). Ignored while a request is on its way and while the key is held down (a repeat) |
 | Esc | Cancel: close the dialog and change nothing |
 | Tab / ⇧Tab | Move between Cancel and Change model, wrapping inside the dialog |
 
-Change… on a model opens the dialog and puts the keys on Cancel, so the Enter that pressed Change… cannot also confirm. The dialog sits in the Settings
+Change… on a model opens the dialog and puts the keys on the dialog itself, not on a button, and only a new press of Enter confirms, so the Enter that pressed Change… cannot also confirm; closing it gives the keys back to that Change… button. The dialog sits in the Settings
 page and closes when the page goes out of view. A refusal keeps the dialog open with the companion's sentence; no key in the dialog reaches the terminal.
 
 ## Command palette

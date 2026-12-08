@@ -64,7 +64,7 @@ pub struct EngineFactory {
 /// given here or on GitHub); a failure that holds a task has none, since a Retry or an Escalate leaves no event of its own.
 /// When the crew reader last read successfully, and whether its last attempt was a success: the same rule the Firstmate era's Factory read uses, kept as a twin here
 /// because that file is locked (scripts/old-crew-path.test.ts).
-fn crew_freshness(conn: &Connection, org: &str) -> (Option<i64>, bool) {
+pub(crate) fn crew_freshness(conn: &Connection, org: &str) -> (Option<i64>, bool) {
     conn.query_row("SELECT last_success_at, state FROM reader_status WHERE org_id = ?1 AND reader = 'crew'", params![org], |r| Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, String>(1)?)))
         .map(|(at, state)| (at, state == "ok"))
         .unwrap_or((None, false))

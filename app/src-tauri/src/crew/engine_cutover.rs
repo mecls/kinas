@@ -4,9 +4,13 @@
 //! 0015, append-only), and the commands that make them.
 
 use super::engine_read::{engine_of, Engine};
+use super::CrewError;
+use crate::readers::runtime::ReaderControl;
+use crate::store::{now_ms, Store};
 use rusqlite::{params, Connection, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use tauri::{AppHandle, Manager};
 
 /// How a refusal travels: a reason word and one plain sentence a person reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -17,25 +21,6 @@ pub(crate) struct Refusal {
 
 fn refusal(reason: &'static str, why: impl Into<String>) -> Refusal {
     Refusal { reason, why: why.into() }
-}
-
-/// Why a step failed: refused with a reason, or the store itself failed.
-#[derive(Debug, PartialEq)]
-pub(crate) enum Fail {
-    Refused(Refusal),
-    Store(String),
-}
-
-impl From<rusqlite::Error> for Fail {
-    fn from(e: rusqlite::Error) -> Self {
-        Fail::Store(e.to_string())
-    }
-}
-
-impl From<Refusal> for Fail {
-    fn from(r: Refusal) -> Self {
-        Fail::Refused(r)
-    }
 }
 
 /// One table and how many rows it held, as the pre-flight lists them.
@@ -297,14 +282,6 @@ impl CutoverResult {
     }
     fn refused(r: Refusal) -> Self {
         CutoverResult { outcome: Outcome::Refused, reason: Some(r.reason.to_string()), why: Some(r.why) }
-    }
-    /// A refusal or a failure of the store, as a result (the latter is the caller's error).
-    fn of(r: Result<(), Fail>) -> Result<Self, String> {
-        match r {
-            Ok(()) => Ok(Self::done()),
-            Err(Fail::Refused(r)) => Ok(Self::refused(r)),
-            Err(Fail::Store(e)) => Err(e),
-        }
     }
 }
 
@@ -597,6 +574,304 @@ pub(crate) fn switch(conn: &mut Connection, org: &str, to: Engine, now: i64) -> 
         Err(FlipError::Moved { table, before, after }) => Ok(CutoverResult::refused(moved_refusal(&table, before, after))),
         Err(FlipError::Store(e)) => Err(e),
     }
+}
+
+/// The old crew's tasks that are not finished, which the switch hides and does not close.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OldOpen {
+    pub count: i64,
+    pub names: Vec<String>,
+}
+
+/// What the archive line counts: the old era, read only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Archive {
+    pub tasks: i64,
+    pub decisions: i64,
+    pub factory_weeks: i64,
+}
+
+/// A merged task that would qualify as the first real task.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Candidate {
+    pub task_id: String,
+    pub title: String,
+    pub pr_url: String,
+}
+
+/// What the switch would say now, without doing it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CanSwitch {
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+}
+
+/// A table of the old era whose row count is not the backup's now: rows the old crew added since (normal), or lost (the switch
+/// refuses for those on the grow-only list).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Drift {
+    pub table: String,
+    pub backup_rows: i64,
+    pub live_rows: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Steps {
+    pub backup: Option<StepView>,
+    pub first_task: Option<StepView>,
+    pub reboot_check: Option<StepView>,
+}
+
+/// What Settings → The engine → Cut-over draws. Only reads.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CutoverView {
+    pub engine: &'static str,
+    pub steps: Steps,
+    pub backup_ref: Option<String>,
+    pub cut_over_at: Option<i64>,
+    pub old_open: OldOpen,
+    pub archive: Archive,
+    pub candidates: Vec<Candidate>,
+    pub preflight: Option<Preflight>,
+    pub can_switch: CanSwitch,
+    pub can_switch_back: bool,
+    pub restart_check_note: String,
+    pub backup_drift: Vec<Drift>,
+}
+
+const NAMES_SHOWN: i64 = 50;
+const CANDIDATES_SHOWN: i64 = 20;
+
+/// Monday 00:00 Lisbon time of the week an instant falls in, as `@kinas/factory`'s `weekStart` counts weeks.
+fn week_start(ms: i64) -> Option<i64> {
+    let zoned = jiff::Timestamp::from_millisecond(ms).ok()?.in_tz("Europe/Lisbon").ok()?;
+    let date = zoned.date();
+    let monday = date.checked_sub(jiff::Span::new().days(i64::from(date.weekday().to_monday_zero_offset()))).ok()?;
+    monday.at(0, 0, 0, 0).in_tz("Europe/Lisbon").ok().map(|z| z.timestamp().as_millisecond())
+}
+
+fn archive_of(conn: &Connection, org: &str) -> rusqlite::Result<Archive> {
+    let count = |sql: &str| conn.query_row(sql, params![org], |r| r.get::<_, i64>(0));
+    // The hour is the finest bucket whose Lisbon date is certain (the zone is whole hours from UTC).
+    let hours: Vec<i64> = conn
+        .prepare("SELECT DISTINCT at / 3600000 FROM factory_events WHERE org_id = ?1")?
+        .query_map(params![org], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let weeks: std::collections::BTreeSet<i64> = hours.into_iter().filter_map(|h| week_start(h * 3_600_000)).collect();
+    Ok(Archive {
+        tasks: count("SELECT count(*) FROM crew_tasks WHERE org_id = ?1")?,
+        decisions: count("SELECT count(*) FROM crew_decisions WHERE org_id = ?1")?,
+        factory_weeks: weeks.len() as i64,
+    })
+}
+
+fn old_open_of(conn: &Connection, org: &str) -> rusqlite::Result<OldOpen> {
+    let open = "FROM crew_tasks WHERE org_id = ?1 AND gone_at IS NULL AND done_at IS NULL";
+    let count: i64 = conn.query_row(&format!("SELECT count(*) {open}"), params![org], |r| r.get(0))?;
+    let names = conn
+        .prepare(&format!("SELECT COALESCE(NULLIF(trim(title), ''), id) {open} ORDER BY first_seen_at, id LIMIT {NAMES_SHOWN}"))?
+        .query_map(params![org], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(OldOpen { count, names })
+}
+
+fn candidates_of(conn: &Connection, org: &str) -> rusqlite::Result<Vec<Candidate>> {
+    let ids: Vec<String> = conn
+        .prepare(&format!("SELECT task_id FROM engine_task_state WHERE org_id = ?1 AND word = 'merged' ORDER BY COALESCE(ended_at, observed_at) DESC, task_id LIMIT {CANDIDATES_SHOWN}"))?
+        .query_map(params![org], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(ids.iter().filter_map(|id| first_task_check(conn, org, id).ok()).map(|f| Candidate { task_id: f.task, title: f.title, pr_url: f.pr_url }).collect())
+}
+
+fn drift_of(conn: &Connection, org: &str) -> Vec<Drift> {
+    let Some(path) = latest_step(conn, org, "backup").ok().flatten().and_then(|s| s.reference) else { return Vec::new() };
+    let Ok(backed) = open_backup(std::path::Path::new(&path)).and_then(|c| old_counts(&c)) else { return Vec::new() };
+    let Ok(live) = old_counts(conn) else { return Vec::new() };
+    backed.iter().filter_map(|(t, b)| live.get(t).filter(|l| *l != b).map(|l| Drift { table: t.clone(), backup_rows: *b, live_rows: *l })).collect()
+}
+
+/// The cut-over card's state, from the store alone (and the backup file, read-only). Changes nothing.
+pub(crate) fn status(conn: &Connection, org: &str, now: i64) -> Result<CutoverView, String> {
+    let db = |e: rusqlite::Error| e.to_string();
+    let engine = engine_of(conn, org);
+    let first = latest_step(conn, org, "first-real-task").map_err(db)?;
+    let (backup_ref, cut_over_at): (Option<String>, Option<i64>) = {
+        use rusqlite::OptionalExtension;
+        conn.query_row("SELECT backup_ref, cut_over_at FROM engine_state WHERE org_id = ?1", params![org], |r| Ok((r.get(0)?, r.get(1)?))).optional().map_err(db)?.unwrap_or((None, None))
+    };
+    let can_switch = if engine == Engine::Hermes {
+        CanSwitch { ok: false, reason: Some("already".into()), why: Some("The Hermes engine is already the engine in use.".into()) }
+    } else {
+        match may_switch(conn, org, now) {
+            Ok(_) => CanSwitch { ok: true, reason: None, why: None },
+            Err(r) => CanSwitch { ok: false, reason: Some(r.reason.into()), why: Some(r.why) },
+        }
+    };
+    let preflight = {
+        use rusqlite::OptionalExtension;
+        let detail: Option<String> = conn
+            .query_row("SELECT detail FROM engine_cutover_steps WHERE org_id = ?1 AND kind IN ('switched', 'switched-back') ORDER BY id DESC LIMIT 1", params![org], |r| r.get(0))
+            .optional()
+            .map_err(db)?
+            .flatten();
+        detail.and_then(|d| serde_json::from_str::<Preflight>(&d).ok())
+    };
+    // The restart check is a real comparison when the engine's reading carries a marker that changes across a restart, recorded at
+    // the first task: before that, whether one is there to record; after it, whether one was.
+    let provable = match &first {
+        Some(step) => epoch_recorded(step).is_some(),
+        None => events_epoch(conn, org).is_some(),
+    };
+    Ok(CutoverView {
+        engine: engine.as_str(),
+        steps: Steps { backup: latest_step(conn, org, "backup").map_err(db)?, first_task: first.clone(), reboot_check: latest_step(conn, org, "reboot-check").map_err(db)? },
+        backup_ref,
+        cut_over_at,
+        old_open: old_open_of(conn, org).map_err(db)?,
+        archive: archive_of(conn, org).map_err(db)?,
+        candidates: if first.is_some() { Vec::new() } else { candidates_of(conn, org).map_err(db)? },
+        preflight,
+        can_switch,
+        can_switch_back: engine == Engine::Hermes,
+        restart_check_note: if provable { String::new() } else { RESTART_BY_WORD.to_string() },
+        backup_drift: drift_of(conn, org),
+    })
+}
+
+fn store_failed(what: &str) -> impl Fn(String) -> CrewError + '_ {
+    move |e| CrewError::internal(format!("{what}: {e}"))
+}
+
+/// Settings → The engine → Cut-over: where the steps stand and what the switch would say now. Reads only.
+#[tauri::command]
+pub async fn crew_cutover_status(app: AppHandle) -> Result<CutoverView, CrewError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = app.state::<Store>();
+        let conn = store.conn();
+        status(&conn, store.org_id(), now_ms()).map_err(store_failed("could not read the cut-over"))
+    })
+    .await
+    .map_err(|e| CrewError::internal(format!("the cut-over reading did not finish: {e}")))?
+}
+
+/// Takes the store's backup and verifies it, under the injected root (`~/backups/kinas` in production). The store's connection is held
+/// from the first count to the last, the file is copied once, and nothing is deleted whatever the outcome.
+#[tauri::command]
+pub async fn crew_backup_store(app: AppHandle) -> Result<CutoverResult, CrewError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let started = std::time::Instant::now();
+        let store = app.state::<Store>();
+        let root = app.state::<BackupRoot>();
+        let conn = store.conn();
+        let result = backup_store(&conn, store.path(), &root.0, store.org_id(), now_ms()).map_err(store_failed("could not take the backup"))?;
+        log::info!("crew: backup {:?} in {} ms", result.outcome, started.elapsed().as_millis());
+        Ok(result)
+    })
+    .await
+    .map_err(|e| CrewError::internal(format!("the backup did not finish: {e}")))?
+}
+
+/// Records that the first real task went the whole way (rule 14), or says which condition is missing.
+#[tauri::command]
+pub async fn crew_record_first_task(app: AppHandle, task_id: String) -> Result<CutoverResult, CrewError> {
+    if !crate::readers::crew::neutral::valid_card_id(&task_id) {
+        return Err(CrewError { code: "bad_task", message: "That is not a task of the Hermes engine".into() });
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = app.state::<Store>();
+        let conn = store.conn();
+        let result = record_first_task(&conn, store.org_id(), &task_id, now_ms()).map_err(store_failed("could not record the first task"))?;
+        log::info!("crew: first task {:?}", result.outcome);
+        Ok(result)
+    })
+    .await
+    .map_err(|e| CrewError::internal(format!("the record did not finish: {e}")))?
+}
+
+/// Records the restart check (rule 14, AC-10), or says why not.
+#[tauri::command]
+pub async fn crew_record_reboot_check(app: AppHandle) -> Result<CutoverResult, CrewError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = app.state::<Store>();
+        let conn = store.conn();
+        let result = record_reboot_check(&conn, store.org_id(), now_ms()).map_err(store_failed("could not record the restart check"))?;
+        log::info!("crew: restart check {:?}", result.outcome);
+        Ok(result)
+    })
+    .await
+    .map_err(|e| CrewError::internal(format!("the record did not finish: {e}")))?
+}
+
+/// `to` as the page says it.
+fn engine_named(to: &str) -> Option<Engine> {
+    match to {
+        "hermes" => Some(Engine::Hermes),
+        "firstmate" => Some(Engine::Firstmate),
+        _ => None,
+    }
+}
+
+/// The switch, either way. The page asks the captain first; the refusals here do not depend on that. After a switch the crew's pages
+/// are told and the readers read at once, so the pages the captain meets are the new engine's.
+#[tauri::command]
+pub async fn crew_set_engine(app: AppHandle, to: String) -> Result<CutoverResult, CrewError> {
+    let Some(engine) = engine_named(&to) else {
+        return Err(CrewError { code: "bad_engine", message: "That is not an engine Kinas knows".into() });
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let started = std::time::Instant::now();
+        let result = {
+            let store = app.state::<Store>();
+            let mut conn = store.conn();
+            switch(&mut conn, store.org_id(), engine, now_ms()).map_err(store_failed("could not switch"))?
+        };
+        if result.outcome == Outcome::Done {
+            use tauri::Emitter;
+            let _ = app.emit(crate::readers::runtime::CREW_CHANGED, ());
+            crate::tray::refresh(&app);
+            app.state::<ReaderControl>().refresh();
+        }
+        log::info!("crew: switch to {to} {:?} in {} ms", result.outcome, started.elapsed().as_millis());
+        Ok(result)
+    })
+    .await
+    .map_err(|e| CrewError::internal(format!("the switch did not finish: {e}")))?
+}
+
+/// Done work clears (the board's and Home's stamps), as the pages ask for it. While the engine is Hermes the pages show the engine's
+/// tasks, which have no stamp, so nothing is stamped: a call naming an old task's id changes no old row.
+pub(crate) fn seen_guarded(conn: &Connection, org: &str, surface: super::seen::Surface, ids: &[String], now: i64) -> rusqlite::Result<usize> {
+    if engine_of(conn, org) == Engine::Hermes {
+        return Ok(0);
+    }
+    super::seen::seen(conn, org, surface, ids, now)
+}
+
+/// The Factory's Firstmate-era source as the app serves it (`factory_data`). While the engine is Hermes it holds no event: the
+/// engine's Factory is `crew_engine_factory`, and the old log is not shown. The captain's focus spans and when the crew reader last
+/// read are not the old era's rows and are served as they were.
+pub(crate) fn factory_data_for(conn: &Connection, org: &str, to: i64) -> rusqlite::Result<super::factory::FactoryData> {
+    if engine_of(conn, org) == Engine::Hermes {
+        let (as_of, fresh) = super::engine_factory::crew_freshness(conn, org);
+        return Ok(super::factory::FactoryData { events: Vec::new(), spans: super::focus::spans_since(conn, org, 0)?, as_of, fresh });
+    }
+    super::factory::read(conn, org, to)
+}
+
+/// The twin of `factory_data` (`crew/factory.rs`, a locked file whose command cannot be given this guard, and whose name cannot be
+/// taken twice): the same answer, with the old log withheld while the engine is Hermes. The Factory page calls this one.
+#[tauri::command]
+pub async fn crew_factory_data(app: AppHandle, to: i64) -> Result<super::factory::FactoryData, CrewError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = app.state::<Store>();
+        let conn = store.conn();
+        factory_data_for(&conn, store.org_id(), to).map_err(|e| CrewError::internal(format!("could not read the factory: {e}")))
+    })
+    .await
+    .map_err(|e| CrewError::internal(format!("the factory could not be read: {e}")))?
 }
 
 #[cfg(test)]
@@ -1260,5 +1535,301 @@ mod tests {
             }
         }
         found
+    }
+
+    /// Fails if the page's view is not what the Settings card reads: every step, the old crew's open tasks by name, the archive's
+    /// counts (weeks as the Factory counts them, Monday to Monday in Lisbon), what the switch would say now without doing it, and
+    /// the right words for the restart check.
+    #[test]
+    fn the_status_view_says_where_things_stand_without_changing_anything() {
+        let (_d, store) = open();
+        let org = store.org_id().to_string();
+        let conn = store.conn();
+        let day = 86_400_000;
+        // The old era: two open tasks (one named, one not), one done, one gone; two decisions; events in three different weeks.
+        exec(&conn, &format!(
+            "INSERT INTO crew_tasks (org_id, id, title, kind, snapshot_generated, first_seen_at, last_seen_at) VALUES ('{org}', 'old-b', 'Second open', 'ship', 'g', 2, 2);
+             INSERT INTO crew_tasks (org_id, id, title, kind, snapshot_generated, first_seen_at, last_seen_at) VALUES ('{org}', 'old-a', 'First open', 'ship', 'g', 1, 1);
+             INSERT INTO crew_tasks (org_id, id, kind, snapshot_generated, first_seen_at, last_seen_at) VALUES ('{org}', 'old-untitled', 'ship', 'g', 3, 3);
+             INSERT INTO crew_tasks (org_id, id, title, kind, snapshot_generated, first_seen_at, last_seen_at, done_at) VALUES ('{org}', 'old-done', 'Finished', 'ship', 'g', 4, 4, 5);
+             INSERT INTO crew_tasks (org_id, id, title, kind, snapshot_generated, first_seen_at, last_seen_at, gone_at) VALUES ('{org}', 'old-gone', 'Vanished', 'ship', 'g', 5, 5, 6);
+             INSERT INTO crew_decisions (org_id, task_id, key, verb, summary, opened_at) VALUES ('{org}', 'old-a', 'k1', 'needs-decision', 'q', 2);
+             INSERT INTO crew_decisions (org_id, task_id, key, verb, summary, opened_at) VALUES ('{org}', 'old-a', 'k2', 'needs-decision', 'q', 3);
+             INSERT INTO factory_events (org_id, task_id, project, event, at) VALUES ('{org}', 'old-a', 'p', 'dispatched', {w1});
+             INSERT INTO factory_events (org_id, task_id, project, event, at) VALUES ('{org}', 'old-a', 'p', 'merged', {w1b});
+             INSERT INTO factory_events (org_id, task_id, project, event, at) VALUES ('{org}', 'old-b', 'p', 'dispatched', {w2});
+             INSERT INTO factory_events (org_id, task_id, project, event, at) VALUES ('{org}', 'old-b', 'p', 'dispatched', {w3});",
+            w1 = NOW - 21 * day, w1b = NOW - 21 * day + 3_600_000, w2 = NOW - 14 * day, w3 = NOW - 3 * day,
+        ));
+        let before = all_counts(&conn).unwrap();
+        let v = status(&conn, &org, NOW).unwrap();
+        assert_eq!(all_counts(&conn).unwrap(), before, "a reading of the status changes nothing");
+        assert_eq!(v.engine, "firstmate");
+        assert_eq!((v.steps.backup.is_none(), v.steps.first_task.is_none(), v.steps.reboot_check.is_none()), (true, true, true));
+        assert_eq!((v.backup_ref, v.cut_over_at, v.preflight), (None, None, None));
+        assert_eq!(v.old_open, OldOpen { count: 3, names: vec!["First open".into(), "Second open".into(), "old-untitled".into()] }, "oldest first; an untitled task is named by its id");
+        assert_eq!(v.archive, Archive { tasks: 5, decisions: 2, factory_weeks: 3 });
+        assert_eq!((v.can_switch.ok, v.can_switch.reason.as_deref()), (false, Some("no-first-task")));
+        assert!(v.can_switch.why.is_some() && !v.can_switch_back && v.backup_drift.is_empty() && v.candidates.is_empty());
+    }
+
+    /// Fails if a qualifying task is not offered as a candidate, a non-qualifying one is, or the offer outlives the record.
+    #[test]
+    fn the_status_view_offers_the_tasks_that_qualify_until_one_is_recorded() {
+        let (_d, store) = open();
+        let org = store.org_id().to_string();
+        let conn = store.conn();
+        engine_read(&conn, &org, NOW, "e100");
+        seed_first_task(&conn, &org, TASK);
+        seed_first_task(&conn, &org, "t_00000043");
+        exec(&conn, "UPDATE engine_runs SET model_kind = 'cloud' WHERE task_id = 't_00000043'");
+        let v = status(&conn, &org, NOW).unwrap();
+        assert_eq!(v.candidates, vec![Candidate { task_id: TASK.into(), title: "Fix the typo".into(), pr_url: "https://github.com/example-owner/scratch-repo/pull/7".into() }]);
+        assert_eq!(v.restart_check_note, "", "the engine's restart marker is there to prove a restart: no caveat");
+        record_first_task(&conn, &org, TASK, NOW).unwrap();
+        let v = status(&conn, &org, NOW).unwrap();
+        assert!(v.candidates.is_empty());
+        assert_eq!(v.steps.first_task.as_ref().map(|s| s.reference.as_deref()), Some(Some(TASK)));
+    }
+
+    /// Fails if the card is not told, when nothing in the reading can prove a restart, that the check is the captain's word, or is told
+    /// so when something can.
+    #[test]
+    fn the_restart_check_note_says_so_only_when_nothing_can_prove_a_restart() {
+        let (_d, store) = open();
+        let org = store.org_id().to_string();
+        let conn = store.conn();
+        assert_eq!(status(&conn, &org, NOW).unwrap().restart_check_note, RESTART_BY_WORD, "no reading yet, so no marker");
+        engine_read(&conn, &org, NOW, "e100");
+        assert_eq!(status(&conn, &org, NOW).unwrap().restart_check_note, "");
+        seed_first_task(&conn, &org, TASK);
+        exec(&conn, "UPDATE engine_state SET events_epoch = NULL");
+        record_first_task(&conn, &org, TASK, NOW).unwrap();
+        exec(&conn, "UPDATE engine_state SET events_epoch = 'e100'");
+        assert_eq!(status(&conn, &org, NOW).unwrap().restart_check_note, RESTART_BY_WORD, "the first task recorded none: the check can only be the captain's word");
+    }
+
+    /// Fails if the view does not follow the whole cut-over: switch allowed when the six hold, the pre-flight lists after the switch,
+    /// the archive and the backup's reference, the way back offered, rows added to old tables since the backup shown as drift (and
+    /// none of the engine's), and a table that shrank not hidden.
+    #[test]
+    fn the_status_view_follows_the_switch_and_shows_what_moved_since_the_backup() {
+        let r = ready();
+        let org = r.store.org_id().to_string();
+        let mut conn = r.store.conn();
+        let at = NOW + 30_000;
+        let v = status(&conn, &org, at).unwrap();
+        assert!(v.can_switch.ok && v.can_switch.reason.is_none() && v.can_switch.why.is_none());
+        assert!(v.steps.backup.is_some() && v.steps.first_task.is_some() && v.steps.reboot_check.is_some() && v.preflight.is_none() && !v.can_switch_back);
+        // The old crew keeps writing before the switch: shown, not refused.
+        exec(&conn, &format!("INSERT INTO crew_tasks (org_id, id, kind, snapshot_generated, first_seen_at, last_seen_at) VALUES ('{org}', 'old-more', 'ship', 'g', 1, 1)"));
+        exec(&conn, &format!("INSERT INTO engine_events (org_id, task_id, project, word, at) VALUES ('{org}', '{TASK}', 'p', 'merged', 9)"));
+        let v = status(&conn, &org, at).unwrap();
+        assert_eq!(v.backup_drift, vec![Drift { table: "crew_tasks".into(), backup_rows: 1, live_rows: 2 }], "only old tables, only those that differ");
+        assert!(v.can_switch.ok);
+        assert_eq!(switch(&mut conn, &org, Engine::Hermes, at).unwrap(), CutoverResult::done());
+        let v = status(&conn, &org, at).unwrap();
+        assert_eq!(v.engine, "hermes");
+        assert_eq!((v.can_switch.ok, v.can_switch.reason.as_deref()), (false, Some("already")));
+        assert!(v.can_switch_back);
+        assert_eq!(v.cut_over_at, Some(at));
+        assert_eq!(v.backup_ref, v.steps.backup.as_ref().and_then(|s| s.reference.clone()));
+        let p = v.preflight.expect("the pre-flight is shown");
+        assert_eq!(p.before, p.after);
+        assert!(p.after.contains(&TableRows { table: "crew_tasks".into(), rows: 2 }));
+        assert_eq!(v.archive, Archive { tasks: 2, decisions: 1, factory_weeks: 1 });
+        // After switching back the pre-flight is the way back's.
+        switch(&mut conn, &org, Engine::Firstmate, at + 1).unwrap();
+        let v = status(&conn, &org, at + 1).unwrap();
+        assert_eq!(v.engine, "firstmate");
+        assert!(v.preflight.is_some());
+        let steps: i64 = conn.query_row("SELECT count(*) FROM engine_cutover_steps WHERE kind IN ('switched','switched-back')", [], |r| r.get(0)).unwrap();
+        assert_eq!(steps, 2);
+    }
+
+    /// The names the page reads are the contract with the UI: fails if a field is renamed, dropped or made to vanish when empty
+    /// (a step is `null`, a refusal's words are left out when there is none).
+    #[test]
+    fn the_view_serialises_with_the_names_the_page_reads() {
+        let (_d, store) = open();
+        let org = store.org_id().to_string();
+        let v = serde_json::to_value(status(&store.conn(), &org, NOW).unwrap()).unwrap();
+        let mut keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["archive", "backup_drift", "backup_ref", "can_switch", "can_switch_back", "candidates", "cut_over_at", "engine", "old_open", "preflight", "restart_check_note", "steps"]);
+        assert_eq!(v["steps"], serde_json::json!({"backup": null, "first_task": null, "reboot_check": null}));
+        assert_eq!(v["old_open"], serde_json::json!({"count": 0, "names": []}));
+        assert_eq!(v["archive"], serde_json::json!({"tasks": 0, "decisions": 0, "factory_weeks": 0}));
+        assert_eq!(v["can_switch"]["ok"], false);
+        assert!(v["can_switch"]["reason"].is_string() && v["can_switch"]["why"].is_string());
+        let r = serde_json::to_value(CutoverResult::done()).unwrap();
+        assert_eq!(r, serde_json::json!({"outcome": "done"}));
+        let r = serde_json::to_value(CutoverResult::refused(refusal("no-backup", "x."))).unwrap();
+        assert_eq!(r, serde_json::json!({"outcome": "refused", "reason": "no-backup", "why": "x."}));
+        let step = serde_json::to_value(StepView { at: 1, reference: Some("r".into()), detail: None }).unwrap();
+        assert_eq!(step, serde_json::json!({"at": 1, "ref": "r", "detail": null}));
+        let ok = serde_json::to_value(CanSwitch { ok: true, reason: None, why: None }).unwrap();
+        assert_eq!(ok, serde_json::json!({"ok": true}));
+    }
+
+    /// Every old-era row, value by value, of the tables the Firstmate era wrote and the focus spans: what "untouched" means.
+    fn old_rows(conn: &Connection) -> Vec<(String, Vec<Vec<rusqlite::types::Value>>)> {
+        let mut out = Vec::new();
+        for table in ["crew_tasks", "crew_workers", "crew_events", "crew_decisions", "crew_ledger", "crew_answers", "factory_events", "focus_spans", "settings", "reader_status"] {
+            let mut stmt = conn.prepare(&format!("SELECT * FROM \"{table}\" ORDER BY rowid")).unwrap();
+            let width = stmt.column_count();
+            let rows = stmt.query_map([], |r| (0..width).map(|i| r.get::<_, rusqlite::types::Value>(i)).collect::<rusqlite::Result<Vec<_>>>()).unwrap().map(Result::unwrap).collect();
+            out.push((table.to_string(), rows));
+        }
+        out
+    }
+
+    /// Both eras in one store: what the Firstmate era left (every row marked OLDMARK or `old-`), and a finished engine task with an
+    /// open engine question.
+    fn two_eras(store: &Store) {
+        let org = store.org_id();
+        let conn = store.conn();
+        exec(&conn, &format!(
+            "INSERT INTO engine_tasks (org_id, id, project, title, lane, first_seen_at, last_seen_at) VALUES ('{org}', 't_00000050', 'scratch-repo', 'Engine work in flight', 'pi-local', {NOW}, {NOW});
+             INSERT INTO engine_task_state (org_id, task_id, word, lane, model_kind, tests_state, security_state, advisory, corrections, tokens_source, observed_at)
+               VALUES ('{org}', 't_00000050', 'working', 'pi-local', 'local', 'not-run', 'not-run', 'none', 0, 'unknown', {NOW});
+             INSERT INTO engine_decisions (org_id, task_id, key, verb, summary, opened_at) VALUES ('{org}', 't_00000050', 'q-1', 'question', 'Engine question', 9);
+             UPDATE crew_tasks SET title = 'OLDMARK task', repo = 'example-owner/oldrepo', state = 'working', held_pr_url = 'https://github.com/example-owner/oldrepo/pull/3', pending_decision = 1 WHERE id = 'old-9c2e';
+             INSERT INTO crew_tasks (org_id, id, title, kind, snapshot_generated, first_seen_at, last_seen_at, done_at) VALUES ('{org}', 'old-done', 'OLDMARK finished', 'ship', 'g', {NOW}, {NOW}, {NOW});
+             INSERT INTO crew_workers (org_id, task_id, session, pane_id, workspace_id, alive, observed_at) VALUES ('{org}', 'old-9c2e', 'oldsession', 'w1:p1', 'w1', 1, {fresh});
+             INSERT INTO crew_events (org_id, task_id, at, kind, text) VALUES ('{org}', 'old-9c2e', {NOW}, 'word', 'OLDMARK event');
+             INSERT INTO crew_ledger (org_id, task_id, event, at, pr_url) VALUES ('{org}', 'old-9c2e', 'dispatched', {NOW}, '');
+             UPDATE crew_decisions SET verb = 'captain-hold', summary = 'OLDMARK question', opened_at = {NOW};
+             UPDATE crew_answers SET reply = 'OLDMARK reply', delivered_at = {NOW};
+             UPDATE factory_events SET project = 'oldproj';",
+            fresh = NOW + 29_000,
+        ));
+    }
+
+    /// Everything the app can show of the crew, each by the function the app calls for it, as text. Returns the reader's name and what it
+    /// gave. (The archive line and the old open items are the status view's, read-only, and are the one thing allowed to name the old era.)
+    fn everything_the_app_shows(conn: &Connection, org: &str, now: i64) -> Vec<(&'static str, String)> {
+        use super::super::read;
+        let json = |v: &dyn Fn() -> serde_json::Result<serde_json::Value>| v().unwrap().to_string();
+        let mut out = Vec::new();
+        // The Crew page, the Inbox (its rows and its count), Home's overnight list and the palette, which all read the one snapshot.
+        out.push(("the crew snapshot", json(&|| serde_json::to_value(read::snapshot_view(conn, org, now, true, true, None).unwrap()))));
+        // The task panel for an old id and for an engine id.
+        out.push(("the task panel (old id)", json(&|| serde_json::to_value(read::task_view(conn, org, "old-9c2e", now).unwrap()))));
+        out.push(("the task panel (finished old id)", json(&|| serde_json::to_value(read::task_view(conn, org, "old-done", now).unwrap()))));
+        out.push(("the task panel (engine id)", json(&|| serde_json::to_value(read::task_view(conn, org, TASK, now).unwrap()))));
+        // The one waiting count: the sidebar, the Inbox and the menu bar.
+        out.push(("the waiting count", read::waiting(conn, org).unwrap().to_string()));
+        // Open the PR, focus a pane, an order's attribution, the chrome's pane badge, the reconcile lines, Add to crew's repositories.
+        out.push(("open the PR", format!("{:?}", read::held_pr_url(conn, org, "old-9c2e").unwrap())));
+        out.push(("focus a pane", format!("{:?}", read::fresh_worker(conn, org, "old-9c2e", now).unwrap())));
+        out.push(("an order's workers", format!("{:?}", read::worker_panes(conn, org).unwrap().iter().map(|w| format!("{} {}", w.task_id, w.pane_id)).collect::<Vec<_>>())));
+        out.push(("the pane badge's words", format!("{:?}", read::worker_words(conn, org).unwrap())));
+        out.push(("the reconcile lines", format!("{:?}", read::reconcile_facts(conn, org).unwrap())));
+        out.push(("the crew's repositories", format!("{:?}", read::task_repos(conn, org).unwrap())));
+        // The pages' clears: what a page says it showed.
+        let stamped = super::seen_guarded(conn, org, super::super::seen::Surface::Board, &["old-done".to_string(), "old-9c2e".to_string()], now).unwrap();
+        out.push(("done work clears", stamped.to_string()));
+        // The Factory: the Firstmate era's source as the app serves it, and the engine's.
+        out.push(("the factory data command", json(&|| serde_json::to_value(factory_data_for(conn, org, i64::MAX).unwrap().events))));
+        out.push(("the engine's factory", json(&|| serde_json::to_value(super::super::engine_factory::read(conn, org, i64::MAX).unwrap()))));
+        out
+    }
+
+    const OLD_MARKS: [&str; 7] = ["OLDMARK", "old-9c2e", "old-done", "oldrepo", "oldproj", "w1:p1", "oldsession"];
+
+    /// Test 26 (AC-12): with both eras in one store and the engine Hermes, nothing the app shows names an old row, and nothing is
+    /// written to the old era by showing it; switched back, the old era is there again, and the engine's rows stay. Every reader is
+    /// called by the function the app uses for it. Fails if any reader names an old row while the engine is Hermes, if showing the
+    /// pages changes an old table, or if switching back does not bring the old era's pages back.
+    #[test]
+    fn with_the_engine_hermes_no_reader_shows_an_old_row_and_switching_back_shows_them_again() {
+        let r = ready();
+        let org = r.store.org_id().to_string();
+        two_eras(&r.store);
+        let mut conn = r.store.conn();
+        let at = NOW + 30_000;
+        // The Firstmate era first: every reader sees its rows (so the checks below are not vacuous).
+        let old_era = everything_the_app_shows(&conn, &org, at);
+        let named = |shown: &[(&str, String)], reader: &str| shown.iter().find(|(n, _)| *n == reader).unwrap().1.clone();
+        for reader in ["the crew snapshot", "the task panel (old id)", "open the PR", "focus a pane", "an order's workers", "the pane badge's words", "the crew's repositories", "the factory data command", "done work clears"] {
+            assert!(OLD_MARKS.iter().any(|m| named(&old_era, reader).contains(m)) || named(&old_era, reader) == "1", "{reader} shows the old era before the switch: {}", named(&old_era, reader));
+        }
+        assert_eq!(named(&old_era, "the waiting count"), "1");
+        let rows_before = old_rows(&conn);
+        let counts_before = all_counts(&conn).unwrap();
+        // Switch.
+        assert_eq!(switch(&mut conn, &org, Engine::Hermes, at).unwrap(), CutoverResult::done());
+        let shown = everything_the_app_shows(&conn, &org, at);
+        for (reader, text) in &shown {
+            for mark in OLD_MARKS {
+                assert!(!text.contains(mark), "{reader} shows an old row ({mark}) while the engine is Hermes: {text}");
+            }
+        }
+        // The engine's own pages are there (the checks above are not satisfied by showing nothing).
+        assert!(named(&shown, "the crew snapshot").contains("t_00000050") && named(&shown, "the crew snapshot").contains("Engine question"));
+        assert!(named(&shown, "the task panel (engine id)").contains(TASK));
+        assert_eq!(named(&shown, "the waiting count"), "1", "the engine's one open question, not the old era's");
+        assert_eq!(named(&shown, "done work clears"), "0");
+        assert!(named(&shown, "the engine's factory").contains(TASK));
+        // Showing the pages wrote nothing to the old era, and the switch moved no count.
+        assert_eq!(old_rows(&conn), rows_before, "no old row was touched by the switch or by any page");
+        let mut counts_now = all_counts(&conn).unwrap();
+        counts_now.remove("engine_cutover_steps");
+        let mut expected = counts_before.clone();
+        expected.remove("engine_cutover_steps");
+        assert_eq!(counts_now, expected);
+        // The old era read for the archive line and the open items is the status view's, and says its counts.
+        let v = status(&conn, &org, at).unwrap();
+        assert_eq!((v.archive.tasks, v.archive.decisions, v.old_open.count), (2, 1, 1));
+        // And back: the old era's pages are the old era's again, and its rows are as they were.
+        assert_eq!(switch(&mut conn, &org, Engine::Firstmate, at + 1).unwrap(), CutoverResult::done());
+        let back = everything_the_app_shows(&conn, &org, at + 2);
+        for reader in ["the crew snapshot", "the task panel (old id)", "open the PR", "focus a pane", "an order's workers", "the crew's repositories", "the factory data command"] {
+            assert!(OLD_MARKS.iter().any(|m| named(&back, reader).contains(m)), "{reader} shows the old era again after switching back: {}", named(&back, reader));
+        }
+        assert!(!named(&back, "the task panel (engine id)").contains(TASK) || named(&back, "the task panel (engine id)") == "null");
+        let mut rows_after = old_rows(&conn);
+        // The one change the pages themselves make to the old era: the stamp done work clears with, once the old era is shown again.
+        rows_after.iter_mut().find(|(t, _)| t == "crew_tasks").unwrap().1.iter_mut().for_each(|row| row.truncate(row.len()));
+        assert_eq!(rows_after.iter().find(|(t, _)| t == "crew_decisions"), rows_before.iter().find(|(t, _)| t == "crew_decisions"));
+        assert_eq!(rows_after.iter().find(|(t, _)| t == "factory_events"), rows_before.iter().find(|(t, _)| t == "factory_events"));
+    }
+
+    /// The backup holds the store's one connection across count, copy and compare because the app is the store's only writer: the CLI
+    /// and the cloud sync open it read-only. Fails if a file of the TypeScript side opens a database writable (and so could write
+    /// between the count and the copy), or if the one reader stops opening it read-only.
+    #[test]
+    fn the_app_is_the_stores_only_writer_and_the_cli_opens_it_read_only() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let reader = std::fs::read_to_string(root.join("packages/store/src/sqlite-readonly.ts")).unwrap();
+        assert!(reader.contains("?mode=ro") && reader.contains("readonly: true"));
+        let mut opened = Vec::new();
+        let mut files = Vec::new();
+        for dir in ["packages/store/src", "cli/src", "packages/engine-contract/src"] {
+            collect_ts(&root.join(dir), &mut files);
+        }
+        assert!(files.len() > 20, "the scan found the sources: {}", files.len());
+        for f in &files {
+            let text = std::fs::read_to_string(f).unwrap();
+            if text.contains("new Database(") {
+                opened.push(f.file_name().unwrap().to_string_lossy().to_string());
+            }
+        }
+        assert_eq!(opened, ["sqlite-readonly.ts"], "the one place the TypeScript side opens the store");
+    }
+
+    fn collect_ts(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        for e in entries {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                if p.file_name().is_some_and(|n| n != "node_modules") {
+                    collect_ts(&p, out);
+                }
+            } else if p.extension().and_then(|x| x.to_str()) == Some("ts") && !p.to_string_lossy().ends_with(".test.ts") {
+                out.push(p);
+            }
+        }
     }
 }

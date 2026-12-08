@@ -295,7 +295,7 @@ pub async fn crew_seen(app: AppHandle, surface: seen::Surface, ids: Vec<String>)
     tauri::async_runtime::spawn_blocking(move || {
         let store = app.state::<Store>();
         let conn = store.conn();
-        seen::seen(&conn, store.org_id(), surface, &ids, now_ms()).map_err(|e| CrewError::internal(format!("could not mark what the page showed: {e}")))
+        engine_cutover::seen_guarded(&conn, store.org_id(), surface, &ids, now_ms()).map_err(|e| CrewError::internal(format!("could not mark what the page showed: {e}")))
     })
     .await
     .map_err(|e| CrewError::internal(format!("the stamp did not finish: {e}")))?

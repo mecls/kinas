@@ -110,6 +110,7 @@ pub fn run() {
         .manage(reader::ReaderState::default())
         .manage(reader::changes::ChangesState::default())
         .manage(search::Index::default())
+        .manage(crew::engine_cutover::BackupRoot::from_env())
         .manage(recent::RecentMemory::default())
         .invoke_handler(tauri::generate_handler![
             commands::store_info,
@@ -131,6 +132,7 @@ pub fn run() {
             crew::remote_cmds::remote_hello,
             crew::remote_cmds::remote_install,
             crew::factory::factory_data,
+            crew::engine_cutover::crew_factory_data,
             crew::engine_factory::crew_engine_factory,
             crew::remote_cmds::remote_pair_start,
             crew::remote_cmds::remote_phones,
@@ -148,6 +150,11 @@ pub fn run() {
             crew::engine_write::crew_submit,
             crew::engine_write::crew_set_allowlist,
             crew::engine_write::crew_set_default_model,
+            crew::engine_cutover::crew_cutover_status,
+            crew::engine_cutover::crew_backup_store,
+            crew::engine_cutover::crew_record_first_task,
+            crew::engine_cutover::crew_record_reboot_check,
+            crew::engine_cutover::crew_set_engine,
             crew::crew_focus_pane,
             crew::crew_open_pr,
             crew::crew_answer,

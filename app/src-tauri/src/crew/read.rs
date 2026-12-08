@@ -150,6 +150,10 @@ const WORKER_FRESH_MS: i64 = 15_000;
 /// The Crew page's reading. `installed`, `running` and `generated` are known outside the guard: whether the home's
 /// snapshot script exists, whether Herdr's last view has the `firstmate` workspace, and the last good snapshot's time.
 pub(crate) fn snapshot_view(conn: &Connection, org: &str, now: i64, installed: bool, running: bool, generated: Option<String>) -> rusqlite::Result<CrewSnapshot> {
+    // While the engine is Hermes no row of the Firstmate era is read: this is the engine's page, whoever asks (build spec section 26 D2, test 26).
+    if crate::crew::engine_read::engine_of(conn, org) == crate::crew::engine_read::Engine::Hermes {
+        return crate::crew::engine_read::snapshot_view_engine(conn, org, now, generated);
+    }
     Ok(CrewSnapshot {
         now,
         generated,
@@ -334,6 +338,9 @@ pub struct DetailPaths {
 
 /// One task for the panel, or None when the mirror has never held it.
 pub(crate) fn task_view(conn: &Connection, org: &str, id: &str, now: i64) -> rusqlite::Result<Option<CrewTaskDetail>> {
+    if crate::crew::engine_read::engine_of(conn, org) == crate::crew::engine_read::Engine::Hermes {
+        return crate::crew::engine_read::task_view_engine(conn, org, id);
+    }
     // `?3` is the retention bound the board uses; one task is shown whatever its age.
     let sql = format!("{} WHERE org_id = ?1 AND id = ?2", task_select());
     let Some(task) = conn.query_row(&sql, params![org, id, 0, now - WORKER_FRESH_MS, now], task_row).optional()? else { return Ok(None) };
@@ -499,6 +506,9 @@ pub(crate) struct ReconcileFacts {
 
 /// Every task in flight (not queued, done or gone), with the columns its reconcile lines read.
 pub(crate) fn reconcile_facts(conn: &Connection, org: &str) -> rusqlite::Result<Vec<(ReconcileFacts, Option<String>)>> {
+    if crate::crew::engine_read::engine_of(conn, org) == crate::crew::engine_read::Engine::Hermes {
+        return Ok(Vec::new());
+    }
     let sql = format!(
         "SELECT id, title, endpoint_target, endpoint_exists, endpoint_status, worktree_path, worktree_present, {STORED_COLUMNS}
          FROM crew_tasks WHERE org_id = ?1 AND gone_at IS NULL AND done_at IS NULL ORDER BY first_seen_at, id"
@@ -555,6 +565,9 @@ pub(crate) fn reconcile_lines(tasks: &[ReconcileFacts], view: Option<&crate::her
 
 /// Every repository a task the mirror holds names, done and gone ones too.
 pub(crate) fn task_repos(conn: &Connection, org: &str) -> rusqlite::Result<Vec<String>> {
+    if crate::crew::engine_read::engine_of(conn, org) == crate::crew::engine_read::Engine::Hermes {
+        return Ok(Vec::new());
+    }
     let mut stmt = conn.prepare("SELECT DISTINCT repo FROM crew_tasks WHERE org_id = ?1 AND repo IS NOT NULL ORDER BY repo")?;
     let rows = stmt.query_map(params![org], |r| r.get(0))?;
     rows.collect()
@@ -562,6 +575,9 @@ pub(crate) fn task_repos(conn: &Connection, org: &str) -> rusqlite::Result<Vec<S
 
 /// A task's worker row while it is fresh — never one stamped in what is now the future: (session, workspace).
 pub(crate) fn fresh_worker(conn: &Connection, org: &str, task: &str, now: i64) -> rusqlite::Result<Option<(String, Option<String>)>> {
+    if crate::crew::engine_read::engine_of(conn, org) == crate::crew::engine_read::Engine::Hermes {
+        return Ok(None);
+    }
     conn.query_row(
         "SELECT session, workspace_id FROM crew_workers WHERE org_id = ?1 AND task_id = ?2 AND observed_at > ?3 AND observed_at <= ?4",
         params![org, task, now - WORKER_FRESH_MS, now],
@@ -572,6 +588,9 @@ pub(crate) fn fresh_worker(conn: &Connection, org: &str, task: &str, now: i64) -
 
 /// Every worker's pane, for attributing an order (§6.10): the cache the collector rewrites each cycle.
 pub(crate) fn worker_panes(conn: &Connection, org: &str) -> rusqlite::Result<Vec<crate::crew::orders::WorkerFacts>> {
+    if crate::crew::engine_read::engine_of(conn, org) == crate::crew::engine_read::Engine::Hermes {
+        return Ok(Vec::new());
+    }
     let mut stmt = conn.prepare("SELECT task_id, pane_id FROM crew_workers WHERE org_id = ?1")?;
     let rows = stmt.query_map(params![org], |r| Ok(crate::crew::orders::WorkerFacts { task_id: r.get(0)?, pane_id: r.get(1)? }))?;
     rows.collect()
@@ -579,6 +598,9 @@ pub(crate) fn worker_panes(conn: &Connection, org: &str) -> rusqlite::Result<Vec
 
 /// Each worker's pane → its task's word and harness: the chrome's badge (§4 Work), kept in memory by the collector.
 pub(crate) fn worker_words(conn: &Connection, org: &str) -> rusqlite::Result<HashMap<String, (&'static str, Option<String>)>> {
+    if crate::crew::engine_read::engine_of(conn, org) == crate::crew::engine_read::Engine::Hermes {
+        return Ok(HashMap::new());
+    }
     let sql = format!("SELECT w.pane_id, t.harness, {STORED_COLUMNS} FROM crew_workers w JOIN crew_tasks t ON t.org_id = w.org_id AND t.id = w.task_id WHERE w.org_id = ?1");
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(params![org], |r| {

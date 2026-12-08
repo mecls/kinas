@@ -191,3 +191,12 @@
   font-variant-numeric: tabular-nums;
   text-align: right;
 }
+
+/* The engine block's rows carry no bar (a token count or a lab figure has no limit to fill), so they give that column to the label: with it a model's
+   name and its tag ran out of room and drew an ellipsis (Slice 10, read on a screenshot). */
+[data-testid="usage-engine"] .ui-rows {
+  grid-template-columns: minmax(0, 1fr) minmax(150px, max-content);
+}
+[data-testid="usage-engine"] .ui-metric-nobar {
+  display: none;
+}

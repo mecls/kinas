@@ -146,6 +146,7 @@ pub fn run() {
             crew::engine_write::crew_retry_engine,
             crew::engine_write::crew_submit,
             crew::engine_write::crew_set_allowlist,
+            crew::engine_write::crew_set_default_model,
             crew::crew_focus_pane,
             crew::crew_open_pr,
             crew::crew_answer,

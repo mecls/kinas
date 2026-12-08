@@ -6,13 +6,13 @@
 //! contract fixes, is the one fixed line.
 
 use super::engine::{clip_why, decision_key, read_decision, reason_ok, refuse, DecideOutcome, EngineDecision};
-use super::engine_read::{engine_of, Engine};
+use super::engine_read::{engine_of, record_model_change, stored_default_model, Engine};
 use super::remote_cmds::{reach_of, status_of, MachineState};
 use super::CrewError;
 use crate::readers::crew::CrewLive;
 use crate::readers::runtime::ReaderControl;
 use crate::readers::crew::engine::NOT_HERMES;
-use crate::readers::crew::neutral::{valid_card_id, valid_project};
+use crate::readers::crew::neutral::{valid_card_id, valid_model_id, valid_project};
 use crate::remote::{Request, Unreachable};
 use crate::store::{now_ms, Store};
 use rusqlite::Connection;
@@ -551,6 +551,98 @@ pub async fn crew_retry_engine(app: AppHandle, task: String, key: String, reques
     })
     .await
     .map_err(|e| CrewError::internal(format!("the retry did not finish: {e}")))?
+}
+
+// ----- the default model (slice 10; build spec §24 D4, D5) -----
+
+/// What must hold before any call to change the default model: a model's registry id, then the request id, judged before the store
+/// is read at all; then the Hermes engine and its address. Returns the address and its label.
+pub(crate) fn before_the_default_model(conn: &Connection, org: &str, id: &str, request_id: &str) -> Result<(String, String), CrewError> {
+    if !valid_model_id(id) {
+        return Err(refuse("bad_model", "That is not a model of the Hermes engine"));
+    }
+    if !valid_request_id(request_id) {
+        return Err(refuse("bad_request", "That is not a request of the Hermes engine"));
+    }
+    engine_address(conn, org)
+}
+
+/// The door's answer to a default-model change: the decision reader's shape, with the outcomes this verb has. `not_open` is not one
+/// of them (nothing here is open or closed), so it is not the engine's own; and an `already` that says no sentence is given the
+/// fixed one, since the verb's contract does not make the companion write it.
+pub(crate) fn read_default_model(reply: Result<serde_json::Value, Unreachable>, label: &str) -> Result<EngineDecision, CrewError> {
+    let reply = reply.map(|mut value| {
+        if let Some(o) = value.as_object_mut().filter(|o| o.get("outcome").and_then(serde_json::Value::as_str) == Some("already") && !o.contains_key("why")) {
+            o.insert("why".into(), "That model is already the default.".into());
+        }
+        value
+    });
+    let decision = read_decision(reply, label)?;
+    if decision.outcome == DecideOutcome::NotOpen {
+        return Err(refuse("not_hermes", NOT_HERMES));
+    }
+    Ok(decision)
+}
+
+/// A local model made the engine's default: checked, refused at once while the machine is known unreachable (rule 18), then the door
+/// called with no store guard held. Only when the door says `delivered` does the Mac record the change (`engine_model_changes`),
+/// with `from` the default of the last header this Mac held, read before the call so that a reading taken in between cannot move it.
+/// An `already`, a refusal and every failure record nothing.
+pub(crate) fn set_default_model(
+    store: &Store,
+    id: &str,
+    request_id: &str,
+    failing_since: Option<i64>,
+    now: i64,
+    call: impl FnOnce(&str, &Request) -> Result<serde_json::Value, Unreachable>,
+) -> Result<EngineDecision, CrewError> {
+    let (target, label, from) = {
+        let conn = store.conn();
+        let (target, label) = before_the_default_model(&conn, store.org_id(), id, request_id)?;
+        refuse_if_unreachable(&conn, store.org_id(), &label, failing_since, now)?;
+        (target, label, stored_default_model(&conn, store.org_id()))
+    };
+    let decision = read_default_model(call(&target, &Request::set_default_model(id.to_string(), request_id.to_string())), &label)?;
+    if decision.outcome == DecideOutcome::Delivered {
+        // The change was made on the lab whether or not this note is kept: a failure to keep it is logged, never turned into a failed change.
+        if let Err(e) = record_model_change(&store.conn(), store.org_id(), from.as_deref(), id, now) {
+            log::error!("crew: the default model changed but the Mac could not record it: {e}");
+        }
+    }
+    Ok(decision)
+}
+
+/// What the pages are told once a default-model change has an outcome: `(the crew changed, the readers read now)`. Only a delivered
+/// change moves the header (its latest change), and the readers read now so that the new default shows within seconds.
+pub(crate) fn after_a_default_model(outcome: DecideOutcome) -> (bool, bool) {
+    match outcome {
+        DecideOutcome::Delivered => (true, true),
+        DecideOutcome::Already | DecideOutcome::NotOpen | DecideOutcome::Refused => (false, false),
+    }
+}
+
+/// A local model made the Hermes engine's default. The page makes the request id and re-sends the same one after a door failure;
+/// nothing here rewrites it. The store's guard is not held across the door (ADR 0005), and a running task is never changed.
+#[tauri::command]
+pub async fn crew_set_default_model(app: AppHandle, id: String, request_id: String) -> Result<EngineDecision, CrewError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let data_dir = app.state::<ReaderControl>().data_dir().to_path_buf();
+        let failing_since = app.state::<CrewLive>().remote_failing_since();
+        let started = std::time::Instant::now();
+        let store = app.state::<Store>();
+        let decision = set_default_model(&store, &id, &request_id, failing_since, now_ms(), |target, req| crate::remote::call(target, &data_dir, req))?;
+        let (tell, refresh) = after_a_default_model(decision.outcome);
+        if tell {
+            tell_the_crew(&app);
+        }
+        if refresh {
+            app.state::<ReaderControl>().refresh();
+        }
+        log::info!("crew: default model {:?} in {} ms", decision.outcome, started.elapsed().as_millis());
+        Ok(decision)
+    })
+    .await
+    .map_err(|e| CrewError::internal(format!("the default model change did not finish: {e}")))?
 }
 
 fn tell_the_crew(app: &AppHandle) {
@@ -1781,6 +1873,281 @@ mod tests {
                 assert_eq!((c, m.as_str()), ("unreachable", why.words("lab").as_str()), "{verb:?}");
                 assert!(!m.contains("private"));
             }
+        }
+    }
+
+    // ----- the default model (slice 10) -----
+
+    /// What the Mac recorded of default-model changes, oldest first: `(from, to, at)`.
+    fn recorded(store: &Store) -> Vec<(Option<String>, String, i64)> {
+        store
+            .conn()
+            .prepare("SELECT from_id, to_id, at FROM engine_model_changes WHERE org_id = ?1 ORDER BY id")
+            .unwrap()
+            .query_map([store.org_id()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+
+    fn fixture_reading() -> String {
+        std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/engine/reading.full.synthetic.json")).unwrap()
+    }
+
+    /// A store on the Hermes engine that has taken the fixture reading, whose default model is `local-default`.
+    fn with_header() -> (tempfile::TempDir, Store) {
+        let (d, store) = open();
+        apply_reading(&store, &fixture_reading());
+        (d, store)
+    }
+
+    fn apply_reading(store: &Store, text: &str) {
+        let reading = crate::readers::crew::neutral::parse(text).unwrap();
+        let mut conn = store.conn();
+        let tx = conn.transaction().unwrap();
+        crate::readers::crew::neutral::apply_neutral(&tx, store.org_id(), &reading, NOW).unwrap();
+        tx.commit().unwrap();
+    }
+
+    fn try_default(store: &Store, id: &str, request_id: &str, door: &Door) -> Result<EngineDecision, CrewError> {
+        set_default_model(store, id, request_id, None, NOW + 7, |t, r| door.call(t, r))
+    }
+
+    /// Fails if the exact line on the wire is not the golden one, or differs from one call to the next: the id and the request id
+    /// go out as they came, `confirm` is always true, and nothing else travels.
+    #[test]
+    fn the_default_model_wire_line_is_the_golden_one_and_the_same_every_time() {
+        let (_d, store) = open();
+        let down = Door::fails(Unreachable::TimedOut);
+        assert_eq!(code(try_default(&store, "local-b", ID, &down)).0, "unreachable");
+        let up = answered();
+        try_default(&store, "local-b", ID, &up).unwrap();
+        let again = Door::says(delivered(|v| { v["outcome"] = json!("already"); v["why"] = json!("Done a moment ago."); }));
+        try_default(&store, "local-b", ID, &again).unwrap();
+        let expected = format!("{{\"verb\":\"set-default-model\",\"id\":\"local-b\",\"confirm\":true,\"request_id\":\"{ID}\"}}");
+        for door in [&down, &up, &again] {
+            assert_eq!(door.asked.borrow()[0].1, expected);
+            assert_eq!(door.asked.borrow()[0].0, "engine@203.0.113.25", "the engine's own address");
+            assert_eq!(door.times(), 1);
+        }
+        for request_id in ["Mac-1796590000000-A.B_c:D", "A", "9Z"] {
+            let door = answered();
+            try_default(&store, "m", request_id, &door).unwrap();
+            let sent: Value = serde_json::from_str(&door.asked.borrow()[0].1).unwrap();
+            assert_eq!((sent["request_id"].as_str(), sent["confirm"].as_bool()), (Some(request_id), Some(true)));
+        }
+    }
+
+    /// Fails if a call can start with an id that is not a model's, or a request id the companion would refuse, or if the checks run
+    /// in another order: the input first (no store read at all), then the engine, then its address, and the door is never touched.
+    #[test]
+    fn a_default_model_change_checks_the_input_then_the_engine_then_the_address() {
+        let door = Door::says(json!({}));
+        let (_o, open) = open();
+        let long = "a".repeat(81);
+        for bad in ["", "a\nb", "a\0b", "\u{7f}", long.as_str(), "\t"] {
+            assert_eq!(code(try_default(&open, bad, ID, &door)).0, "bad_model", "{bad:?}");
+        }
+        let long_id = "a".repeat(97);
+        for bad in ["", "-a", "a b", "a/b", "a\n", long_id.as_str()] {
+            assert_eq!(code(try_default(&open, "local-b", bad, &door)).0, "bad_request", "{bad:?}");
+        }
+        assert_eq!(code(try_default(&open, "", "", &door)).0, "bad_model", "the model before the request id");
+        let (_f, fm) = firstmate();
+        let (_b, bare) = bare();
+        for store in [&fm, &bare] {
+            assert_eq!(code(try_default(store, "", ID, &door)).0, "bad_model");
+            assert_eq!(code(try_default(store, "m", "", &door)).0, "bad_request");
+        }
+        let (c, m) = code(try_default(&fm, "local-b", ID, &door));
+        assert_eq!((c, m.as_str()), ("engine_not_ready", "The Hermes engine isn't the engine in use"));
+        let (c, m) = code(try_default(&bare, "local-b", ID, &door));
+        assert_eq!((c, m.as_str()), ("no_engine_address", crate::readers::crew::engine::NO_ADDRESS));
+        assert_eq!(door.times(), 0, "no call was made");
+        // The longest id the contract allows, with characters of two bytes, is a model's.
+        let ok = answered();
+        for good in ["a", "local-default", "Qwen3:30b-A3B_q4.k", "é".repeat(80).as_str(), "a".repeat(80).as_str(), "has space"] {
+            assert!(try_default(&open, good, ID, &ok).is_ok(), "{good:?}");
+        }
+    }
+
+    /// Fails if a delivered change is not recorded exactly once with the model that was the default in the last header and the
+    /// time of the call, or if anything but a delivery writes a row: not an already, a refusal, a reply that is not the
+    /// engine's, an old companion, or any door failure.
+    #[test]
+    fn only_a_delivered_default_model_change_is_recorded() {
+        let (_d, store) = with_header();
+        assert!(recorded(&store).is_empty());
+        let nothing_recorded = |name: &str, door: Door| {
+            let _ = try_default(&store, "local-b", ID, &door);
+            assert!(recorded(&store).is_empty(), "{name} wrote a row");
+        };
+        nothing_recorded("already", Door::says(delivered(|v| { v["outcome"] = json!("already"); v["why"] = json!("That model is already the default."); })));
+        nothing_recorded("already with no sentence", Door::says(delivered(|v| v["outcome"] = json!("already"))));
+        for reason in ["unknown-model", "not-local", "unavailable", "no-registry", "not-confirmed"] {
+            nothing_recorded(reason, Door::says(delivered(|v| { v["outcome"] = json!("refused"); v["reason"] = json!(reason); v["why"] = json!("A plain sentence."); })));
+        }
+        nothing_recorded("not_open", Door::says(delivered(|v| { v["outcome"] = json!("not_open"); v["why"] = json!("w"); })));
+        nothing_recorded("an extra field", Door::says(delivered(|v| v["surprise"] = json!(1))));
+        nothing_recorded("another engine", Door::says(delivered(|v| v["engine"] = json!("firstmate"))));
+        nothing_recorded("a reason on delivered", Door::says(delivered(|v| v["reason"] = json!("x"))));
+        nothing_recorded("null", Door::says(Value::Null));
+        nothing_recorded("an old companion", Door::fails(Unreachable::CompanionRefused));
+        for why in [Unreachable::TimedOut, Unreachable::NotReachable, Unreachable::HostKeyChanged, Unreachable::LoginRefused, Unreachable::CompanionMissing, Unreachable::CompanionFailed, Unreachable::ReplyTooLarge, Unreachable::BadReply] {
+            nothing_recorded("a door failure", Door::fails(why));
+        }
+        // A request that was refused before any call is not recorded either.
+        assert!(try_default(&store, "", ID, &answered()).is_err() && recorded(&store).is_empty());
+
+        let d = try_default(&store, "local-b", ID, &answered()).unwrap();
+        assert_eq!(d, EngineDecision { outcome: DecideOutcome::Delivered, reason: None, why: None });
+        assert_eq!(recorded(&store), [(Some("local-default".to_string()), "local-b".to_string(), NOW + 7)]);
+        // A second delivery is a second row: the table is a record, and the header shows the latest.
+        let again = set_default_model(&store, "local-c", "mac-2", None, NOW + 9, |_, _| Ok(delivered(|_| {}))).unwrap();
+        assert_eq!(again.outcome, DecideOutcome::Delivered);
+        assert_eq!(recorded(&store).len(), 2);
+        assert_eq!(recorded(&store)[1].1, "local-c");
+    }
+
+    /// Fails if a store that has taken no reading does not record the change with no `from`, or reads the old model from anywhere
+    /// but the stored header.
+    #[test]
+    fn a_change_before_any_reading_has_no_from_and_a_damaged_header_is_no_header() {
+        let (_d, store) = open();
+        try_default(&store, "local-b", ID, &answered()).unwrap();
+        assert_eq!(recorded(&store), [(None, "local-b".to_string(), NOW + 7)]);
+        store.conn().execute("UPDATE engine_state SET info = 'not json', observed_at = 1", []).unwrap();
+        try_default(&store, "local-c", "mac-2", &answered()).unwrap();
+        assert_eq!(recorded(&store)[1], (None, "local-c".to_string(), NOW + 7));
+        // A header none of whose models is marked the default also gives no `from`.
+        let text = {
+            let mut v: Value = serde_json::from_str(&fixture_reading()).unwrap();
+            for m in v["models"].as_array_mut().unwrap() {
+                m["default"] = json!(false);
+            }
+            v.to_string()
+        };
+        apply_reading(&store, &text);
+        try_default(&store, "local-d", "mac-3", &answered()).unwrap();
+        assert_eq!(recorded(&store)[2], (None, "local-d".to_string(), NOW + 7));
+    }
+
+    /// Fails if `from` is read after the call: a reading taken while the door waits (which already carries the new default) must
+    /// not become the old one.
+    #[test]
+    fn from_is_the_default_before_the_call_not_after_it() {
+        let (_d, store) = with_header();
+        let text = {
+            let mut v: Value = serde_json::from_str(&fixture_reading()).unwrap();
+            v["models"][0]["default"] = json!(false);
+            v["models"][1]["default"] = json!(true);
+            v.to_string()
+        };
+        set_default_model(&store, "cloud-strong", ID, None, NOW + 7, |_, _| {
+            apply_reading(&store, &text);
+            Ok(delivered(|_| {}))
+        })
+        .unwrap();
+        assert_eq!(recorded(&store), [(Some("local-default".to_string()), "cloud-strong".to_string(), NOW + 7)]);
+    }
+
+    /// Fails if the reply is not read as the companion's three outcomes: the same shapes as a decision, but `not_open` is not one of
+    /// them, and the sentence of an `already` is the companion's when it gives one and a fixed one when it does not.
+    #[test]
+    fn the_default_model_reply_has_three_outcomes() {
+        let read = |v: Value| {
+            let (_d, store) = open();
+            try_default(&store, "local-b", ID, &Door::says(v))
+        };
+        assert_eq!(read(delivered(|_| {})).unwrap(), EngineDecision { outcome: DecideOutcome::Delivered, reason: None, why: None });
+        assert_eq!(
+            read(delivered(|v| { v["outcome"] = json!("already"); v["why"] = json!("Already so."); })).unwrap(),
+            EngineDecision { outcome: DecideOutcome::Already, reason: None, why: Some("Already so.".into()) }
+        );
+        assert_eq!(
+            read(delivered(|v| v["outcome"] = json!("already"))).unwrap(),
+            EngineDecision { outcome: DecideOutcome::Already, reason: None, why: Some("That model is already the default.".into()) }
+        );
+        assert_eq!(
+            read(delivered(|v| { v["outcome"] = json!("refused"); v["reason"] = json!("not-local"); v["why"] = json!("Only a local model can be the default."); })).unwrap(),
+            EngineDecision { outcome: DecideOutcome::Refused, reason: Some("not-local".into()), why: Some("Only a local model can be the default.".into()) }
+        );
+        let long = read(delivered(|v| { v["outcome"] = json!("refused"); v["reason"] = json!("a"); v["why"] = json!("é".repeat(300)); })).unwrap();
+        assert_eq!(long.why.unwrap().chars().count(), 240);
+        for (name, v) in [
+            ("not_open", delivered(|v| { v["outcome"] = json!("not_open"); v["why"] = json!("w"); })),
+            ("a refusal with no reason", delivered(|v| { v["outcome"] = json!("refused"); v["why"] = json!("w"); })),
+            ("a refusal with no sentence", delivered(|v| { v["outcome"] = json!("refused"); v["reason"] = json!("not-local"); })),
+            ("a reason with capitals", delivered(|v| { v["outcome"] = json!("refused"); v["reason"] = json!("Not"); v["why"] = json!("w"); })),
+            ("an outcome outside the list", delivered(|v| v["outcome"] = json!("changed"))),
+            ("an error reply", json!({"v": 1, "error": "refused", "why": "no such verb"})),
+            ("another version", delivered(|v| v["v"] = json!(2))),
+            ("not an object", json!([1])),
+        ] {
+            let e = read(v).unwrap_err();
+            assert_eq!((e.code, e.message.as_str()), ("not_hermes", NOT_HERMES), "{name}");
+        }
+        let (_d, store) = open();
+        let (c, m) = code(try_default(&store, "local-b", ID, &Door::fails(Unreachable::CompanionRefused)));
+        assert_eq!((c, m.as_str()), ("not_hermes", NOT_HERMES), "an old companion's exit 2");
+        for why in [Unreachable::TimedOut, Unreachable::NotReachable, Unreachable::BadReply] {
+            let (c, m) = code(try_default(&store, "local-b", ID, &Door::fails(why)));
+            assert_eq!((c, m.as_str()), ("unreachable", why.words("lab").as_str()));
+        }
+    }
+
+    /// PRD rule 18: refused at once, in the door's words, while the Mac's own record says the machine is unreachable now, and
+    /// nothing is recorded; while it is only reconnecting, running or not yet tried, the call is made.
+    #[test]
+    fn a_default_model_change_is_refused_at_once_while_the_machine_is_known_unreachable() {
+        let ask = |setup: &dyn Fn(&Connection, &str), failing_since: Option<i64>| {
+            let (_d, store) = open();
+            setup(&store.conn(), store.org_id());
+            let door = answered();
+            let r = set_default_model(&store, "local-b", ID, failing_since, NOW, |t, q| door.call(t, q));
+            (r, door.times(), recorded(&store).len())
+        };
+        let (r, calls, rows) = ask(&|c, org| bundle::remember(c, org, "lab", NOW - 1_000, Err(Unreachable::TimedOut)).unwrap(), None);
+        let (c, m) = code(r);
+        assert_eq!((c, m.as_str(), calls, rows), ("unreachable", "can't reach lab: timed out", 0, 0));
+        let long_down = |c: &Connection, org: &str| {
+            bundle::remember(c, org, "lab", NOW - 600_000, Ok(&info())).unwrap();
+            bundle::remember(c, org, "lab", NOW - 1_000, Err(Unreachable::LoginRefused)).unwrap();
+        };
+        let (r, calls, rows) = ask(&long_down, Some(NOW - 90_000));
+        assert_eq!((code(r), calls, rows), (("unreachable", "can't reach lab: login refused".to_string()), 0, 0));
+        let (r, calls, rows) = ask(&long_down, Some(NOW - 5_000));
+        assert!(r.is_ok() && calls == 1 && rows == 1, "a blip after a success is only reconnecting");
+        let (r, calls, rows) = ask(&|_, _| {}, None);
+        assert!(r.is_ok() && calls == 1 && rows == 1, "nothing tried yet: the call is made");
+    }
+
+    /// Fails if the store's guard is still held while the door is called (ADR 0005).
+    #[test]
+    fn the_store_is_free_while_a_default_model_change_waits_for_the_door() {
+        let (_d, store) = open();
+        let store = std::sync::Arc::new(store);
+        let seen = std::cell::Cell::new(None);
+        set_default_model(&store, "local-b", ID, None, NOW, |_, _| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let other = store.clone();
+            std::thread::spawn(move || {
+                drop(other.conn());
+                let _ = tx.send(());
+            });
+            seen.set(Some(rx.recv_timeout(std::time::Duration::from_secs(2)).is_ok()));
+            Ok(delivered(|_| {}))
+        })
+        .unwrap();
+        assert_eq!(seen.get(), Some(true), "the store is held while the door is waited for");
+    }
+
+    /// Fails if a refusal, an old answer or a failed call is announced as a change to the crew, or a delivery is not.
+    #[test]
+    fn only_a_delivered_default_model_change_changes_the_crew() {
+        assert_eq!(after_a_default_model(DecideOutcome::Delivered), (true, true));
+        for outcome in [DecideOutcome::Already, DecideOutcome::NotOpen, DecideOutcome::Refused] {
+            assert_eq!(after_a_default_model(outcome), (false, false), "{outcome:?}");
         }
     }
 

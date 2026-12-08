@@ -148,6 +148,11 @@ pub struct EscalationView {
     pub at: i64,
 }
 
+/// An escalation exists when its time is set; its reason is null when the lab did not say one.
+pub(crate) fn escalation_view(reason: Option<String>, at: Option<i64>) -> Option<EscalationView> {
+    at.map(|at| EscalationView { reason, at })
+}
+
 #[derive(Debug, Serialize, Clone, PartialEq, Eq)]
 pub struct TokensView {
     #[serde(rename = "in")]
@@ -195,6 +200,9 @@ pub struct StoredInfo {
     pub models: Vec<ModelView>,
     pub health: HealthView,
     pub allowlist: Vec<String>,
+    /// The limits the lab works under; a row stored before the reading carried them has none (every one null).
+    #[serde(default)]
+    pub limits: LimitsView,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
@@ -202,6 +210,18 @@ pub struct CheckView {
     pub id: String,
     pub ok: bool,
     pub why: Option<String>,
+    /// The part's release; null when the lab could not read it, and for a row stored before the reading carried it.
+    #[serde(default)]
+    pub version: Option<String>,
+}
+
+/// The engine's four limits as the lab stated them; null is unknown.
+#[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq, Eq)]
+pub struct LimitsView {
+    pub local_sessions: Option<i64>,
+    pub corrections: Option<i64>,
+    pub stuck_minutes: Option<i64>,
+    pub longest_task_minutes: Option<i64>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
@@ -220,19 +240,57 @@ pub struct HealthView {
     pub model_busy: Option<bool>,
 }
 
-/// The Crew page's Hermes card header: the engine's facts and when this Mac last took a reading of them.
+/// The last change of the default model the captain made through this Mac (`engine_model_changes`): the model that was the default
+/// in the header this Mac held (null when it held none), the one chosen, and when.
+#[derive(Debug, Serialize, Clone, PartialEq, Eq)]
+pub struct ModelChangedView {
+    pub from: Option<String>,
+    pub to: String,
+    pub at: i64,
+}
+
+/// The Crew page's Hermes card header: the engine's facts and when this Mac last took a reading of them, and the latest change of
+/// the default model (null when the captain has made none; always present).
 #[derive(Debug, Serialize, Clone, PartialEq, Eq)]
 pub struct EngineHeaderView {
     #[serde(flatten)]
     pub info: StoredInfo,
     pub observed_at: i64,
+    pub model_changed: Option<ModelChangedView>,
+}
+
+/// The stored header's text, or None before the first reading and for a text that is not one.
+fn stored_info(conn: &Connection, org: &str) -> Option<(StoredInfo, i64)> {
+    let (info, observed_at): (Option<String>, Option<i64>) =
+        conn.query_row("SELECT info, observed_at FROM engine_state WHERE org_id = ?1", params![org], |r| Ok((r.get(0)?, r.get(1)?))).optional().ok().flatten()?;
+    Some((serde_json::from_str(&info?).ok()?, observed_at?))
 }
 
 /// The header from the last reading taken; None before the first, or if the stored text is not one.
 fn header(conn: &Connection, org: &str) -> Option<EngineHeaderView> {
-    let (info, observed_at): (Option<String>, Option<i64>) =
-        conn.query_row("SELECT info, observed_at FROM engine_state WHERE org_id = ?1", params![org], |r| Ok((r.get(0)?, r.get(1)?))).optional().ok().flatten()?;
-    Some(EngineHeaderView { info: serde_json::from_str(&info?).ok()?, observed_at: observed_at? })
+    let (info, observed_at) = stored_info(conn, org)?;
+    Some(EngineHeaderView { info, observed_at, model_changed: model_changed(conn, org) })
+}
+
+/// The latest change of the default, by the order it was recorded in (a clock stepped back never hides the last one).
+fn model_changed(conn: &Connection, org: &str) -> Option<ModelChangedView> {
+    conn.query_row("SELECT from_id, to_id, at FROM engine_model_changes WHERE org_id = ?1 ORDER BY id DESC LIMIT 1", params![org], |r| {
+        Ok(ModelChangedView { from: r.get(0)?, to: r.get(1)?, at: r.get(2)? })
+    })
+    .optional()
+    .ok()
+    .flatten()
+}
+
+/// The model that is the default in the last header this Mac held, or None when it holds none or none is marked.
+pub(crate) fn stored_default_model(conn: &Connection, org: &str) -> Option<String> {
+    stored_info(conn, org)?.0.models.into_iter().find(|m| m.default).map(|m| m.id)
+}
+
+/// Records one change of the default model, after the door said it was made. It writes `engine_model_changes` and nothing else.
+pub(crate) fn record_model_change(conn: &Connection, org: &str, from: Option<&str>, to: &str, at: i64) -> rusqlite::Result<()> {
+    conn.execute("INSERT INTO engine_model_changes (org_id, at, from_id, to_id) VALUES (?1, ?2, ?3, ?4)", params![org, at, from, to])?;
+    Ok(())
 }
 
 /// One engine task joined to its live state and its latest run, with the row's own columns by name below.
@@ -270,7 +328,7 @@ fn task_row(r: &rusqlite::Row) -> rusqlite::Result<TaskRow> {
         advisory: r.get(19)?,
         advisory_note: r.get(38)?,
         corrections: r.get(20)?,
-        escalation: r.get::<_, Option<i64>>(22)?.map(|at| EscalationView { reason: r.get(21).ok().flatten(), at }),
+        escalation: escalation_view(r.get(21).ok().flatten(), r.get(22)?),
         tokens: TokensView { input: r.get(23)?, out: r.get(24)?, source: r.get(25)? },
         last_activity_at: r.get(26)?,
         model: r.get(29)?,
@@ -322,7 +380,7 @@ fn tasks(conn: &Connection, org: &str, now: i64) -> rusqlite::Result<Vec<TaskRow
 }
 
 /// An answer delivered for a decision's current opening (`engine_answers`, as the Firstmate era's).
-fn answered(conn: &Connection, org: &str, task: &str, key: &str, opened_at: i64) -> rusqlite::Result<Option<AnsweredView>> {
+pub(crate) fn answered(conn: &Connection, org: &str, task: &str, key: &str, opened_at: i64) -> rusqlite::Result<Option<AnsweredView>> {
     conn.query_row(
         "SELECT origin, delivered_at, read_at, reply FROM engine_answers
          WHERE org_id = ?1 AND task_id = ?2 AND outcome = 'delivered' AND delivered_at >= ?4 AND substr(item_key, 1, length(?3)) = ?3
@@ -541,7 +599,13 @@ mod tests {
             snap["engine"],
             json!({
                 "name": "hermes", "version": "0.23.6", "pinned": true, "status": "up", "login_days_left": 22, "observed_at": NOW,
-                "checks": [{"id": "gateway", "ok": true, "why": null}, {"id": "colibri", "ok": true, "why": null}, {"id": "sandbox", "ok": false, "why": "not proven yet"}],
+                "checks": [
+                    {"id": "gateway", "ok": true, "why": null, "version": "0.23.6"},
+                    {"id": "colibri", "ok": true, "why": null, "version": "2.3.0"},
+                    {"id": "sandbox", "ok": false, "why": "not proven yet", "version": null}
+                ],
+                "limits": {"local_sessions": 1, "corrections": 2, "stuck_minutes": 10, "longest_task_minutes": 360},
+                "model_changed": null,
                 "models": [{"id": "local-default", "kind": "local", "default": true, "available": true}, {"id": "cloud-strong", "kind": "cloud", "default": false, "available": true}],
                 "health": {"ram_used_pct": 41, "cpu_pct": 12, "gpu": "Example GPU", "model_busy": false},
                 "allowlist": ["kinas", "scratch-repo"]
@@ -554,6 +618,86 @@ mod tests {
         set_engine(&conn, &org, Engine::Firstmate).unwrap();
         let old = serde_json::to_value(super::super::read::snapshot_view(&conn, &org, NOW, true, true, None).unwrap()).unwrap();
         assert!(old.get("engine").is_none(), "the Firstmate payload is unchanged");
+    }
+
+    /// Fails if the header's new fields are not carried as the reading gave them: each check's release, the four limits, and an
+    /// unknown (the word, or null) as null and never as a made-up number or an empty string.
+    #[test]
+    fn the_header_carries_each_checks_release_and_the_four_limits_with_unknowns_as_null() {
+        let (_dir, store) = hermes_store();
+        let org = store.org_id().to_string();
+        let mut conn = store.conn();
+        apply(&mut conn, &org, &changed(|r| {
+            r["engine"]["limits"]["stuck_minutes"] = json!("unknown");
+            r["engine"]["limits"]["corrections"] = json!(0);
+        }), NOW);
+        let snap = serde_json::to_value(snapshot_view_engine(&conn, &org, NOW, None).unwrap()).unwrap();
+        assert_eq!(snap["engine"]["limits"], json!({"local_sessions": 1, "corrections": 0, "stuck_minutes": null, "longest_task_minutes": 360}));
+        let versions: Vec<&Value> = snap["engine"]["checks"].as_array().unwrap().iter().map(|c| &c["version"]).collect();
+        assert_eq!(versions, [&json!("0.23.6"), &json!("2.3.0"), &Value::Null]);
+        // Every unknown at once, and the next reading replaces the header whole.
+        apply(&mut conn, &org, &fixture("reading.unknowns.synthetic.json"), NOW + 1);
+        let snap = serde_json::to_value(snapshot_view_engine(&conn, &org, NOW, None).unwrap()).unwrap();
+        assert_eq!(snap["engine"]["limits"], json!({"local_sessions": null, "corrections": null, "stuck_minutes": null, "longest_task_minutes": null}));
+        assert_eq!(snap["engine"]["checks"], json!([]));
+        // The stored text is the same view, and parses back to it.
+        let stored: String = conn.query_row("SELECT info FROM engine_state", [], |r| r.get(0)).unwrap();
+        let info: StoredInfo = serde_json::from_str(&stored).unwrap();
+        assert_eq!(serde_json::to_string(&info).unwrap(), stored);
+    }
+
+    /// Fails if a header stored before the reading carried limits and releases stops reading: such a row has neither key, and reads
+    /// with every limit null and every release null, the rest as it was, and `model_changed` null.
+    #[test]
+    fn a_header_stored_before_limits_and_releases_still_reads_with_them_null() {
+        let (_dir, store) = hermes_store();
+        let org = store.org_id().to_string();
+        let conn = store.conn();
+        let old = r#"{"name":"hermes","version":"0.23.6","pinned":true,"status":"up","login_days_left":22,
+            "checks":[{"id":"gateway","ok":true,"why":null},{"id":"sandbox","ok":false,"why":"not proven yet"}],
+            "models":[{"id":"local-default","kind":"local","default":true,"available":true}],
+            "health":{"ram_used_pct":41,"cpu_pct":12,"gpu":"Example GPU","model_busy":false},"allowlist":["kinas"]}"#;
+        conn.execute("UPDATE engine_state SET info = ?2, observed_at = ?3, status = 'up' WHERE org_id = ?1", params![org, old, NOW]).unwrap();
+        let snap = serde_json::to_value(snapshot_view_engine(&conn, &org, NOW, None).unwrap()).unwrap();
+        let engine = &snap["engine"];
+        assert_eq!(engine["limits"], json!({"local_sessions": null, "corrections": null, "stuck_minutes": null, "longest_task_minutes": null}));
+        assert_eq!(engine["checks"], json!([{"id": "gateway", "ok": true, "why": null, "version": null}, {"id": "sandbox", "ok": false, "why": "not proven yet", "version": null}]));
+        assert_eq!((&engine["version"], &engine["login_days_left"], &engine["observed_at"], &engine["model_changed"]), (&json!("0.23.6"), &json!(22), &json!(NOW), &Value::Null));
+        assert_eq!(engine["models"][0]["id"], json!("local-default"));
+        // A row whose limits are present but not numbers is not a header: the page draws none, as for any damaged text.
+        conn.execute("UPDATE engine_state SET info = ?2 WHERE org_id = ?1", params![org, old.replace(r#""allowlist":["kinas"]"#, r#""allowlist":["kinas"],"limits":{"local_sessions":"many","corrections":2,"stuck_minutes":10,"longest_task_minutes":360}"#)]).unwrap();
+        assert!(serde_json::to_value(snapshot_view_engine(&conn, &org, NOW, None).unwrap()).unwrap().get("engine").is_none());
+    }
+
+    /// Fails if `model_changed` is not the latest recorded change (by the order it was recorded in, not by its clock), if it is ever
+    /// missing from the header, or if one org's change is read by another.
+    #[test]
+    fn model_changed_is_the_latest_recorded_change_and_null_with_none() {
+        let (_dir, store) = hermes_store();
+        let org = store.org_id().to_string();
+        let mut conn = store.conn();
+        apply(&mut conn, &org, &fixture("reading.full.synthetic.json"), NOW);
+        let changed_of = |conn: &Connection| serde_json::to_value(snapshot_view_engine(conn, &org, NOW, None).unwrap()).unwrap()["engine"]["model_changed"].clone();
+        assert_eq!(changed_of(&conn), Value::Null, "none made");
+        assert!(serde_json::to_value(snapshot_view_engine(&conn, &org, NOW, None).unwrap()).unwrap()["engine"].as_object().unwrap().contains_key("model_changed"), "the key is always there");
+        record_model_change(&conn, &org, None, "local-default", NOW + 10).unwrap();
+        assert_eq!(changed_of(&conn), json!({"from": null, "to": "local-default", "at": NOW + 10}));
+        record_model_change(&conn, &org, Some("local-default"), "local-b", NOW + 20).unwrap();
+        assert_eq!(changed_of(&conn), json!({"from": "local-default", "to": "local-b", "at": NOW + 20}));
+        // A later row with an earlier clock is still the latest recorded.
+        record_model_change(&conn, &org, Some("local-b"), "local-c", NOW + 5).unwrap();
+        assert_eq!(changed_of(&conn), json!({"from": "local-b", "to": "local-c", "at": NOW + 5}));
+        // Another org's change is not this org's.
+        conn.execute("INSERT INTO orgs (id, name, created_at) VALUES ('other', 'o', 0)", []).unwrap();
+        record_model_change(&conn, "other", None, "elsewhere", NOW + 99).unwrap();
+        assert_eq!(changed_of(&conn), json!({"from": "local-b", "to": "local-c", "at": NOW + 5}));
+        // A reading does not erase it.
+        apply(&mut conn, &org, &fixture("reading.full.synthetic.json"), NOW + 50);
+        assert_eq!(changed_of(&conn)["to"], json!("local-c"));
+        // The stored default is the header's marked model, and none before a reading.
+        assert_eq!(stored_default_model(&conn, &org).as_deref(), Some("local-default"));
+        conn.execute("UPDATE engine_state SET info = NULL", []).unwrap();
+        assert_eq!(stored_default_model(&conn, &org), None);
     }
 
     /// Fails if a lab word is mapped to the wrong page word, or an unlisted word is given a guess instead of `unknown`.

@@ -87,6 +87,11 @@ impl<'de, const MAX: usize> Deserialize<'de> for Text<MAX> {
     }
 }
 
+/// A model's registry id as the contract carries one (`NonEmpty<80>`): non-empty, at most 80 characters, no control character.
+pub(crate) fn valid_model_id(s: &str) -> bool {
+    !s.is_empty() && text_ok(s, 80)
+}
+
 /// `Text` that is not empty.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct NonEmpty<const MAX: usize>(pub String);
@@ -272,6 +277,19 @@ pub(crate) struct EngineCheck {
     pub ok: bool,
     #[serde(deserialize_with = "required")]
     pub why: Option<Text<200>>,
+    /// The part's release, or null when the lab could not read it (present, never missing).
+    #[serde(deserialize_with = "required")]
+    pub version: Option<NonEmpty<40>>,
+}
+
+/// The limits the engine works under, as the lab states them: a number or the word `unknown`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct EngineLimits {
+    pub local_sessions: Known<Int>,
+    pub corrections: Known<Int>,
+    pub stuck_minutes: Known<Int>,
+    pub longest_task_minutes: Known<Int>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -283,6 +301,7 @@ pub(crate) struct EngineInfo {
     pub status: EngineStatus,
     pub login_days_left: Known<Int>,
     pub checks: List<EngineCheck, 40>,
+    pub limits: EngineLimits,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -544,14 +563,20 @@ fn known_text<const MAX: usize>(k: &Known<NonEmpty<MAX>>) -> Option<&str> {
 
 /// The engine's header as the Crew page's card draws it, from one reading.
 fn info_of(r: &NeutralReading) -> crate::crew::engine_read::StoredInfo {
-    use crate::crew::engine_read::{CheckView, HealthView, ModelView, StoredInfo};
+    use crate::crew::engine_read::{CheckView, HealthView, LimitsView, ModelView, StoredInfo};
     StoredInfo {
         name: "hermes".into(),
         version: known_text(&r.engine.version).map(str::to_string),
         pinned: r.engine.pinned,
         status: r.engine.status.as_str().into(),
         login_days_left: num(&r.engine.login_days_left),
-        checks: r.engine.checks.iter().map(|c| CheckView { id: c.id.0.clone(), ok: c.ok, why: c.why.as_ref().map(|w| w.0.clone()) }).collect(),
+        checks: r.engine.checks.iter().map(|c| CheckView { id: c.id.0.clone(), ok: c.ok, why: c.why.as_ref().map(|w| w.0.clone()), version: c.version.as_ref().map(|v| v.0.clone()) }).collect(),
+        limits: LimitsView {
+            local_sessions: num(&r.engine.limits.local_sessions),
+            corrections: num(&r.engine.limits.corrections),
+            stuck_minutes: num(&r.engine.limits.stuck_minutes),
+            longest_task_minutes: num(&r.engine.limits.longest_task_minutes),
+        },
         models: r.models.iter().map(|m| ModelView { id: m.id.0.clone(), kind: m.kind.as_str().into(), default: m.default, available: m.available }).collect(),
         health: HealthView {
             ram_used_pct: num(&r.health.ram_used_pct),

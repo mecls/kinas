@@ -20,6 +20,7 @@ pub const MIGRATIONS: &[(i64, &str)] = &[
     (11, include_str!("../../../migrations/0011_crew_local_moved.sql")),
     (12, include_str!("../../../migrations/0012_engine.sql")),
     (13, include_str!("../../../migrations/0013_engine_advisory_note.sql")),
+    (14, include_str!("../../../migrations/0014_engine_model_changes.sql")),
 ];
 
 pub const DB_FILE: &str = "kinas.sqlite";
@@ -583,6 +584,12 @@ mod tests {
             .collect()
     }
 
+    /// What migrations after 0013 add to a store (0014's table, and the `sqlite_sequence` SQLite makes for its AUTOINCREMENT): the
+    /// older migrations' tests open a store with every migration applied, so they set these aside and judge only their own.
+    fn later_than_0013(o: &(String, String, String, Option<String>)) -> bool {
+        matches!(o.2.as_str(), "engine_model_changes" | "sqlite_sequence")
+    }
+
     /// Every row of every table, in rowid order, value by value.
     fn all_rows(conn: &Connection) -> std::collections::BTreeMap<String, Vec<Vec<rusqlite::types::Value>>> {
         let names: Vec<String> = conn
@@ -673,7 +680,7 @@ mod tests {
         for before in &objects_before {
             assert!(objects_after.contains(before), "{} {} is not byte-identical after 0012", before.0, before.1);
         }
-        let new: Vec<&(String, String, String, Option<String>)> = objects_after.iter().filter(|o| !objects_before.contains(o)).collect();
+        let new: Vec<&(String, String, String, Option<String>)> = objects_after.iter().filter(|o| !objects_before.contains(o) && !later_than_0013(o)).collect();
         assert!(!new.is_empty() && new.iter().all(|o| o.2.starts_with("engine_")), "0012 added something that is not the engine's: {new:?}");
         let new_tables: Vec<&str> = new.iter().filter(|o| o.0 == "table").map(|o| o.1.as_str()).collect();
         assert_eq!(new_tables, ["engine_answers", "engine_decisions", "engine_events", "engine_runs", "engine_state", "engine_task_state", "engine_tasks"]);
@@ -748,7 +755,7 @@ mod tests {
         let changed: Vec<&(String, String, String, Option<String>)> = objects_before.iter().filter(|o| !objects_after.contains(o)).collect();
         assert_eq!(changed.len(), 1, "0013 changes one schema object: {changed:?}");
         assert_eq!((changed[0].0.as_str(), changed[0].1.as_str()), ("table", "engine_task_state"));
-        assert!(objects_after.len() == objects_before.len(), "0013 creates and drops no table or index");
+        assert!(objects_after.iter().filter(|o| !later_than_0013(o)).count() == objects_before.len(), "0013 creates and drops no table or index");
         let columns = |c: &Connection| -> Vec<(String, String, i64, i64)> {
             c.prepare("SELECT name, type, \"notnull\", pk FROM pragma_table_info('engine_task_state')").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap().map(Result::unwrap).collect()
         };
@@ -770,5 +777,107 @@ mod tests {
             }
             assert_eq!(&kept, rows, "{name}: rows changed by 0013");
         }
+    }
+    /// The captain's changes of the default model (build spec section 24 D5): 0014 creates one new table and nothing else. Held at
+    /// three levels: the SQL is exactly one CREATE TABLE of the engine's own, with a not-null org; every table and index of a v13
+    /// store keeps its byte-identical `sqlite_master` text; and a v13 store seeded with a row in every table, migrated, keeps every
+    /// row of every table value for value, beside the new table, empty. Nothing is altered, so the count of every other table is
+    /// the same before and after.
+    ///
+    /// Fails if 0014 ever alters, rebuilds, renames, drops or writes an existing table or index, or makes more than its one table.
+    #[test]
+    fn migration_0014_creates_one_new_table_and_changes_no_existing_one() {
+        let sql = MIGRATIONS.iter().find(|(v, _)| *v == 14).expect("0014 listed").1;
+        let code: String = sql.lines().filter(|l| !l.trim_start().starts_with("--")).collect::<Vec<_>>().join("\n");
+        let words: Vec<String> = code.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').map(|w| w.to_ascii_uppercase()).collect();
+        for forbidden in ["DROP", "RENAME", "DELETE", "UPDATE", "REPLACE", "ALTER", "INSERT", "PRAGMA", "ATTACH", "VACUUM", "INDEX", "TRIGGER", "VIEW"] {
+            assert!(!words.iter().any(|w| w == forbidden), "0014 contains {forbidden}");
+        }
+        let statements: Vec<&str> = code.split(';').map(str::trim).filter(|s| !s.is_empty()).collect();
+        assert_eq!(statements.len(), 1, "0014 is one statement");
+        assert!(statements[0].starts_with("CREATE TABLE engine_model_changes ("), "{}", statements[0]);
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(DB_FILE);
+        let (objects_before, rows_before) = {
+            let mut conn = Connection::open(&path).unwrap();
+            conn.execute_batch("CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL)").unwrap();
+            for (version, sql) in MIGRATIONS.iter().filter(|(v, _)| *v <= 13) {
+                let tx = conn.transaction().unwrap();
+                tx.execute_batch(sql).unwrap();
+                tx.execute("INSERT INTO schema_migrations (version, applied_at) VALUES (?1, 0)", params![version]).unwrap();
+                tx.commit().unwrap();
+            }
+            conn.execute_batch(
+                "INSERT INTO orgs (id, name, created_at) VALUES ('org-1', 'test', 0);
+                 INSERT INTO settings (org_id, key, value) VALUES ('org-1', 'appearance', '\"dark\"');
+                 INSERT INTO reader_status (org_id, reader, state, stale_after_ms, dead_after_ms) VALUES ('org-1', 'crew', 'ok', 60000, 43200000);
+                 INSERT INTO crew_tasks (org_id, id, kind, snapshot_generated, first_seen_at, last_seen_at, done_at, pr_touches, local_moved)
+                   VALUES ('org-1', 'done-9c2e', 'ship', 'g', 1, 1, 5, '{}', '{}');
+                 INSERT INTO crew_workers (org_id, task_id, session, pane_id, alive, observed_at) VALUES ('org-1', 'done-9c2e', 's', 'w1:p1', 1, 3);
+                 INSERT INTO crew_events (org_id, task_id, at, kind, text) VALUES ('org-1', 'done-9c2e', 2, 'word', 'working');
+                 INSERT INTO crew_decisions (org_id, task_id, key, verb, summary, opened_at) VALUES ('org-1', 'done-9c2e', 'k', 'needs-decision', 'q', 2);
+                 INSERT INTO crew_ledger (org_id, task_id, event, at, pr_url) VALUES ('org-1', 'done-9c2e', 'dispatched', 1, '');
+                 INSERT INTO crew_answers (org_id, request_id, task_id, item_key, kind, origin, outcome) VALUES ('org-1', 'r0', 'done-9c2e', 'done-9c2e@k@2', 'answer', 'mac', 'delivered');
+                 INSERT INTO factory_events (org_id, task_id, project, event, at) VALUES ('org-1', 'done-9c2e', 'p', 'dispatched', 4);
+                 INSERT INTO focus_spans (org_id, start, end) VALUES ('org-1', 1, 2);
+                 INSERT INTO vps_reachability (org_id, label, last_attempt_at) VALUES ('org-1', 'vps-1', 9);
+                 INSERT INTO hosts (org_id, machine, cpu_pct, mem_used_gb, mem_total_gb, disk_used_gb, disk_total_gb, updated_at) VALUES ('org-1', 'm', 1.0, 1.0, 2.0, 1.0, 2.0, 1);
+                 INSERT INTO quotas (org_id, subscription, \"window\", used_pct, source, updated_at) VALUES ('org-1', 'claude-plan', 'session', 5.0, 's', 1);
+                 INSERT INTO provider_metrics (org_id, provider, metric, \"window\", used, source, updated_at) VALUES ('org-1', 'convex', 'calls', 'month', 3.0, 's', 1);
+                 INSERT INTO usage_daily (org_id, date, provider, model, harness, machine) VALUES ('org-1', '2026-12-01', 'p', 'm', 'pi', 'mac');
+                 INSERT INTO usage_seen (org_id, harness, message_key, date, provider, model, machine, tokens_in, tokens_cache_read, tokens_out) VALUES ('org-1', 'pi', 'k', '2026-12-01', 'p', 'm', 'mac', 1, 0, 1);
+                 INSERT INTO log_cursors (org_id, path, inode, \"offset\", updated_at) VALUES ('org-1', '/x', 1, 0, 1);
+                 INSERT INTO engine_state (org_id, engine, observed_at, status, version, info) VALUES ('org-1', 'hermes', 5, 'up', '0.23.6', '{}');
+                 INSERT INTO engine_tasks (org_id, id, project, title, lane, first_seen_at, last_seen_at) VALUES ('org-1', 't_0a1b2c3d', 'scratch-repo', 'A task', 'pi-local', 1, 5);
+                 INSERT INTO engine_task_state (org_id, task_id, word, lane, model_kind, tests_state, security_state, advisory, corrections, tokens_source, observed_at, advisory_note)
+                   VALUES ('org-1', 't_0a1b2c3d', 'ready', 'pi-local', 'local', 'passed', 'passed', 'consistent', 1, 'unknown', 5, 'a note');
+                 INSERT INTO engine_runs (org_id, task_id, run_id, attempt) VALUES ('org-1', 't_0a1b2c3d', 3, 1);
+                 INSERT INTO engine_events (org_id, task_id, project, word, at) VALUES ('org-1', 't_0a1b2c3d', 'scratch-repo', 'ready', 5);
+                 INSERT INTO engine_decisions (org_id, task_id, key, verb, summary, opened_at) VALUES ('org-1', 't_0a1b2c3d', 'ready-0123456789abcdef0123456789abcdef01234567', 'ready-to-merge', 's', 5);
+                 INSERT INTO engine_answers (org_id, request_id, task_id, item_key, kind, origin, outcome) VALUES ('org-1', 'r1', 't_0a1b2c3d', 'k', 'answer', 'mac', 'delivered');",
+            )
+            .unwrap();
+            let rows = all_rows(&conn);
+            let empty: Vec<&String> = rows.iter().filter(|(n, r)| r.is_empty() && n.as_str() != "sqlite_sequence").map(|(n, _)| n).collect();
+            assert!(empty.is_empty(), "the v13 store the test seeds has a row in every table, but these are empty: {empty:?}");
+            (schema_objects(&conn), rows)
+        };
+
+        let store = Store::open(dir.path()).unwrap();
+        assert_eq!(count(&store, "SELECT MAX(version) FROM schema_migrations"), MIGRATIONS.last().unwrap().0);
+        let conn = store.conn();
+        let objects_after = schema_objects(&conn);
+        for before in &objects_before {
+            assert!(objects_after.contains(before), "{} {} is not byte-identical after 0014", before.0, before.1);
+        }
+        let new: Vec<(&str, &str)> = objects_after.iter().filter(|o| !objects_before.contains(o)).map(|o| (o.0.as_str(), o.1.as_str())).collect();
+        assert_eq!(new, [("table", "engine_model_changes"), ("table", "sqlite_sequence")], "0014 adds its one table (and SQLite's own bookkeeping for AUTOINCREMENT) and nothing else");
+
+        let rows_after = all_rows(&conn);
+        for (name, rows) in &rows_before {
+            let mut kept = rows_after.get(name).cloned().unwrap_or_default();
+            if name == "schema_migrations" {
+                assert_eq!(kept.len(), rows.len() + MIGRATIONS.iter().filter(|(v, _)| *v > 13).count(), "schema_migrations gains exactly the migrations after 0013");
+                kept.truncate(rows.len());
+            }
+            assert_eq!(&kept, rows, "{name}: rows changed by 0014");
+            if name != "schema_migrations" {
+                assert_eq!(rows_after[name].len(), rows.len(), "{name}: the count is the same after 0014");
+            }
+        }
+        assert!(rows_after["engine_model_changes"].is_empty(), "the new table starts empty");
+        let columns: Vec<(String, String, i64, i64)> = conn
+            .prepare("SELECT name, type, \"notnull\", pk FROM pragma_table_info('engine_model_changes')")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        let expected = [("org_id", "TEXT", 1, 0), ("id", "INTEGER", 0, 1), ("at", "INTEGER", 1, 0), ("from_id", "TEXT", 0, 0), ("to_id", "TEXT", 1, 0)].map(|(n, t, nn, pk)| (n.to_string(), t.to_string(), nn, pk));
+        assert_eq!(columns, expected);
+        assert!(conn.execute("INSERT INTO engine_model_changes (org_id, at, from_id, to_id) VALUES ('no-such-org', 1, NULL, 'm')", []).is_err(), "an org that does not exist is refused");
+        conn.execute("INSERT INTO engine_model_changes (org_id, at, from_id, to_id) VALUES ('org-1', 1, NULL, 'm')", []).unwrap();
+        assert!(conn.execute("INSERT INTO engine_model_changes (org_id, at, from_id, to_id) VALUES ('org-1', 1, NULL, NULL)", []).is_err(), "a change names where it went");
     }
 }

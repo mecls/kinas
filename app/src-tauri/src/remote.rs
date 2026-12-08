@@ -129,6 +129,9 @@ pub(crate) enum Request {
     SubmitTask(SubmitBody),
     /// Switch a project on or off the Hermes engine's allow-list. `confirm` is the fixed word `true`, never a parameter.
     SetAllowlist(AllowlistBody),
+    /// Make a local model the Hermes engine's default (build spec §24 D4). `confirm` is the fixed word `true`, never a parameter;
+    /// `request_id` makes a resend after a lost reply the same request (the companion keeps one change for it).
+    SetDefaultModel(DefaultModelBody),
     /// A reading on the VPS now (Refresh readings), before the bundle that carries it.
     Refresh,
     /// Herdr's view of `default` and its focused pane's foreground, read now (slice 3): the chrome and an order's pane.
@@ -208,6 +211,15 @@ pub(crate) struct AllowlistBody {
     confirm: bool,
 }
 
+/// The body of a default-model change on the wire. `confirm` is a fixed word, not a field a caller can set: the only way to make
+/// one is `Request::set_default_model`.
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct DefaultModelBody {
+    id: String,
+    confirm: bool,
+    request_id: String,
+}
+
 impl Request {
     /// The captain's Approve of a ready pull request (ADR 0036), from this Mac.
     pub(crate) fn decide(task: String, key: String, request_id: String) -> Request {
@@ -245,6 +257,12 @@ impl Request {
     pub(crate) fn set_allowlist(project: String, on: bool) -> Request {
         Request::SetAllowlist(AllowlistBody { project, on, confirm: true })
     }
+
+    /// A local model made the Hermes engine's default, confirmed by the captain. The id is a registry id and the request id is the
+    /// page's, both passed on untouched.
+    pub(crate) fn set_default_model(id: String, request_id: String) -> Request {
+        Request::SetDefaultModel(DefaultModelBody { id, confirm: true, request_id })
+    }
 }
 
 /// Where an answer was given: this Mac through the door; the phone's come through the cloud store (slice 10).
@@ -281,6 +299,7 @@ impl Request {
             Request::Decide(_) | Request::DecideAnswer(_) | Request::DecideDeny(_) => "decide",
             Request::SubmitTask(_) => "submit-task",
             Request::SetAllowlist(_) => "set-allowlist",
+            Request::SetDefaultModel(_) => "set-default-model",
             Request::Refresh => "refresh",
             Request::View => "view",
             Request::LaunchFirstMate => "launch-first-mate",
@@ -612,6 +631,21 @@ mod tests {
         // The same request id goes out as it came in, on every call.
         let again = Request::submit_task("kinas".into(), "w".into(), "mac-1796590000000-0-0a1b".into());
         assert_eq!(serde_json::to_value(&again).unwrap()["request_id"], "mac-1796590000000-0-0a1b");
+    }
+
+    /// Slice 10: a default-model change is asked as the companion's validator takes it: the registry id, `confirm` fixed at `true`
+    /// (never a parameter), and the page's request id passed on untouched.
+    #[test]
+    fn a_set_default_model_request_is_exactly_the_companion_s_shape() {
+        let r = Request::set_default_model("local-b".into(), "mac-1796590000000-0-0a1b".into());
+        assert_eq!(serde_json::to_string(&r).unwrap(), r#"{"verb":"set-default-model","id":"local-b","confirm":true,"request_id":"mac-1796590000000-0-0a1b"}"#);
+        assert_eq!(r.name(), "set-default-model");
+        assert_eq!(r.limit(), RPC_LIMIT);
+        let v = serde_json::to_value(&r).unwrap();
+        assert_eq!(v.as_object().unwrap().len(), 4, "nothing else travels");
+        // A quote or a newline in an id is data, never a second field.
+        let odd = Request::set_default_model("a\"b\nc".into(), "r1".into());
+        assert_eq!(serde_json::to_string(&odd).unwrap(), r#"{"verb":"set-default-model","id":"a\"b\nc","confirm":true,"request_id":"r1"}"#);
     }
 
     /// Slice 7: an allow-list change is asked as the companion's validator takes it, with `confirm` fixed at `true`.

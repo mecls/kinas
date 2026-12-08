@@ -198,9 +198,23 @@ export class SqliteReadOnlyStore implements StorageAdapter, CrewStore {
     return this.schemaVersion() >= 7;
   }
 
-  /** Migration 5 added the crew's mirror; a store the app has not migrated yet has no crew. */
+  /**
+   * Migration 5 added the crew's mirror; a store the app has not migrated yet has no crew. While the engine is Hermes the
+   * Firstmate era is hidden here as in the app (PRD rule 11): its rows stay in the store, the CLI just does not read them.
+   * No table, no row or an unreadable row reads as Firstmate, as the app's `engine_of` does.
+   */
   private get hasCrew(): boolean {
-    return this.schemaVersion() >= 5;
+    return this.schemaVersion() >= 5 && !this.engineIsHermes();
+  }
+
+  private engineIsHermes(): boolean {
+    if (this.schemaVersion() < 12) return false;
+    try {
+      const row = this.db.query("SELECT engine FROM engine_state WHERE org_id = ?1").get(this.orgId()) as { engine: string } | null;
+      return row?.engine === "hermes";
+    } catch {
+      return false;
+    }
   }
 
   getCrewTasks(now: number): CrewTaskRow[] {

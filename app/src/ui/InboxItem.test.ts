@@ -51,6 +51,14 @@ describe("what the item draws", () => {
     const m = draw({ offer: { ...NONE, retry: true, escalate: true }, onRetry: noop, onEscalate: noop, extra: { label: "Open the PR", onClick: noop } });
     expect(m).toContain("Open the PR");
   });
+  test("Escalate alone does not draw Retry, and Retry alone does not draw Escalate: each follows its own offer", () => {
+    const e = draw({ offer: { ...NONE, escalate: true }, onEscalate: noop });
+    expect(e).toContain("inbox-escalate");
+    expect(e).not.toContain("inbox-retry");
+    const r = draw({ offer: { ...NONE, retry: true }, onRetry: noop });
+    expect(r).toContain("inbox-retry");
+    expect(r).not.toContain("inbox-escalate");
+  });
   test("an answered item draws no actions, held or not", () => {
     expect(draw({ offer: { ...NONE, retry: true, escalate: true }, answered: "Answered from the Mac at 14:05" })).not.toContain("inbox-retry");
   });
@@ -99,6 +107,11 @@ describe("the line under an item when Retry or Escalate was refused", () => {
     expect(m).toContain("Not retried: That card is not held for a failure.");
     expect(m).toContain("inbox-retry");
     expect(m).toContain("inbox-escalate");
+  });
+  test("is not drawn under an open box: the box has its own line for what went wrong", () => {
+    const m = draw({ state: "answering", toWorker: true, answer: "x", onAnswerChange: noop, onCopy: noop, offer: { ...NONE, deny: true }, actionProblem: "Not retried: stale line" });
+    expect(m).not.toContain("inbox-action-error");
+    expect(m).not.toContain("stale line");
   });
   test("is drawn as text, never as markup", () => {
     const m = draw({ offer: { ...NONE, retry: true }, actionProblem: "Not retried: <img src=x>" });

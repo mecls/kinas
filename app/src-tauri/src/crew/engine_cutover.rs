@@ -191,6 +191,11 @@ pub(crate) struct FirstTask {
     pub tie: &'static str,
 }
 
+/// A task as the check reads it: title, the lab's word, pull request address, tests word, escalation time.
+type TaskFacts = (String, Option<String>, Option<String>, Option<String>, Option<i64>);
+/// A run as the check reads it: its id, kind, tests word and tested commit.
+type RunFacts = (i64, Option<String>, Option<String>, Option<String>);
+
 /// Whether the engine's own tables show a real first task for rule 14: the lab's latest word for it is `merged`; every run it had
 /// was local and the latest passed its tests (a cloud-escalated pull request is not the local model's work, whatever an earlier
 /// run's tests said); the captain approved a ready pull request of it through Kinas; and it has a pull request address. The commit
@@ -198,7 +203,7 @@ pub(crate) struct FirstTask {
 /// that the latest run was local and passed and that nothing was ever escalated; a stored `tested_sha` must equal the approved one.
 pub(crate) fn first_task_check(conn: &Connection, org: &str, task: &str) -> Result<FirstTask, Refusal> {
     use rusqlite::OptionalExtension;
-    let found: Option<(String, Option<String>, Option<String>, Option<String>, Option<i64>)> = conn
+    let found: Option<TaskFacts> = conn
         .query_row(
             "SELECT t.title, s.word, s.pr_url, s.tests_state, s.escalation_at FROM engine_tasks t
              LEFT JOIN engine_task_state s ON s.org_id = t.org_id AND s.task_id = t.id WHERE t.org_id = ?1 AND t.id = ?2",
@@ -214,7 +219,7 @@ pub(crate) fn first_task_check(conn: &Connection, org: &str, task: &str) -> Resu
         return Err(refusal("not-merged", "That task has not been merged yet. The first real task counts once it has landed."));
     }
     let no_local = || refusal("no-local-passing-run", "That task's pull request did not come from a local run that passed its tests.");
-    let runs: Vec<(i64, Option<String>, Option<String>, Option<String>)> = conn
+    let runs: Vec<RunFacts> = conn
         .prepare("SELECT run_id, model_kind, tests_state, tested_sha FROM engine_runs WHERE org_id = ?1 AND task_id = ?2 ORDER BY run_id")
         .and_then(|mut s| s.query_map(params![org, task], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<rusqlite::Result<_>>())
         .map_err(|_| no_local())?;
@@ -1487,8 +1492,8 @@ mod tests {
             format!("conn.execute(\"DELETE {} crew_tasks WHERE x\", [])", "FROM"),
             format!("\"delete   {} \\\"factory_events\\\"\"", "from"),
             format!("DROP {} focus_spans;", "TABLE"),
-            format!("DROP TABLE IF EXISTS crew_answers;"),
-            format!("TRUNCATE TABLE crew_ledger"),
+            "DROP TABLE IF EXISTS crew_answers;".to_string(),
+            "TRUNCATE TABLE crew_ledger".to_string(),
             format!("format!(\"DELETE {} {{t}}\")", "FROM"),
             format!("DELETE {} \"{{table}}\"", "FROM"),
         ] {
@@ -1708,27 +1713,26 @@ mod tests {
 
     /// Everything the app can show of the crew, each by the function the app calls for it, as text. Returns the reader's name and what it
     /// gave. (The archive line and the old open items are the status view's, read-only, and are the one thing allowed to name the old era.)
-    fn everything_the_app_shows(conn: &Connection, org: &str, now: i64) -> Vec<(&'static str, String)> {
+    fn everything_the_app_shows(conn: &Connection, org: &str, now: i64, old_ids: &[String], engine_id: &str) -> Vec<(&'static str, String)> {
         use super::super::read;
         let json = |v: &dyn Fn() -> serde_json::Result<serde_json::Value>| v().unwrap().to_string();
         let mut out = Vec::new();
         // The Crew page, the Inbox (its rows and its count), Home's overnight list and the palette, which all read the one snapshot.
         out.push(("the crew snapshot", json(&|| serde_json::to_value(read::snapshot_view(conn, org, now, true, true, None).unwrap()))));
         // The task panel for an old id and for an engine id.
-        out.push(("the task panel (old id)", json(&|| serde_json::to_value(read::task_view(conn, org, "old-9c2e", now).unwrap()))));
-        out.push(("the task panel (finished old id)", json(&|| serde_json::to_value(read::task_view(conn, org, "old-done", now).unwrap()))));
-        out.push(("the task panel (engine id)", json(&|| serde_json::to_value(read::task_view(conn, org, TASK, now).unwrap()))));
+        out.push(("the task panel (old id)", old_ids.iter().map(|id| json(&|| serde_json::to_value(read::task_view(conn, org, id, now).unwrap()))).collect::<Vec<_>>().join("\n")));
+        out.push(("the task panel (engine id)", json(&|| serde_json::to_value(read::task_view(conn, org, engine_id, now).unwrap()))));
         // The one waiting count: the sidebar, the Inbox and the menu bar.
         out.push(("the waiting count", read::waiting(conn, org).unwrap().to_string()));
         // Open the PR, focus a pane, an order's attribution, the chrome's pane badge, the reconcile lines, Add to crew's repositories.
-        out.push(("open the PR", format!("{:?}", read::held_pr_url(conn, org, "old-9c2e").unwrap())));
-        out.push(("focus a pane", format!("{:?}", read::fresh_worker(conn, org, "old-9c2e", now).unwrap())));
+        out.push(("open the PR", old_ids.iter().map(|id| format!("{:?}", read::held_pr_url(conn, org, id).unwrap())).collect::<Vec<_>>().join("\n")));
+        out.push(("focus a pane", old_ids.iter().map(|id| format!("{:?}", read::fresh_worker(conn, org, id, now).unwrap())).collect::<Vec<_>>().join("\n")));
         out.push(("an order's workers", format!("{:?}", read::worker_panes(conn, org).unwrap().iter().map(|w| format!("{} {}", w.task_id, w.pane_id)).collect::<Vec<_>>())));
         out.push(("the pane badge's words", format!("{:?}", read::worker_words(conn, org).unwrap())));
         out.push(("the reconcile lines", format!("{:?}", read::reconcile_facts(conn, org).unwrap())));
         out.push(("the crew's repositories", format!("{:?}", read::task_repos(conn, org).unwrap())));
         // The pages' clears: what a page says it showed.
-        let stamped = super::seen_guarded(conn, org, super::super::seen::Surface::Board, &["old-done".to_string(), "old-9c2e".to_string()], now).unwrap();
+        let stamped = super::seen_guarded(conn, org, super::super::seen::Surface::Board, old_ids, now).unwrap();
         out.push(("done work clears", stamped.to_string()));
         // The Factory: the Firstmate era's source as the app serves it, and the engine's.
         out.push(("the factory data command", json(&|| serde_json::to_value(factory_data_for(conn, org, i64::MAX).unwrap().events))));
@@ -1750,7 +1754,8 @@ mod tests {
         let mut conn = r.store.conn();
         let at = NOW + 30_000;
         // The Firstmate era first: every reader sees its rows (so the checks below are not vacuous).
-        let old_era = everything_the_app_shows(&conn, &org, at);
+        let old_ids = ["old-9c2e".to_string(), "old-done".to_string()];
+        let old_era = everything_the_app_shows(&conn, &org, at, &old_ids, TASK);
         let named = |shown: &[(&str, String)], reader: &str| shown.iter().find(|(n, _)| *n == reader).unwrap().1.clone();
         for reader in ["the crew snapshot", "the task panel (old id)", "open the PR", "focus a pane", "an order's workers", "the pane badge's words", "the crew's repositories", "the factory data command", "done work clears"] {
             assert!(OLD_MARKS.iter().any(|m| named(&old_era, reader).contains(m)) || named(&old_era, reader) == "1", "{reader} shows the old era before the switch: {}", named(&old_era, reader));
@@ -1760,7 +1765,7 @@ mod tests {
         let counts_before = all_counts(&conn).unwrap();
         // Switch.
         assert_eq!(switch(&mut conn, &org, Engine::Hermes, at).unwrap(), CutoverResult::done());
-        let shown = everything_the_app_shows(&conn, &org, at);
+        let shown = everything_the_app_shows(&conn, &org, at, &old_ids, TASK);
         for (reader, text) in &shown {
             for mark in OLD_MARKS {
                 assert!(!text.contains(mark), "{reader} shows an old row ({mark}) while the engine is Hermes: {text}");
@@ -1784,7 +1789,7 @@ mod tests {
         assert_eq!((v.archive.tasks, v.archive.decisions, v.old_open.count), (2, 1, 1));
         // And back: the old era's pages are the old era's again, and its rows are as they were.
         assert_eq!(switch(&mut conn, &org, Engine::Firstmate, at + 1).unwrap(), CutoverResult::done());
-        let back = everything_the_app_shows(&conn, &org, at + 2);
+        let back = everything_the_app_shows(&conn, &org, at + 2, &old_ids, TASK);
         for reader in ["the crew snapshot", "the task panel (old id)", "open the PR", "focus a pane", "an order's workers", "the crew's repositories", "the factory data command"] {
             assert!(OLD_MARKS.iter().any(|m| named(&back, reader).contains(m)), "{reader} shows the old era again after switching back: {}", named(&back, reader));
         }
@@ -1831,5 +1836,322 @@ mod tests {
                 out.push(p);
             }
         }
+    }
+
+    // ---- The rehearsal (build spec section 26 D4): the whole cut-over on a scratch copy of a real store. -----------------------------
+
+    /// Why a path may not be rehearsed on: the live store (by canonical path and by inode, so a link to it is refused too), anything inside
+    /// `~/Library/Application Support`, and `~/backups`. Reads no file but their metadata.
+    fn refuse_unsafe_rehearsal_path(path: &std::path::Path, home: &std::path::Path) -> Result<(), String> {
+        use std::os::unix::fs::MetadataExt;
+        let canon = std::fs::canonicalize(path).map_err(|e| format!("{} cannot be used: {e}", path.display()))?;
+        let support = home.join("Library/Application Support");
+        let live = support.join("ai.sintralabs.kinas/kinas.sqlite");
+        for (name, folder) in [("~/Library/Application Support", &support), ("~/backups", &home.join("backups"))] {
+            let folder = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.clone());
+            if canon.starts_with(&folder) {
+                return Err(format!("REFUSED: {} is inside {name}. The rehearsal runs only on a scratch copy.", canon.display()));
+            }
+        }
+        if let (Ok(a), Ok(b)) = (std::fs::metadata(&canon), std::fs::metadata(&live)) {
+            if (a.dev(), a.ino()) == (b.dev(), b.ino()) {
+                return Err(format!("REFUSED: {} is the live store (same file). The rehearsal runs only on a scratch copy.", canon.display()));
+            }
+        }
+        if canon == std::fs::canonicalize(&live).unwrap_or(live) {
+            return Err(format!("REFUSED: {} is the live store. The rehearsal runs only on a scratch copy.", canon.display()));
+        }
+        Ok(())
+    }
+
+    /// Fails if the live store, a link to it, a symlink to it, or anything under Application Support or `~/backups` can be rehearsed on;
+    /// or if an ordinary scratch file cannot.
+    #[test]
+    fn the_rehearsal_refuses_the_live_store_application_support_and_backups() {
+        let home = tempfile::tempdir().unwrap();
+        let support = home.path().join("Library/Application Support/ai.sintralabs.kinas");
+        std::fs::create_dir_all(&support).unwrap();
+        let live = support.join("kinas.sqlite");
+        std::fs::write(&live, b"the live store").unwrap();
+        std::fs::create_dir_all(home.path().join("backups/kinas/2026-12-08-x")).unwrap();
+        let in_backups = home.path().join("backups/kinas/2026-12-08-x/kinas.sqlite");
+        std::fs::write(&in_backups, b"a backup").unwrap();
+        std::fs::write(support.join("other.sqlite"), b"other").unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let copy = scratch.path().join("kinas.sqlite");
+        std::fs::write(&copy, b"a copy").unwrap();
+        let hard = scratch.path().join("hard.sqlite");
+        std::fs::hard_link(&live, &hard).unwrap();
+        let soft = scratch.path().join("soft.sqlite");
+        std::os::unix::fs::symlink(&live, &soft).unwrap();
+        let check = |p: &std::path::Path| refuse_unsafe_rehearsal_path(p, home.path());
+        for (what, path) in [("the live store", &live), ("a hard link to it (same inode)", &hard), ("a symlink to it", &soft), ("another file in Application Support", &support.join("other.sqlite")), ("a backup", &in_backups)] {
+            let e = check(path).expect_err(what);
+            assert!(e.starts_with("REFUSED"), "{what}: {e}");
+        }
+        assert!(check(&home.path().join("Library/Application Support")).is_err(), "the folder itself");
+        assert!(check(&scratch.path().join("nothing-here")).unwrap_err().contains("cannot be used"), "a path that does not exist");
+        assert_eq!(check(&copy), Ok(()));
+        assert_eq!(check(scratch.path()), Ok(()), "a scratch folder (the output's)");
+    }
+
+    /// A store as it stood at schema 11, made by the real migrations 0001 to 0011 alone and given the Firstmate era's rows in every table,
+    /// in `dir`: the shape of the captain's, without being it.
+    fn synthetic_v11_store(dir: &std::path::Path) {
+        let mut conn = Connection::open(dir.join(crate::store::DB_FILE)).unwrap();
+        conn.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL)").unwrap();
+        for (version, sql) in crate::store::MIGRATIONS.iter().filter(|(v, _)| *v <= 11) {
+            let tx = conn.transaction().unwrap();
+            tx.execute_batch(sql).unwrap();
+            tx.execute("INSERT INTO schema_migrations (version, applied_at) VALUES (?1, 0)", params![version]).unwrap();
+            tx.commit().unwrap();
+        }
+        let old_only: String = crate::store::tests::SEED_EVERY_TABLE_V13.split(';').filter(|st| !st.contains("engine_") && !st.trim().is_empty()).map(|st| format!("{st};")).collect();
+        conn.execute_batch(&old_only).unwrap();
+        // More than one row where it matters, and the old era's open work, as a real store holds it.
+        conn.execute_batch(
+            "INSERT INTO crew_tasks (org_id, id, title, kind, snapshot_generated, first_seen_at, last_seen_at, state) VALUES ('org-1', 'fm-open-1', 'A task still open', 'ship', 'g', 2, 3, 'working');
+             INSERT INTO crew_decisions (org_id, task_id, key, verb, summary, opened_at) VALUES ('org-1', 'fm-open-1', 'k2', 'blocked', 'A question', 3);
+             INSERT INTO factory_events (org_id, task_id, project, event, at) VALUES ('org-1', 'fm-open-1', 'p', 'merged', 99);",
+        )
+        .unwrap();
+        let rows: i64 = conn.query_row("SELECT count(*) FROM crew_tasks", [], |r| r.get(0)).unwrap();
+        assert_eq!(rows, 2);
+    }
+
+    /// Every table that is not the engine's, row by row, value by value.
+    fn old_tables_dump(conn: &Connection) -> BTreeMap<String, Vec<Vec<rusqlite::types::Value>>> {
+        old_counts(conn)
+            .unwrap()
+            .keys()
+            .map(|table| {
+                let mut stmt = conn.prepare(&format!("SELECT * FROM \"{table}\" ORDER BY rowid")).unwrap();
+                let width = stmt.column_count();
+                let rows = stmt.query_map([], |r| (0..width).map(|i| r.get::<_, rusqlite::types::Value>(i)).collect::<rusqlite::Result<Vec<_>>>()).unwrap().map(Result::unwrap).collect();
+                (table.clone(), rows)
+            })
+            .collect()
+    }
+
+    /// The whole cut-over on a copy of a store, as the captain's rehearsal runs it: opens the copy with the new build (the migrations run
+    /// on its data), seeds one fake merged first task in the copy only, takes the backup into a scratch root, records the steps,
+    /// switches, compares every table, shows every reader, switches back and compares again. Panics on the first thing that is not as
+    /// the design says. Returns the counts it recorded, as the text of `rehearsal-counts.txt`.
+    fn rehearse(copy: &std::path::Path, out: &std::path::Path, home: &std::path::Path) -> String {
+        for p in [copy, out] {
+            if let Err(e) = refuse_unsafe_rehearsal_path(p, home) {
+                panic!("{e}");
+            }
+        }
+        assert_eq!(copy.file_name().and_then(|n| n.to_str()), Some("kinas.sqlite"), "the copy is a file called kinas.sqlite");
+        assert!(out.is_dir(), "the output folder exists");
+        assert!(!out.join("rehearsal-counts.txt").exists(), "an earlier proof is never overwritten");
+        let mut text = String::new();
+        let mut note = |line: String| {
+            text.push_str(&line);
+            text.push('\n');
+        };
+        // 1. The copy as it is, before the new build touches it: every object's text and every table's count, read without writing.
+        let (schema_before, counts_before) = {
+            let c = open_backup(copy).unwrap();
+            let integrity: String = c.query_row("PRAGMA integrity_check", [], |r| r.get(0)).unwrap();
+            assert_eq!(integrity, "ok", "the copy is a sound store to begin with");
+            let objects: Vec<(String, String, String, Option<String>)> = c
+                .prepare("SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name")
+                .unwrap()
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            (objects, all_counts(&c).unwrap())
+        };
+        let version_before: i64 = open_backup(copy).unwrap().query_row("SELECT MAX(version) FROM schema_migrations", [], |r| r.get(0)).unwrap();
+        // 2. The new build opens it: migrations 0012 to 0015 run on real data.
+        let store = Store::open(copy.parent().unwrap()).unwrap();
+        let org = store.org_id().to_string();
+        let mut conn = store.conn();
+        let objects_after: Vec<(String, String, String, Option<String>)> = conn
+            .prepare("SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        for before in &schema_before {
+            assert!(objects_after.contains(before), "{} {} is not byte-identical after the migrations", before.0, before.1);
+        }
+        let added: Vec<&str> = objects_after.iter().filter(|o| !schema_before.contains(o)).map(|o| o.1.as_str()).collect();
+        assert!(added.iter().all(|n| n.starts_with("engine_") || *n == "sqlite_sequence" || n.starts_with("sqlite_autoindex_engine_")), "the migrations added something that is not the engine's: {added:?}");
+        let migrations_added = crate::store::MIGRATIONS.iter().filter(|(v, _)| *v > version_before).count() as i64;
+        let counts_migrated = all_counts(&conn).unwrap();
+        note(format!("# Rehearsal of the cut-over on a scratch copy (schema version {version_before} before; the app's {})", crate::store::MIGRATIONS.last().unwrap().0));
+        note("## 1. The migrations on the copy's own data: every table that existed, rows before and after".into());
+        for (table, rows) in &counts_before {
+            let after = counts_migrated.get(table).copied();
+            let expected = if table == "schema_migrations" { rows + migrations_added } else { *rows };
+            assert_eq!(after, Some(expected), "{table}: {rows} rows before the migrations, {after:?} after");
+            note(format!("{table}\t{rows}\t{}", after.unwrap()));
+        }
+        note(format!("schema text of {} pre-existing tables and indexes: byte-identical. New by the migrations: {}", schema_before.len(), added.join(", ")));
+        // 3. The fake first task, in the copy only, and the steps.
+        crate::place::save_engine(&conn, &org, "engine@203.0.113.25", "lab").unwrap();
+        engine_read(&conn, &org, NOW, "e100");
+        seed_first_task(&conn, &org, TASK);
+        assert_eq!(record_first_task(&conn, &org, TASK, NOW).unwrap(), CutoverResult::done());
+        let root = out.join("scratch-backups");
+        assert_eq!(backup_store(&conn, store.path(), &root, &org, NOW + 1).unwrap(), CutoverResult::done());
+        engine_read(&conn, &org, NOW + 20_000, "e200");
+        assert_eq!(record_reboot_check(&conn, &org, NOW + 20_001).unwrap(), CutoverResult::done());
+        // 4. The switch, with every table counted around it.
+        let at = NOW + 30_000;
+        let dump_before = old_tables_dump(&conn);
+        let before = all_counts(&conn).unwrap();
+        let old_ids: Vec<String> = {
+            let mut ids = std::collections::BTreeSet::new();
+            for sql in ["SELECT id FROM crew_tasks", "SELECT task_id FROM crew_decisions", "SELECT task_id FROM crew_events", "SELECT task_id FROM crew_ledger", "SELECT task_id FROM factory_events", "SELECT task_id FROM crew_workers", "SELECT task_id FROM crew_answers"] {
+                ids.extend(conn.prepare(sql).unwrap().query_map([], |r| r.get::<_, String>(0)).unwrap().map(Result::unwrap));
+            }
+            ids.into_iter().collect()
+        };
+        assert_eq!(switch(&mut conn, &org, Engine::Hermes, at).unwrap(), CutoverResult::done());
+        let after_hermes = all_counts(&conn).unwrap();
+        // 5. Every reader, with none of the old era's rows in it.
+        let shown = everything_the_app_shows(&conn, &org, at, &old_ids, TASK);
+        for (reader, out_text) in &shown {
+            // (An id shorter than four characters could be a stray piece of an engine row's text, not a mark of the old era.)
+            for id in old_ids.iter().filter(|id| id.len() >= 4) {
+                assert!(!out_text.contains(id.as_str()), "{reader} shows the old task {id} while the engine is Hermes");
+            }
+        }
+        let snapshot = shown.iter().find(|(n, _)| *n == "the crew snapshot").unwrap().1.clone();
+        let snapshot: serde_json::Value = serde_json::from_str(&snapshot).unwrap();
+        assert!(snapshot["tasks"].as_array().unwrap().iter().all(|t| t["engine"].is_object()), "every task on the board is the engine's");
+        assert!(snapshot["decisions"].as_array().unwrap().iter().all(|d| d["task_id"].as_str().unwrap().starts_with("t_")), "every decision is the engine's");
+        assert_eq!(shown.iter().find(|(n, _)| *n == "the factory data command").unwrap().1, "[]");
+        let v = status(&conn, &org, at).unwrap();
+        note("## 2. The switch: every table's rows before it, after it, and after switching back".into());
+        // 6. And back.
+        assert_eq!(switch(&mut conn, &org, Engine::Firstmate, at + 1).unwrap(), CutoverResult::done());
+        let after_back = all_counts(&conn).unwrap();
+        for (table, b) in &before {
+            let (h, k) = (after_hermes[table], after_back[table]);
+            note(format!("{table}\t{b}\t{h}\t{k}"));
+            if table != "engine_cutover_steps" {
+                assert_eq!((*b, *b), (h, k), "{table}: its count moved across the switch or back");
+            }
+        }
+        assert_eq!(after_hermes["engine_cutover_steps"], before["engine_cutover_steps"] + 1);
+        assert_eq!(after_back["engine_cutover_steps"], before["engine_cutover_steps"] + 2);
+        assert_eq!(old_tables_dump(&conn), dump_before, "every row of every old table is as it was after the round trip");
+        let back = everything_the_app_shows(&conn, &org, at + 2, &old_ids, TASK);
+        assert!(old_ids.iter().any(|id| back.iter().find(|(n, _)| *n == "the crew snapshot").unwrap().1.contains(id.as_str())), "switched back, the old era's pages show it again");
+        note(format!("readers shown with the engine on Hermes, none naming an old row: {}", shown.iter().map(|(n, _)| *n).collect::<Vec<_>>().join("; ")));
+        note(format!("archive line: {} tasks, {} decisions, {} factory weeks; old open tasks: {}", v.archive.tasks, v.archive.decisions, v.archive.factory_weeks, v.old_open.count));
+        note(format!("the backup: {} (counts equal, listed in backup.counts)", v.steps.backup.unwrap().reference.unwrap()));
+        text
+    }
+
+    /// The rehearsal, proved on a store of this crate's own making: schema 11, from the real migrations, with the old era in every
+    /// table. Fails if the migrations change an old table, if the switch or the way back moves a count, if a reader shows an old row, or
+    /// if the old era does not come back.
+    #[test]
+    fn the_rehearsal_runs_clean_on_a_synthetic_store_at_schema_11() {
+        let scratch = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let dir = scratch.path().join("store");
+        std::fs::create_dir_all(&dir).unwrap();
+        synthetic_v11_store(&dir);
+        let out = scratch.path().join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        let text = rehearse(&dir.join("kinas.sqlite"), &out, home.path());
+        assert!(text.contains("byte-identical") && text.contains("crew_tasks\t2\t2") && text.contains("none naming an old row"), "{text}");
+        assert!(text.lines().any(|l| l.starts_with("crew_decisions\t2\t2\t2")), "{text}");
+    }
+
+    /// The rehearsal refuses, with its own sentence, to run on a path that is the live store: a test of the refusal, run through the
+    /// same entry as the real one.
+    #[test]
+    #[should_panic(expected = "REFUSED")]
+    fn the_rehearsal_panics_on_the_live_store() {
+        let home = tempfile::tempdir().unwrap();
+        let support = home.path().join("Library/Application Support/ai.sintralabs.kinas");
+        std::fs::create_dir_all(&support).unwrap();
+        std::fs::write(support.join("kinas.sqlite"), b"x").unwrap();
+        let out = tempfile::tempdir().unwrap();
+        rehearse(&support.join("kinas.sqlite"), out.path(), home.path());
+    }
+
+    /// THE REHEARSAL on a real store's scratch copy. Run by the captain's side only, never on the live store and never on a path the
+    /// refusal above names:
+    ///
+    ///   KINAS_REHEARSAL_STORE=<a scratch copy, a file called kinas.sqlite> KINAS_REHEARSAL_OUT=<a scratch folder> \
+    ///     cargo test --lib crew::engine_cutover::tests::the_rehearsal_on_a_scratch_copy -- --ignored --nocapture
+    ///
+    /// It opens the copy with this build (the migrations run on its data), and writes `rehearsal-counts.txt` in the output folder.
+    #[test]
+    #[ignore = "runs only on a scratch copy named by KINAS_REHEARSAL_STORE"]
+    fn the_rehearsal_on_a_scratch_copy() {
+        let copy = std::env::var_os("KINAS_REHEARSAL_STORE").expect("KINAS_REHEARSAL_STORE names a scratch copy of a store (a file called kinas.sqlite)");
+        let out = std::env::var_os("KINAS_REHEARSAL_OUT").expect("KINAS_REHEARSAL_OUT names a scratch folder for rehearsal-counts.txt");
+        let home = std::env::var_os("HOME").expect("HOME");
+        let text = rehearse(std::path::Path::new(&copy), std::path::Path::new(&out), std::path::Path::new(&home));
+        write_new(&std::path::Path::new(&out).join("rehearsal-counts.txt"), &text).unwrap();
+        println!("{text}");
+    }
+
+    /// Each table on the grow-only list, taken alone: a row gone since the backup is a refusal that names it. Fails if one of the seven is
+    /// left off the list or is not compared.
+    #[test]
+    fn a_row_gone_from_any_grow_only_table_refuses_the_switch_and_names_it() {
+        let seeds: [(&str, &str); 7] = [
+            ("crew_tasks", "INSERT INTO crew_tasks (org_id, id, kind, snapshot_generated, first_seen_at, last_seen_at) VALUES ('ORG', 'gone-1', 'ship', 'g', 1, 1)"),
+            ("crew_events", "INSERT INTO crew_events (org_id, task_id, at, kind, text) VALUES ('ORG', 'old-9c2e', 1, 'word', 'x')"),
+            ("crew_decisions", "INSERT INTO crew_decisions (org_id, task_id, key, verb, summary, opened_at) VALUES ('ORG', 'old-9c2e', 'k9', 'blocked', 'q', 1)"),
+            ("crew_answers", "INSERT INTO crew_answers (org_id, request_id, task_id, item_key, kind, origin, outcome) VALUES ('ORG', 'r9', 'old-9c2e', 'old-9c2e@k@2', 'answer', 'mac', 'delivered')"),
+            ("crew_ledger", "INSERT INTO crew_ledger (org_id, task_id, event, at, pr_url) VALUES ('ORG', 'old-9c2e', 'dispatched', 1, '')"),
+            ("factory_events", "INSERT INTO factory_events (org_id, task_id, project, event, at) VALUES ('ORG', 'old-9c2e', 'p', 'merged', 7)"),
+            ("focus_spans", "INSERT INTO focus_spans (org_id, start, end) VALUES ('ORG', 1, 2)"),
+        ];
+        assert_eq!(seeds.iter().map(|(t, _)| *t).collect::<Vec<_>>(), GROW_ONLY.iter().map(|(t, _)| *t).collect::<Vec<_>>(), "every listed table is tried");
+        for (table, insert) in seeds {
+            let (_d, store) = open();
+            let root = tempfile::tempdir().unwrap();
+            let org = store.org_id().to_string();
+            let mut conn = store.conn();
+            crate::place::save_engine(&conn, &org, "engine@203.0.113.25", "lab").unwrap();
+            seed_old_era(&conn, &org);
+            exec(&conn, &insert.replace("ORG", &org));
+            engine_read(&conn, &org, NOW, "e100");
+            seed_first_task(&conn, &org, TASK);
+            record_first_task(&conn, &org, TASK, NOW).unwrap();
+            backup_store(&conn, store.path(), root.path(), &org, NOW + 1).unwrap();
+            engine_read(&conn, &org, NOW + 20_000, "e200");
+            record_reboot_check(&conn, &org, NOW + 20_001).unwrap();
+            assert!(switch(&mut conn, &org, Engine::Hermes, NOW + 30_000).is_ok());
+            exec(&conn, "UPDATE engine_state SET engine = 'firstmate'");
+            exec(&conn, &format!("DELETE FROM {table}"));
+            let (reason, why) = refused(switch(&mut conn, &org, Engine::Hermes, NOW + 30_001));
+            assert_eq!(reason, "backup-shrunk", "{table}: {why}");
+            assert!(why.contains(table), "{table}: {why}");
+        }
+    }
+
+    /// A copy whose own pages are damaged is not recorded, even if its rows could be counted. Fails if the copy's own check is not run.
+    #[test]
+    fn a_copy_that_fails_its_own_integrity_check_is_not_recorded() {
+        let (_d, store) = open();
+        let root = tempfile::tempdir().unwrap();
+        let org = store.org_id().to_string();
+        let conn = store.conn();
+        // A copy made with a stray index entry: the table counts agree, the pages do not.
+        let damage = |conn: &Connection, target: &std::path::Path| -> rusqlite::Result<()> {
+            vacuum_into(conn, target)?;
+            let copy = Connection::open(target)?;
+            copy.execute_batch("PRAGMA writable_schema = ON; UPDATE sqlite_master SET rootpage = 99 WHERE name = 'focus_spans'; PRAGMA writable_schema = OFF;")?;
+            Ok(())
+        };
+        let (reason, _) = refused(backup_with(&conn, store.path(), root.path(), &org, NOW, damage));
+        assert_eq!(reason, "backup-unverified");
+        assert_eq!(steps(&conn), 0);
     }
 }

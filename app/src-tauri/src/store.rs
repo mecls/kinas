@@ -170,7 +170,7 @@ fn ensure_org(conn: &mut Connection) -> Result<String, String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn count(store: &Store, sql: &str) -> i64 {
@@ -597,7 +597,7 @@ mod tests {
     }
 
     /// A row in every table a v13 store has (the 0014 and 0015 tests seed it, then migrate and compare every row).
-    const SEED_EVERY_TABLE_V13: &str = "INSERT INTO orgs (id, name, created_at) VALUES ('org-1', 'test', 0);
+    pub(crate) const SEED_EVERY_TABLE_V13: &str = "INSERT INTO orgs (id, name, created_at) VALUES ('org-1', 'test', 0);
                  INSERT INTO settings (org_id, key, value) VALUES ('org-1', 'appearance', '\"dark\"');
                  INSERT INTO reader_status (org_id, reader, state, stale_after_ms, dead_after_ms) VALUES ('org-1', 'crew', 'ok', 60000, 43200000);
                  INSERT INTO crew_tasks (org_id, id, kind, snapshot_generated, first_seen_at, last_seen_at, done_at, pr_touches, local_moved)

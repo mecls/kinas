@@ -16,7 +16,7 @@ def task(**kw):
         "lane": "pi-local", "kind": "local", "queue_position": None, "wait_estimate_s": None,
         "started_at": 1796590000000, "ended_at": None, "last_activity_at": 1796590500000, "pr": None,
         "tests": {"state": "not-run", "passed": UNKNOWN, "failed": UNKNOWN},
-        "security": {"state": "not-run", "findings": UNKNOWN}, "advisory": "none", "corrections": 0,
+        "security": {"state": "not-run", "findings": UNKNOWN}, "advisory": "none", "advisory_note": None, "corrections": 0,
         "escalation": None, "tokens": {"in": UNKNOWN, "out": UNKNOWN, "source": UNKNOWN},
     }
     t.update(kw)
@@ -63,7 +63,7 @@ shapes = [
     ("testing", {}),
     ("reviewing", {"tests": PASSED, "security": {"state": "passed", "findings": 0}, "advisory": "pending", "pr": pr(8)}),
     ("needs-you", {}),
-    ("ready", {"tests": PASSED, "security": {"state": "flagged", "findings": 1}, "advisory": "consistent", "corrections": 1,
+    ("ready", {"tests": PASSED, "security": {"state": "flagged", "findings": 1}, "advisory": "consistent", "advisory_note": "The report matches the request.", "corrections": 1,
                "pr": pr(9), "ended_at": 1796590550000, "tokens": {"in": 18000, "out": 2100, "source": "reported"}}),
     ("merged", {"ended_at": 1796590550000, "tests": PASSED}),
     ("closed", {"ended_at": 1796590550000}),
@@ -75,7 +75,7 @@ shapes = [
 tasks = [task(id=f"t_{i:08x}", word=wd, title=f"Task number {i}: {wd}", **over) for i, (wd, over) in enumerate(shapes)]
 tasks.append(task(
     id="t_000000f0", word="ready", lane="pi-cloud", kind="cloud", title="A hard task, sent to the cloud",
-    tests={"state": "passed", "passed": 4, "failed": 0}, security={"state": "passed", "findings": 0}, advisory="concerns",
+    tests={"state": "passed", "passed": 4, "failed": 0}, security={"state": "passed", "findings": 0}, advisory="concerns", advisory_note="The report says the tests passed but names no test for the new check.",
     escalation={"reason": "corrections-limit", "at": 1796589000000}, corrections=2, pr=pr(12, "kinas", total=5),
     tokens={"in": 40000, "out": 5200, "source": "estimated"}))
 tasks.append(task(

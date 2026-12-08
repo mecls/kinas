@@ -40,6 +40,8 @@ export interface TaskOut {
   security: { state: SecurityState; findings: Known<number> };
   /** Hermes's report-only review: advisory, never a gate (ADR 0040). */
   advisory: AdvisoryState;
+  /** The advisory review's words, scrubbed, at most 600 characters; null when there is none. Never read for a decision. */
+  advisory_note: string | null;
   corrections: number;
   escalation: { reason: Known<EscalationReason>; at: number } | null;
   tokens: { in: Known<number>; out: Known<number>; source: TokenSource };
@@ -108,7 +110,7 @@ const taskShape = shape<TaskOut>({
     return t;
   },
   security: shape<TaskOut["security"]>({ state: word(SECURITY_STATES), findings: known(int) }),
-  advisory: word(ADVISORY_STATES), corrections: int,
+  advisory: word(ADVISORY_STATES), advisory_note: nullable(nonEmpty(600)), corrections: int,
   escalation: nullable(shape<NonNullable<TaskOut["escalation"]>>({ reason: known(word(ESCALATION_REASONS)), at: int })),
   tokens: shape<TaskOut["tokens"]>({ in: known(int), out: known(int), source: word(TOKEN_SOURCES) }),
 });

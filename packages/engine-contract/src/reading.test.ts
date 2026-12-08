@@ -36,6 +36,21 @@ describe("the reading", () => {
     expect(JSON.parse(JSON.stringify(r))).toEqual(JSON.parse(text("reading.full.synthetic.json")));
   });
 
+  test("the advisory review's note rides on the task: text of at most 600 characters, or null, and nothing else", () => {
+    const r = parseReading(text("reading.full.synthetic.json")) as { tasks: { id: string; advisory: string; advisory_note: string | null }[] };
+    expect(r.tasks.find((t) => t.id === "t_000000f0")!.advisory_note).toBe("The report says the tests passed but names no test for the new check.");
+    expect(r.tasks.find((t) => t.id === "t_00000000")!.advisory_note).toBeNull();
+    const raw = JSON.parse(text("reading.full.synthetic.json"));
+    for (const bad of ["x".repeat(601), 7, "", true]) {
+      raw.tasks[0].advisory_note = bad;
+      expect(parseReading(JSON.stringify(raw)), String(bad).slice(0, 12)).toHaveProperty("refused");
+    }
+    raw.tasks[0].advisory_note = "x".repeat(600);
+    expect(parseReading(JSON.stringify(raw))).not.toHaveProperty("refused");
+    delete raw.tasks[0].advisory_note;
+    expect(parseReading(JSON.stringify(raw)), "the key is required, null when there is no note").toHaveProperty("refused");
+  });
+
   test("a field the engine cannot give is the word unknown, and parses", () => {
     const r = parseReading(text("reading.unknowns.synthetic.json"));
     if ("refused" in r) throw new Error(r.refused);

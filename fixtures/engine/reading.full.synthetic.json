@@ -55,6 +55,7 @@
         "findings": "unknown"
       },
       "advisory": "none",
+      "advisory_note": null,
       "corrections": 0,
       "escalation": null,
       "tokens": {
@@ -86,6 +87,7 @@
         "findings": "unknown"
       },
       "advisory": "none",
+      "advisory_note": null,
       "corrections": 0,
       "escalation": null,
       "tokens": {
@@ -117,6 +119,7 @@
         "findings": "unknown"
       },
       "advisory": "none",
+      "advisory_note": null,
       "corrections": 0,
       "escalation": null,
       "tokens": {
@@ -148,6 +151,7 @@
         "findings": "unknown"
       },
       "advisory": "none",
+      "advisory_note": null,
       "corrections": 0,
       "escalation": null,
       "tokens": {
@@ -179,6 +183,7 @@
         "findings": "unknown"
       },
       "advisory": "none",
+      "advisory_note": null,
       "corrections": 0,
       "escalation": null,
       "tokens": {
@@ -215,6 +220,7 @@
         "findings": 0
       },
       "advisory": "pending",
+      "advisory_note": null,
       "corrections": 0,
       "escalation": null,
       "tokens": {
@@ -246,6 +252,7 @@
         "findings": "unknown"
       },
       "advisory": "none",
+      "advisory_note": null,
       "corrections": 0,
       "escalation": null,
       "tokens": {
@@ -282,6 +289,7 @@
         "findings": 1
       },
       "advisory": "consistent",
+      "advisory_note": "The report matches the request.",
       "corrections": 1,
       "escalation": null,
       "tokens": {
@@ -313,6 +321,7 @@
         "findings": "unknown"
       },
       "advisory": "none",
+      "advisory_note": null,
       "corrections": 0,
       "escalation": null,
       "tokens": {
@@ -344,6 +353,7 @@
         "findings": "unknown"
       },
       "advisory": "none",
+      "advisory_note": null,
       "corrections": 0,
       "escalation": null,
       "tokens": {
@@ -375,6 +385,7 @@
         "findings": "unknown"
       },
       "advisory": "none",
+      "advisory_note": null,
       "corrections": 2,
       "escalation": null,
       "tokens": {
@@ -406,6 +417,7 @@
         "findings": "unknown"
       },
       "advisory": "none",
+      "advisory_note": null,
       "corrections": 0,
       "escalation": null,
       "tokens": {
@@ -437,6 +449,7 @@
         "findings": "unknown"
       },
       "advisory": "none",
+      "advisory_note": null,
       "corrections": 0,
       "escalation": null,
       "tokens": {
@@ -468,6 +481,7 @@
         "findings": "unknown"
       },
       "advisory": "none",
+      "advisory_note": null,
       "corrections": 0,
       "escalation": null,
       "tokens": {
@@ -504,6 +518,7 @@
         "findings": 0
       },
       "advisory": "concerns",
+      "advisory_note": "The report says the tests passed but names no test for the new check.",
       "corrections": 2,
       "escalation": {
         "reason": "corrections-limit",
@@ -543,6 +558,7 @@
         "findings": "unknown"
       },
       "advisory": "none",
+      "advisory_note": null,
       "corrections": 0,
       "escalation": {
         "reason": "unknown",

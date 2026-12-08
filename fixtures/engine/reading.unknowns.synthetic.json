@@ -39,6 +39,7 @@
         "findings": "unknown"
       },
       "advisory": "none",
+      "advisory_note": null,
       "corrections": 0,
       "escalation": null,
       "tokens": {

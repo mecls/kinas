@@ -130,7 +130,7 @@ export async function buildReading(d: EngineReadDeps): Promise<BuildResult> {
       pr: meta?.pr ? { url: meta.pr.url, number: meta.pr.number, checks_total: 0, checks_failed: 0 } : null,
       tests: meta ? { state: meta.tests.state, passed: meta.tests.passed ?? "unknown", failed: meta.tests.failed ?? "unknown" } : { state: "unknown", passed: "unknown", failed: "unknown" },
       security: meta ? { state: meta.security.state, findings: meta.security.findings } : { state: "unknown", findings: "unknown" },
-      advisory: "none",
+      advisory: "none", advisory_note: null,
       corrections: detail.runs.filter((r) => parseRunnerMetadata(r.metadata) && (parseRunnerMetadata(r.metadata) as RunnerMetadata).trigger === "correction").length,
       escalation: escalated ? { reason: "unknown", at: runStart ?? now } : null,
       tokens: meta ? { in: meta.tokens.in ?? "unknown", out: meta.tokens.out ?? "unknown", source: meta.tokens.source } : { in: "unknown", out: "unknown", source: "unknown" },

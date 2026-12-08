@@ -120,5 +120,5 @@ export function unknownTokens(factory: EngineFactory | null, now: number): { key
   if (factory === null) return [];
   return weekGroups(factory, now)
     .filter((g) => hasUnknownTokens(g.tasks))
-    .map((g) => ({ key: `${g.key}:unknown`, label: `${g.label} (no source recorded)`, tag: g.tag }));
+    .map((g) => ({ key: `${g.key}:unknown`, label: `${g.label} (no source)`, tag: g.tag }));
 }

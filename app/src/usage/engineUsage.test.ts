@@ -85,7 +85,7 @@ describe("what the engine block can show", () => {
   test("no two rows in one group share a label and a basis: a no-source row says so in its label", () => {
     const tasks = [task({ model: "c-2", model_kind: "cloud", tokens_source: "estimated" }), task({ model: "c-2", model_kind: "cloud", tokens_source: "unknown", tokens_in: null, tokens_out: null })];
     const rows = [...view(header(), tasks).filter((f) => f.key.startsWith("tokens-provider:")).map((f) => `${f.label}|${f.basis}`), ...unknownTokens(factory(tasks), NOW).filter((u) => u.key.startsWith("tokens-provider:")).map((u) => `${u.label}|none`)];
-    expect(rows).toEqual(["Cloud models|estimated", "Cloud models (no source recorded)|none"]);
+    expect(rows).toEqual(["Cloud models|estimated", "Cloud models (no source)|none"]);
     expect(new Set(rows).size).toBe(rows.length);
   });
   test("the lab's percentages are rounded, not cut", () => {
@@ -122,10 +122,10 @@ describe("what the engine block can show", () => {
   test("the tokens whose source is unknown are listed apart, per model and per provider, and carry no number", () => {
     const tasks = [task({ model: "m-9" }), task({ model: "m-9", tokens_source: "unknown", tokens_in: null, tokens_out: null }), task({ model: "c-2", model_kind: "cloud", tokens_source: "unknown", tokens_in: null, tokens_out: null })];
     expect(unknownTokens(factory(tasks), NOW)).toEqual([
-      { key: "tokens-model:c-2:cloud:unknown", label: "c-2 (no source recorded)", tag: "cloud" },
-      { key: "tokens-model:m-9:local:unknown", label: "m-9 (no source recorded)", tag: "local" },
-      { key: "tokens-provider:cloud:unknown", label: "Cloud models (no source recorded)", tag: undefined },
-      { key: "tokens-provider:local:unknown", label: "Local engine (no source recorded)", tag: undefined },
+      { key: "tokens-model:c-2:cloud:unknown", label: "c-2 (no source)", tag: "cloud" },
+      { key: "tokens-model:m-9:local:unknown", label: "m-9 (no source)", tag: "local" },
+      { key: "tokens-provider:cloud:unknown", label: "Cloud models (no source)", tag: undefined },
+      { key: "tokens-provider:local:unknown", label: "Local engine (no source)", tag: undefined },
     ]);
     expect(unknownTokens(factory([task()]), NOW)).toEqual([]);
     expect(unknownTokens(null, NOW)).toEqual([]);

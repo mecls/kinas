@@ -114,7 +114,7 @@ describe("a worker's question is a block, and its key is the run and the time (H
     const d = normalizeShow(raw);
     if ("refused" in d) throw new Error(d.refused);
     expect(latestBlock(d)).toBeNull();
-    expect(latestLoop(d)).toEqual({ key: "b4-1796588400", reason: "Which Python version?", kind: "loop", run_id: 4, at: 1796588400 * 1000 });
+    expect(latestLoop(d)).toEqual({ key: "l4-1796588400", reason: "Which Python version?", kind: "loop", run_id: 4, at: 1796588400 * 1000 });
     raw.task.status = "ready";
     const moved = normalizeShow(raw);
     if ("refused" in moved) throw new Error(moved.refused);
@@ -127,7 +127,7 @@ describe("a worker's question is a block, and its key is the run and the time (H
     raw.events.push({ kind: "block_loop_detected", payload: { reason: "The newer question?", kind: "needs_input" }, created_at: 1796589400, run_id: 5 });
     const d = normalizeShow(raw);
     if ("refused" in d) throw new Error(d.refused);
-    expect(latestLoop(d)).toMatchObject({ key: "b5-1796589400", reason: "The newer question?" });
+    expect(latestLoop(d)).toMatchObject({ key: "l5-1796589400", reason: "The newer question?" });
   });
   test("the loop event's reason is read the way a block's is: text only, cut, and none when it is not text", () => {
     const loopOf = (reason: unknown) => {

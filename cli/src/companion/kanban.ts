@@ -328,12 +328,12 @@ export function latestBlock(d: KanbanDetail): Block | null {
 
 /**
  * The question of a card Hermes held in triage because it was blocked a second time for one kind: `block_loop_detected` carries the reason, and `unblock`
- * refuses such a card, so it cannot be answered. Only while the card is in triage; the key is the event's run and second, as a block's is.
+ * refuses such a card, so it cannot be answered. Only while the card is in triage; the key is the event's run and second under the letter `l` (a block's is `b`), so a held card Retry or Escalate can act on is told from one nothing can.
  */
 export function latestLoop(d: KanbanDetail): Block | null {
   if (d.card.status !== "triage") return null;
   let best: KanbanEvent | null = null;
   for (const e of d.events) if (e.kind === LOOP_EVENT && (best === null || e.at >= best.at)) best = e;
   if (best === null) return null;
-  return { key: `b${best.run_id ?? 0}-${Math.floor(best.at / 1000)}`, reason: best.reason ?? "", kind: "loop", run_id: best.run_id, at: best.at };
+  return { key: `l${best.run_id ?? 0}-${Math.floor(best.at / 1000)}`, reason: best.reason ?? "", kind: "loop", run_id: best.run_id, at: best.at };
 }

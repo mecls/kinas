@@ -162,7 +162,7 @@ describe("the reading is built from Kanban's own JSON, and validated by the cont
     const r = await buildReading(deps({ kanban: fakeKanban({ list: listWith({ t_b2000002: { status: "triage", tenant: "scratch-repo" } }), show: { t_b2000002: show } }) }));
     if (!r.ok) throw new Error(r.why);
     const d = r.reading.decisions.find((x) => x.task === "t_b2000002")!;
-    expect(d).toMatchObject({ kind: "failed-needs-you", key: "b4-1796588400" });
+    expect(d).toMatchObject({ kind: "failed-needs-you", key: "l4-1796588400" });
     expect(d.summary).toMatch(/second question/i);
     expect(d.summary).toMatch(/Is .* the right file/);
     expect(d.summary).not.toContain("/home/example-user");

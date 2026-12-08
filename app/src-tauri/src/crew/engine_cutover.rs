@@ -798,6 +798,9 @@ pub async fn crew_set_engine(app: AppHandle, to: String) -> Result<CutoverResult
         };
         if result.outcome == Outcome::Done {
             use tauri::Emitter;
+            if engine == Engine::Hermes {
+                app.state::<crate::readers::crew::CrewLive>().forget_worker_words();
+            }
             let _ = app.emit(crate::readers::runtime::CREW_CHANGED, ());
             crate::tray::refresh(&app);
             app.state::<ReaderControl>().refresh();

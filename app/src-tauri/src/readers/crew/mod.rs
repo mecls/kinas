@@ -154,6 +154,12 @@ impl CrewLive {
     fn set_worker_words(&self, words: HashMap<String, (&'static str, Option<String>)>) {
         self.live.write().unwrap_or_else(|p| p.into_inner()).worker_words = words;
     }
+
+    /// The chrome's badge words are the Firstmate era's workers, kept in memory by its collector, which does not run while the engine is
+    /// Hermes: the switch forgets them, so the pane shows no old worker's word. The next Firstmate cycle (after switching back) sets them.
+    pub(crate) fn forget_worker_words(&self) {
+        self.set_worker_words(HashMap::new());
+    }
 }
 
 /// The session the Work pane attaches — Herdr's own for the crew — or None when the pane is a plain shell (a debug
@@ -1290,5 +1296,18 @@ mod tests {
         assert_eq!(due_prs(&fleet, &open, &never, 1_000, 60_000), vec![IN_FLIGHT, DONE], "its last reading open: read again");
         let just_read = HashMap::from([(DONE.to_string(), 990)]);
         assert_eq!(due_prs(&fleet, &open, &just_read, 1_000, 60_000), vec![IN_FLIGHT], "the gap still holds");
+    }
+
+    /// Fails if the chrome's pane badge still names an old worker after the switch forgot the Firstmate era's words, or if forgetting them
+    /// touches anything else Herdr last said.
+    #[test]
+    fn forgetting_the_worker_words_clears_the_badge_and_nothing_else() {
+        let live = CrewLive::default();
+        live.set_worker_words([("w2:p2".to_string(), ("working", Some("claude".to_string())))].into());
+        live.live.write().unwrap().observed_at = 7;
+        assert_eq!(live.live().worker_words.len(), 1);
+        live.forget_worker_words();
+        assert!(live.live().worker_words.is_empty());
+        assert_eq!(live.live().observed_at, 7, "Herdr's own view is not forgotten");
     }
 }

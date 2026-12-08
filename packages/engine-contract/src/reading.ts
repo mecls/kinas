@@ -11,7 +11,15 @@ import {
 
 export const CREW_READING_VERSION = 1 as const;
 
-export interface EngineCheck { id: string; ok: boolean; why: string | null }
+/** One part the engine depends on: its name, whether it is right, why not (one line), and its release when it has one (null for a part with none, such as the graphics card). */
+export interface EngineCheck { id: string; ok: boolean; why: string | null; version: string | null }
+/** The limits the engine works under, as the lab states them (Settings shows them and changes none): a limit the lab cannot give is the word unknown. */
+export interface EngineLimits {
+  local_sessions: Known<number>;
+  corrections: Known<number>;
+  stuck_minutes: Known<number>;
+  longest_task_minutes: Known<number>;
+}
 export interface EngineInfo {
   name: "hermes";
   version: Known<string>;
@@ -20,6 +28,7 @@ export interface EngineInfo {
   /** Days left on Hermes's 30-day cloud sign-in (PRD rule 17). */
   login_days_left: Known<number>;
   checks: EngineCheck[];
+  limits: EngineLimits;
 }
 export interface PrOut { url: string; number: number; checks_total: number; checks_failed: number }
 export interface TaskOut {
@@ -132,7 +141,8 @@ const reading: V<CrewReading> = shape<CrewReading>({
   companion: shape({ version: nonEmpty(40), since: int, heartbeat_at: int }),
   engine: shape<EngineInfo>({
     name: lit("hermes"), version: known(nonEmpty(40)), pinned: bool, status: word(ENGINE_STATUSES), login_days_left: known(int),
-    checks: list(shape<EngineCheck>({ id: nonEmpty(40), ok: bool, why: nullable(text(200)) }), 40),
+    checks: list(shape<EngineCheck>({ id: nonEmpty(40), ok: bool, why: nullable(text(200)), version: nullable(nonEmpty(40)) }), 40),
+    limits: shape<EngineLimits>({ local_sessions: known(int), corrections: known(int), stuck_minutes: known(int), longest_task_minutes: known(int) }),
   }),
   tasks: list(task, 500), workers: list(worker, 100),
   decisions: list(shape<DecisionOut>({ task: card, key: nonEmpty(100), kind: word(DECISION_KINDS), summary: text(2000), opened_at: int }), 100),

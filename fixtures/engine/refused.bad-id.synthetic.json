@@ -17,19 +17,28 @@
       {
         "id": "gateway",
         "ok": true,
-        "why": null
+        "why": null,
+        "version": "0.23.6"
       },
       {
         "id": "colibri",
         "ok": true,
-        "why": null
+        "why": null,
+        "version": "2.3.0"
       },
       {
         "id": "sandbox",
         "ok": false,
-        "why": "not proven yet"
+        "why": "not proven yet",
+        "version": null
       }
-    ]
+    ],
+    "limits": {
+      "local_sessions": 1,
+      "corrections": 2,
+      "stuck_minutes": 10,
+      "longest_task_minutes": 360
+    }
   },
   "tasks": [
     {

@@ -35,8 +35,9 @@ def reading(tasks, **kw):
         "v": 1, "kind": "kinas-crew", "at": 1796590600000,
         "companion": {"version": "0.1.0", "since": 1796580000000, "heartbeat_at": 1796590590000},
         "engine": {"name": "hermes", "version": "0.23.6", "pinned": True, "status": "up", "login_days_left": 22,
-                   "checks": [{"id": "gateway", "ok": True, "why": None}, {"id": "colibri", "ok": True, "why": None},
-                              {"id": "sandbox", "ok": False, "why": "not proven yet"}]},
+                   "checks": [{"id": "gateway", "ok": True, "why": None, "version": "0.23.6"}, {"id": "colibri", "ok": True, "why": None, "version": "2.3.0"},
+                              {"id": "sandbox", "ok": False, "why": "not proven yet", "version": None}],
+                   "limits": {"local_sessions": 1, "corrections": 2, "stuck_minutes": 10, "longest_task_minutes": 360}},
         "tasks": tasks, "workers": [], "decisions": [],
         "events": {"epoch": "e1", "offset": 0, "items": []},
         "models": [{"id": "local-default", "kind": "local", "default": True, "available": True},
@@ -104,7 +105,8 @@ w("reading.full.synthetic.json", reading(tasks, workers=workers, decisions=decis
 w("reading.minimal.synthetic.json", reading([task(id="t_00000001", word="queued", queue_position=1, started_at=None, last_activity_at=UNKNOWN)]))
 w("reading.unknowns.synthetic.json", reading(
     [task(id="t_00000001", word="working")],
-    engine={"name": "hermes", "version": UNKNOWN, "pinned": False, "status": "degraded", "login_days_left": UNKNOWN, "checks": []},
+    engine={"name": "hermes", "version": UNKNOWN, "pinned": False, "status": "degraded", "login_days_left": UNKNOWN, "checks": [],
+            "limits": {"local_sessions": UNKNOWN, "corrections": UNKNOWN, "stuck_minutes": UNKNOWN, "longest_task_minutes": UNKNOWN}},
     health={"ram_used_pct": UNKNOWN, "cpu_pct": UNKNOWN, "gpu": UNKNOWN, "model_busy": UNKNOWN}))
 
 # Refused: each breaks one rule.

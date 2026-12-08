@@ -13,7 +13,13 @@
     "pinned": false,
     "status": "degraded",
     "login_days_left": "unknown",
-    "checks": []
+    "checks": [],
+    "limits": {
+      "local_sessions": "unknown",
+      "corrections": "unknown",
+      "stuck_minutes": "unknown",
+      "longest_task_minutes": "unknown"
+    }
   },
   "tasks": [
     {

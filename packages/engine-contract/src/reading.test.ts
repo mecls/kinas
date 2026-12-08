@@ -51,6 +51,24 @@ describe("the reading", () => {
     expect(parseReading(JSON.stringify(raw)), "the key is required, null when there is no note").toHaveProperty("refused");
   });
 
+  test("each check carries its release or null, and the engine carries its four limits: a check with no version key, or a limit left out or blank, is refused (Slice 10, D1)", () => {
+    const full = JSON.parse(text("reading.full.synthetic.json"));
+    expect(full.engine.checks.map((c: { version: string | null }) => c.version)).toEqual(["0.23.6", "2.3.0", null]);
+    expect(full.engine.limits).toEqual({ local_sessions: 1, corrections: 2, stuck_minutes: 10, longest_task_minutes: 360 });
+    const noVersion = structuredClone(full);
+    delete noVersion.engine.checks[0].version;
+    expect(parseReading(JSON.stringify(noVersion))).toHaveProperty("refused");
+    const noLimits = structuredClone(full);
+    delete noLimits.engine.limits;
+    expect(parseReading(JSON.stringify(noLimits))).toHaveProperty("refused");
+    const blank = structuredClone(full);
+    blank.engine.limits.stuck_minutes = null;
+    expect(parseReading(JSON.stringify(blank))).toHaveProperty("refused");
+    const unknown = structuredClone(full);
+    unknown.engine.limits.longest_task_minutes = "unknown";
+    expect(parseReading(JSON.stringify(unknown))).not.toHaveProperty("refused");
+  });
+
   test("a field the engine cannot give is the word unknown, and parses", () => {
     const r = parseReading(text("reading.unknowns.synthetic.json"));
     if ("refused" in r) throw new Error(r.refused);

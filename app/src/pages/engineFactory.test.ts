@@ -95,6 +95,9 @@ describe("what is not known is said as not known", () => {
     expect(fig(v, "average").value).toBe("unknown local");
     expect(fig(v, "average").detail).toBe("30 min cloud · 1 task without a start time left out");
   });
+  test("with nothing finished there is no start time to miss: the sides say there are no tasks", () => {
+    expect(fig(view([]), "average")).toMatchObject({ value: "no local tasks", detail: "no cloud tasks" });
+  });
   test("a request time after the end is not a duration", () => expect(fig(view([task({ requested_at: START + 5 * HOUR, ended_at: START + HOUR })]), "average").value).toBe("unknown"));
   test("no local task, or no cloud task, says so and does not guess", () => {
     const cloud = view([task({ model_kind: "cloud", model: "c" })]);

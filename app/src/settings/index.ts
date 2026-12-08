@@ -29,7 +29,9 @@ export const SECTIONS: readonly SettingsSection[] = [
   { id: "hostinger", group: "Providers", title: "Hostinger VPS" },
   { id: "place", group: "Crew", title: "Where agents run" },
   { id: "crew", group: "Crew", title: "Firstmate" },
+  { id: "engine", group: "Crew", title: "The engine" },
   { id: "allowlist", group: "Crew", title: "Cloud allow-list" },
+  { id: "limits", group: "Crew", title: "Engine limits" },
   { id: "projects", group: "Workspace", title: "Projects folder" },
   { id: "folders", group: "Workspace", title: "Client folders" },
   { id: "org", group: "Workspace", title: "Organisation" },
@@ -110,12 +112,20 @@ export const SETTINGS: readonly SettingEntry[] = [
     description: "Each phone Kinas knows, when it last looked, and whether it takes notifications. Send a test notification, or Remove one.",
   },
   { id: "crew.firstmate", section: "crew", label: "Firstmate", description: "Its pinned commit, home, backend, tools and projects." },
+  { id: "engine.checks", section: "engine", label: "Checks", description: "Each part of the engine: its release, whether it is working, and what to do on the lab when it is not." },
+  {
+    id: "engine.models",
+    section: "engine",
+    label: "Models",
+    description: "The models the lab's registry holds, and the default local model. Changing it asks first and never touches a task already running.",
+  },
   {
     id: "allowlist.projects",
     section: "allowlist",
     label: "Cloud allow-list",
     description: "The projects whose task text and code excerpts Hermes may send to a cloud model. Add one, or remove one.",
   },
+  { id: "limits.engine", section: "limits", label: "Limits", description: "How many local sessions at once, how many corrections before escalating, when a worker is stuck, and the longest task. Read-only." },
   { id: "projects.root", section: "projects", label: "Projects folder", description: "Where kinas open and the palette look for files. The CLI reads it too." },
   { id: "folders.list", section: "folders", label: "Client folders", description: "Their colours, which are in the sidebar, which are internal, and adding one." },
   { id: "org.name", section: "org", label: "Organisation name", description: "Your organisation's name in Kinas." },
@@ -129,8 +139,8 @@ export const SETTINGS: readonly SettingEntry[] = [
   { id: "cli.link", section: "cli", label: "kinas CLI", description: "Where ~/.local/bin/kinas points." },
 ];
 
-/** The sections only the Hermes engine has: the cloud allow-list (2026-12-06). With Firstmate the page has no such card, so nothing lists or finds it. */
-const HERMES_ONLY: ReadonlySet<string> = new Set(["allowlist"]);
+/** The sections only the Hermes engine has: the engine's checks and models, the cloud allow-list (2026-12-06) and the limits (slice 10). With Firstmate the page has no such card, so nothing lists or finds it. */
+export const HERMES_ONLY: ReadonlySet<string> = new Set(["engine", "allowlist", "limits"]);
 
 /** The sections the page draws under an engine. */
 export const visibleSections = (hermes: boolean): readonly SettingsSection[] => SECTIONS.filter((s) => hermes || !HERMES_ONLY.has(s.id));

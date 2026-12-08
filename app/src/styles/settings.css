@@ -439,3 +439,29 @@
 .allowlist-add {
   margin-top: var(--space-3);
 }
+
+/* 1.15, the Hermes engine (slice 10): the checks' fix line under a failing part's why, and the limits as a list of figures. Tokens only. */
+.engine-check-help {
+  display: block;
+  margin-top: var(--space-1);
+  color: var(--ink-2);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+}
+.engine-limits {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+}
+.engine-limit {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-4);
+}
+.engine-limit dt {
+  color: var(--ink-2);
+}
+.engine-limit dd {
+  margin: 0;
+}
+

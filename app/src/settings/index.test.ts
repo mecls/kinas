@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { SECTIONS, SETTINGS, sectionOf, settingMatches, visibleSections } from "./index.ts";
+import { HERMES_ONLY, SECTIONS, SETTINGS, sectionOf, settingMatches, visibleSections } from "./index.ts";
 import { SHORTCUT_ACTIONS } from "./shortcuts.ts";
 
 // The registry the palette searches is the page as built: every id it lists is a row on Settings, and every row on
@@ -41,6 +41,8 @@ describe("the settings registry", () => {
       "Crew",
       "Crew",
       "Crew",
+      "Crew",
+      "Crew",
       "Workspace",
       "Workspace",
       "Workspace",
@@ -58,10 +60,20 @@ describe("the settings registry", () => {
     expect(SECTIONS.find((x) => x.id === "allowlist")).toEqual({ id: "allowlist", group: "Crew", title: "Cloud allow-list" });
     expect(visibleSections(false).map((x) => x.id)).not.toContain("allowlist");
     expect(visibleSections(true).map((x) => x.id)).toEqual(SECTIONS.map((x) => x.id));
-    expect(visibleSections(false)).toHaveLength(SECTIONS.length - 1);
+    expect(visibleSections(false)).toHaveLength(SECTIONS.length - HERMES_ONLY.size);
     expect(settingMatches("allow-list").map((s) => s.id)).toEqual([]);
     expect(settingMatches("allow-list", true).map((s) => s.id)).toEqual(["allowlist.projects"]);
     expect(settingMatches("ollama key", true).map((s) => s.id)).toEqual(["ollama.key"]);
+  });
+
+  test("the engine's checks, models and limits are the Hermes engine's alone (slice 10)", () => {
+    expect([...HERMES_ONLY].sort()).toEqual(["allowlist", "engine", "limits"]);
+    expect(visibleSections(false).map((x) => x.id)).not.toContain("engine");
+    expect(visibleSections(true).map((x) => x.id)).toEqual(SECTIONS.map((x) => x.id));
+    expect(settingMatches("checks").map((s) => s.id)).not.toContain("engine.checks");
+    expect(settingMatches("checks", true).map((s) => s.id)).toContain("engine.checks");
+    expect(settingMatches("default local model", true).map((s) => s.id)).toContain("engine.models");
+    expect(settingMatches("corrections before escalating", true).map((s) => s.id)).toEqual(["limits.engine"]);
   });
 
   test("a setting is found by its label, its description or its section's title (Journey D)", () => {

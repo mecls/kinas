@@ -90,6 +90,17 @@ Opening the sheet puts the keys in the text box. No key in the sheet reaches the
 sheet is open the ⌘ chords of the window still work (⌘K, ⌘1 to ⌘6, ⌘S, ⌘,), and ⌘N does nothing; when the sheet closes, focus goes back where it
 was, the terminal included. With no project on the cloud allow-list the picker is replaced by a line and ⌘Enter does nothing.
 
+### The default-model confirmation (Settings → The engine; since 2026-12-08, slice 10)
+
+| Key, in the dialog | Action |
+|---|---|
+| Enter | Confirm: change the default local model. Ignored while a request is on its way and while the key is held down (a repeat) |
+| Esc | Cancel: close the dialog and change nothing |
+| Tab / ⇧Tab | Move between Cancel and Change model, wrapping inside the dialog |
+
+Change… on a model opens the dialog and puts the keys on Cancel, so the Enter that pressed Change… cannot also confirm. The dialog sits in the Settings
+page and closes when the page goes out of view. A refusal keeps the dialog open with the companion's sentence; no key in the dialog reaches the terminal.
+
 ## Command palette
 
 | Key | Action |

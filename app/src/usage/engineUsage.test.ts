@@ -82,6 +82,12 @@ describe("what the engine block can show", () => {
     for (const k of ["lab-cpu", "lab-ram", "lab-gpu"]) expect(fs.find((f) => f.key === k)).toMatchObject({ value: "unknown", basis: "estimated" });
     expect(fs.find((f) => f.key === "cloud-login")!.value).toBe("unknown");
   });
+  test("no two rows in one group share a label and a basis: a no-source row says so in its label", () => {
+    const tasks = [task({ model: "c-2", model_kind: "cloud", tokens_source: "estimated" }), task({ model: "c-2", model_kind: "cloud", tokens_source: "unknown", tokens_in: null, tokens_out: null })];
+    const rows = [...view(header(), tasks).filter((f) => f.key.startsWith("tokens-provider:")).map((f) => `${f.label}|${f.basis}`), ...unknownTokens(factory(tasks), NOW).filter((u) => u.key.startsWith("tokens-provider:")).map((u) => `${u.label}|none`)];
+    expect(rows).toEqual(["Cloud models|estimated", "Cloud models (no source recorded)|none"]);
+    expect(new Set(rows).size).toBe(rows.length);
+  });
   test("the lab's percentages are rounded, not cut", () => {
     const fs = view(header({ health: { ram_used_pct: 72.6, cpu_pct: 31.6, gpu: null, model_busy: null } }), []);
     expect(fs.find((f) => f.key === "lab-cpu")!.value).toBe("32 %");
@@ -99,26 +105,27 @@ describe("what the engine block can show", () => {
       task({ model: "m-fast", ended_at: START - 5, tokens_in: 99999, tokens_out: 1 }),
     ];
     const fs = view(header(), tasks);
-    expect(fs.filter((f) => f.key.startsWith("tokens-model:")).map((f) => [f.label, f.value, f.basis])).toEqual([
-      ["c-one · cloud · tokens", "7k in · 1k out", "reported"],
-      ["m-fast · local · tokens", "4k in · 0 out", "estimated"],
+    // The group's title already says "Tokens per model": the label is the model, and where it ran is a tag beside it (nothing to cut off).
+    expect(fs.filter((f) => f.key.startsWith("tokens-model:")).map((f) => [f.label, f.tag, f.value, f.basis])).toEqual([
+      ["c-one", "cloud", "7k in · 1k out", "reported"],
+      ["m-fast", "local", "4k in · 0 out", "estimated"],
     ]);
-    expect(fs.filter((f) => f.key.startsWith("tokens-provider:")).map((f) => [f.label, f.value, f.basis])).toEqual([
-      ["Cloud models · tokens", "7k in · 1k out", "reported"],
-      ["Local engine · tokens", "4k in · 0 out", "estimated"],
+    expect(fs.filter((f) => f.key.startsWith("tokens-provider:")).map((f) => [f.label, f.tag, f.value, f.basis])).toEqual([
+      ["Cloud models", undefined, "7k in · 1k out", "reported"],
+      ["Local engine", undefined, "4k in · 0 out", "estimated"],
     ]);
   });
   test("a task whose model the lab did not name is the unknown model", () => {
     const fs = view(header(), [task({ model: null })]);
-    expect(fs.find((f) => f.key.startsWith("tokens-model:"))!.label).toBe("unknown model · local · tokens");
+    expect(fs.find((f) => f.key.startsWith("tokens-model:"))!.label).toBe("unknown model");
   });
   test("the tokens whose source is unknown are listed apart, per model and per provider, and carry no number", () => {
     const tasks = [task({ model: "m-9" }), task({ model: "m-9", tokens_source: "unknown", tokens_in: null, tokens_out: null }), task({ model: "c-2", model_kind: "cloud", tokens_source: "unknown", tokens_in: null, tokens_out: null })];
     expect(unknownTokens(factory(tasks), NOW)).toEqual([
-      { key: "tokens-model:c-2:cloud:unknown", label: "c-2 · cloud · tokens" },
-      { key: "tokens-model:m-9:local:unknown", label: "m-9 · local · tokens" },
-      { key: "tokens-provider:cloud:unknown", label: "Cloud models · tokens" },
-      { key: "tokens-provider:local:unknown", label: "Local engine · tokens" },
+      { key: "tokens-model:c-2:cloud:unknown", label: "c-2 (no source recorded)", tag: "cloud" },
+      { key: "tokens-model:m-9:local:unknown", label: "m-9 (no source recorded)", tag: "local" },
+      { key: "tokens-provider:cloud:unknown", label: "Cloud models (no source recorded)", tag: undefined },
+      { key: "tokens-provider:local:unknown", label: "Local engine (no source recorded)", tag: undefined },
     ]);
     expect(unknownTokens(factory([task()]), NOW)).toEqual([]);
     expect(unknownTokens(null, NOW)).toEqual([]);
@@ -154,6 +161,8 @@ describe("the block as drawn (test 32)", () => {
   });
   test("the basis is drawn as a word beside each figure: reported, estimated, or no source", () => {
     const m = html(header(), mixed);
+    expect(m).toContain('<span class="ui-tag">cloud</span>');
+    expect(m).toContain('<span class="ui-tag">local</span>');
     expect(m).toContain('<span class="ui-unit">reported</span>');
     expect(m).toContain('<span class="ui-unit">estimated</span>');
     expect(m).toContain('<span class="ui-unit">no source</span>');

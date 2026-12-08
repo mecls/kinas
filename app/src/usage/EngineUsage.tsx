@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { crewErrorOf, getEngineFactory, type EngineFactory, type EngineHeaderView } from "../api.ts";
 import { latestOnly } from "../shell/latest.ts";
 import { failedRead } from "../pages/readFailure.ts";
-import { MetricRow, Rows, Section, SectionHeader } from "../ui/index.ts";
+import { MetricRow, Rows, Section, SectionHeader, Tag } from "../ui/index.ts";
 import { asOf } from "./format.ts";
 import { isMadeFigure, unknownTokens, usageFigures, type Basis, type UsageFigure } from "./engineUsage.ts";
 
@@ -13,15 +13,30 @@ import { isMadeFigure, unknownTokens, usageFigures, type Basis, type UsageFigure
 const REFRESH_MS = 60_000;
 const UNIT: Record<Basis, string> = { reported: "reported", estimated: "estimated" };
 
+/** A row's label, with where the model ran as a small tag after it. */
+function Labelled({ label, tag }: { label: string; tag?: string }) {
+  return (
+    <>
+      {label}
+      {tag !== undefined && (
+        <>
+          {" "}
+          <Tag>{tag}</Tag>
+        </>
+      )}
+    </>
+  );
+}
+
 /** One figure as a row, with its basis as the unit and as `data-basis`. A value that `figure()` did not make draws nothing. */
 export function FigureRow({ figure }: { figure: UsageFigure }) {
   if (!isMadeFigure(figure)) return null;
-  return <MetricRow label={figure.label} used={null} value={figure.value} unit={UNIT[figure.basis]} data-metric={figure.key} data-basis={figure.basis} />;
+  return <MetricRow label={<Labelled label={figure.label} tag={figure.tag} />} used={null} value={figure.value} unit={UNIT[figure.basis]} data-metric={figure.key} data-basis={figure.basis} />;
 }
 
 /** Tokens whose source the lab did not give: the bare word unknown with no number and no basis, marked `data-tokens="unknown"`. */
-function UnknownRow({ id, label }: { id: string; label: string }) {
-  return <MetricRow label={label} used={null} value="unknown" unit="no source" data-metric={id} data-tokens="unknown" />;
+function UnknownRow({ id, label, tag }: { id: string; label: string; tag?: string }) {
+  return <MetricRow label={<Labelled label={label} tag={tag} />} used={null} value="unknown" unit="no source" data-metric={id} data-tokens="unknown" />;
 }
 
 const GROUPS: { title: string; has: (key: string) => boolean }[] = [
@@ -53,7 +68,7 @@ export function EngineUsageView({ engine, factory, now, error }: { engine: Engin
               <FigureRow key={f.key} figure={f} />
             ))}
             {none.map((u) => (
-              <UnknownRow key={u.key} id={u.key} label={u.label} />
+              <UnknownRow key={u.key} id={u.key} label={u.label} tag={u.tag} />
             ))}
           </Rows>
         );

@@ -19,14 +19,16 @@ export interface UsageFigure {
   readonly label: string;
   readonly value: string;
   readonly basis: Basis;
+  /** Where a model ran (`local` or `cloud`), drawn as a small tag beside the label; absent for a row that is not a model's. */
+  readonly tag?: string;
 }
 
 const MADE = new WeakSet<object>();
 
 /** The one place a usage figure is made. A basis that is not one of the three is refused, so an unmarked figure cannot exist. */
-export function figure(key: string, label: string, value: string, basis: Basis): UsageFigure {
+export function figure(key: string, label: string, value: string, basis: Basis, tag?: string): UsageFigure {
   if (!BASES.includes(basis)) throw new Error(`a usage figure needs a basis (reported or estimated), not ${String(basis)}`);
-  const f = Object.freeze({ key, label, value, basis }) as unknown as UsageFigure;
+  const f = Object.freeze({ key, label, value, basis, tag }) as unknown as UsageFigure;
   MADE.add(f);
   return f;
 }
@@ -45,7 +47,7 @@ const counted = (t: EngineFactoryTask): t is EngineFactoryTask & { tokens_in: nu
  * The tokens of some tasks, as figures by source: one for the reported ones and one for the estimated ones, never added together (PRD rule 16).
  * A task whose source or counts the lab did not give is in neither: `hasUnknownTokens` says there is one. Nothing for no tasks.
  */
-export function tokenFigures(label: string, tasks: readonly EngineFactoryTask[], keyBase: string): UsageFigure[] {
+export function tokenFigures(label: string, tasks: readonly EngineFactoryTask[], keyBase: string, tag?: string): UsageFigure[] {
   const sums = { reported: { in: 0, out: 0, n: 0 }, estimated: { in: 0, out: 0, n: 0 } };
   for (const t of tasks) {
     if (!counted(t)) continue;
@@ -57,7 +59,7 @@ export function tokenFigures(label: string, tasks: readonly EngineFactoryTask[],
   const out: UsageFigure[] = [];
   for (const basis of ["reported", "estimated"] as const) {
     const s = sums[basis];
-    if (s.n > 0) out.push(figure(`${keyBase}:${basis}`, label, `${words(s.in)} in · ${words(s.out)} out`, basis));
+    if (s.n > 0) out.push(figure(`${keyBase}:${basis}`, label, `${words(s.in)} in · ${words(s.out)} out`, basis, tag));
   }
   return out;
 }
@@ -73,6 +75,7 @@ const byLabel = <T extends { label: string }>(a: T, b: T) => a.label.localeCompa
 interface Group {
   key: string;
   label: string;
+  tag?: string;
   tasks: EngineFactoryTask[];
 }
 
@@ -84,11 +87,11 @@ function weekGroups(factory: EngineFactory, now: number): Group[] {
   const perProvider = new Map<string, Group>();
   for (const t of week) {
     const mk = `tokens-model:${t.model ?? ""}:${t.model_kind}`;
-    const m = perModel.get(mk) ?? { key: mk, label: `${t.model ?? "unknown model"} · ${t.model_kind} · tokens`, tasks: [] };
+    const m = perModel.get(mk) ?? { key: mk, label: t.model ?? "unknown model", tag: t.model_kind, tasks: [] };
     m.tasks.push(t);
     perModel.set(mk, m);
     const pk = `tokens-provider:${t.model_kind}`;
-    const p = perProvider.get(pk) ?? { key: pk, label: t.model_kind === "cloud" ? "Cloud models · tokens" : "Local engine · tokens", tasks: [] };
+    const p = perProvider.get(pk) ?? { key: pk, label: t.model_kind === "cloud" ? "Cloud models" : "Local engine", tasks: [] };
     p.tasks.push(t);
     perProvider.set(pk, p);
   }
@@ -108,14 +111,14 @@ export function usageFigures(engine: EngineHeaderView, factory: EngineFactory | 
     figure("cloud-login", "Cloud sign-in", loginWords(engine.login_days_left), "reported"),
   ];
   if (factory === null) return out;
-  for (const g of weekGroups(factory, now)) out.push(...tokenFigures(g.label, g.tasks, g.key));
+  for (const g of weekGroups(factory, now)) out.push(...tokenFigures(g.label, g.tasks, g.key, g.tag));
   return out;
 }
 
 /** The groups whose tokens have a task with no known source: drawn as the bare word unknown beside the figures, with no basis and no number. */
-export function unknownTokens(factory: EngineFactory | null, now: number): { key: string; label: string }[] {
+export function unknownTokens(factory: EngineFactory | null, now: number): { key: string; label: string; tag: string | undefined }[] {
   if (factory === null) return [];
   return weekGroups(factory, now)
     .filter((g) => hasUnknownTokens(g.tasks))
-    .map((g) => ({ key: `${g.key}:unknown`, label: g.label }));
+    .map((g) => ({ key: `${g.key}:unknown`, label: `${g.label} (no source recorded)`, tag: g.tag }));
 }

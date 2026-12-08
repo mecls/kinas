@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { setEngineDown } from "../fake-engine/make.ts";
+import { moveDefaultInReading, setEngineDown, writeRegistry } from "../fake-engine/make.ts";
 
 // The Crew page with the Hermes engine, through the real door to a fake engine (PRD rules 3, 4, 8, 9; AC-3, AC-4, AC-14; DESIGN.md
 // 1.15). The fake engine's companion holds the synthetic reading with every task word. The page shows Hermes's card above the
@@ -472,6 +472,164 @@ describe("the Crew page with the Hermes engine", () => {
     expect(written().slice(n)).toEqual([`deny-note:${NOTE}`, "reopen-review"]);
     await until("t_000000f0", (v) => (v.notice ?? "") === "Sent back to the worker as a correction", "the Mac never said the correction was sent");
     await browser.saveScreenshot(join(shots, "engine-denied.png"));
+    await go("Crew");
+  });
+
+  // Slice 10: the engine's other pages. Home's line and alerts, Settings' checks and models (the confirmation, then the change), Usage's marks, the Factory's weeks.
+  it("Home draws one engine line above the hero, with the lab's figures marked estimated, and an alert for a part that fails", async () => {
+    await go("Home");
+    const home = await waitInPage(
+      () => {
+        const line = document.querySelector('section[data-page="home"] [data-testid="home-engine-line"]');
+        return {
+          line: line?.textContent ?? null,
+          stale: line?.getAttribute("data-stale") ?? null,
+          parts: [...(line?.querySelectorAll("[data-part]") ?? [])].map((p) => `${p.getAttribute("data-part")}|${p.getAttribute("data-basis") ?? ""}`),
+          alerts: [...document.querySelectorAll('section[data-page="home"] [data-testid="home-alerts"]')].map((a) => a.getAttribute("data-alert")),
+        };
+      },
+      (h) => h.line !== null,
+      "Home's engine line never drew",
+    );
+    expect(home.line).toContain("Hermes");
+    expect(home.stale).toBe("false");
+    expect(home.parts).toContain("gpu|estimated");
+    expect(home.parts).toContain("ram|estimated");
+    // The fixture's sandbox check is not proven yet: that part is an alert; the sign-in has 22 days left, so it is not.
+    expect(home.alerts).toContain("check-sandbox");
+    expect(home.alerts).not.toContain("cloud-login");
+    await browser.saveScreenshot(join(shots, "engine-home.png"));
+  });
+
+  it("Settings → The engine lists the checks with their releases, the models with the default, and the limits", async () => {
+    await go("Settings");
+    const s = await waitInPage(
+      () => {
+        const page = document.querySelector('section[data-page="settings"]')!;
+        return {
+          checks: [...page.querySelectorAll('[data-testid="engine-checks"] tr[data-check]')].map((r) => `${r.getAttribute("data-check")}|${r.getAttribute("data-ok")}|${r.textContent}`),
+          models: [...page.querySelectorAll('[data-testid="engine-models"] tr[data-model]')].map((r) => `${r.getAttribute("data-model")}|${r.getAttribute("data-default")}|${r.getAttribute("data-available")}`),
+          limits: [...page.querySelectorAll('[data-testid="engine-limits"] .engine-limit')].map((l) => `${l.getAttribute("data-limit")}|${l.querySelector("dd")?.textContent}`),
+          help: page.querySelectorAll('[data-testid="engine-check-help"]').length,
+        };
+      },
+      (p) => p.checks.length >= 3 && p.models.length >= 3,
+      "Settings' engine checks and models never drew",
+    );
+    expect(s.checks.find((c) => c.startsWith("sandbox|"))).toContain("false");
+    expect(s.checks.find((c) => c.startsWith("gateway|"))).toContain("0.23.6");
+    expect(s.models).toContain("local-default|true|true");
+    expect(s.models).toContain("local-second|false|true");
+    expect(s.models).toContain("cloud-strong|false|true");
+    expect(s.limits.map((l) => l.split("|")[0]).sort()).toEqual(["corrections", "local_sessions", "longest_task_minutes", "stuck_minutes"]);
+    expect(s.help).toBeGreaterThanOrEqual(1);
+    await browser.execute(() => document.querySelector('section[data-page="settings"] [data-testid="engine-checks"]')?.scrollIntoView({ block: "start" }));
+    await browser.pause(400);
+    await browser.saveScreenshot(join(shots, "engine-settings-checks.png"));
+  });
+
+  it("Change… asks first, names the consequence and Esc changes nothing; Change model writes the runner's file, and the page says so", async () => {
+    const file = join(dataDir, "fake-engine", "companion", "state", "runner", "default-model.json");
+    const change = () => browser.execute(() => document.querySelector<HTMLButtonElement>('section[data-page="settings"] [data-testid="engine-model-change"][data-model="local-second"]')!.click());
+    await change();
+    const dialog = await waitInPage(
+      () => document.querySelector('[data-testid="engine-model-sentence"]')?.textContent ?? null,
+      (t) => t !== null,
+      "the confirmation never opened",
+    );
+    expect(dialog).toContain("local-second");
+    expect(dialog).toContain("instead of local-default");
+    expect(dialog).toContain("Tasks already running are not changed");
+    await browser.saveScreenshot(join(shots, "engine-model-confirm.png"));
+    await browser.keys("Escape");
+    await waitInPage(() => document.querySelectorAll('[data-testid="engine-model-confirm-dialog"]').length, (n) => n === 0, "Esc never closed the confirmation");
+    expect(existsSync(file)).toBe(false);
+    // The fake has no runner to keep its registry fresh: it is written now, as the runner would have a moment ago.
+    writeRegistry(join(dataDir, "fake-engine", "companion"));
+    await change();
+    await waitInPage(() => document.querySelectorAll('[data-testid="engine-model-confirm-dialog"]').length, (n) => n === 1, "the confirmation never reopened");
+    await browser.execute(() => document.querySelector<HTMLButtonElement>('[data-testid="engine-model-confirm"]')!.click());
+    await browser.waitUntil(async () => existsSync(file), { timeout: 30000, timeoutMsg: "the runner's default-model file was never written" });
+    expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({ v: 1, id: "local-second" });
+    const said = await waitInPage(
+      () => document.querySelector('section[data-page="settings"] [data-testid="engine-last-change"]')?.textContent ?? null,
+      (t) => t !== null && t.includes("local-second"),
+      "the page never said the default changed",
+    );
+    expect(said).toContain("local-default");
+    await waitInPage(() => document.querySelectorAll('[data-testid="engine-model-confirm-dialog"]').length, (n) => n === 0, "the confirmation never closed after the change");
+    // The lab's next reading says what the runner now uses.
+    moveDefaultInReading(join(dataDir, "fake-engine", "companion"), "local-second");
+    await refresh();
+    await waitInPage(
+      () => [...document.querySelectorAll('section[data-page="settings"] [data-testid="engine-models"] tr[data-model]')].map((r) => `${r.getAttribute("data-model")}|${r.getAttribute("data-default")}`),
+      (rows) => rows.includes("local-second|true") && rows.includes("local-default|false"),
+      "the models table never moved the default",
+    );
+    await browser.execute(() => document.querySelector('section[data-page="settings"] [data-testid="engine-models"]')?.scrollIntoView({ block: "center" }));
+    await browser.pause(400);
+    await browser.saveScreenshot(join(shots, "engine-settings-models.png"));
+  });
+
+  it("Usage marks every figure reported or estimated, and a tokens figure with no source says unknown with no number", async () => {
+    await go("Usage");
+    const u = await waitInPage(
+      () => {
+        const block = document.querySelector('section[data-page="usage"] [data-testid="usage-engine"]');
+        return {
+          present: block !== null,
+          rows: [...(block?.querySelectorAll(".ui-metric-row") ?? [])].map((r) => ({ key: r.getAttribute("data-metric"), basis: r.getAttribute("data-basis"), unknown: r.getAttribute("data-tokens"), text: r.textContent })),
+        };
+      },
+      (p) => p.present && p.rows.length >= 4,
+      "Usage's engine block never drew",
+    );
+    for (const r of u.rows) {
+      if (r.unknown === "unknown") expect(r.basis).toBeNull();
+      else expect(["reported", "estimated"]).toContain(r.basis);
+    }
+    expect(u.rows.find((r) => r.key === "lab-ram")?.basis).toBe("estimated");
+    await browser.execute(() => document.querySelector('section[data-page="usage"] [data-testid="usage-engine"]')?.scrollIntoView({ block: "start" }));
+    await browser.pause(400);
+    await browser.saveScreenshot(join(shots, "engine-usage.png"));
+  });
+
+  it("the Factory draws the engine's weeks: the numbers, where the work ran, the models and each escalation, and says cost and regressions are not shown", async () => {
+    await go("Factory");
+    // The fixture's tasks are in the week before this one when the spec runs; step back until a week has numbers.
+    await waitInPage(() => document.querySelector('[data-testid="factory-engine"]') !== null, (b) => b, "the engine's Factory page never drew");
+    for (let i = 0; i < 4; i++) {
+      const has = await browser.execute(() => document.querySelector('[data-testid="factory-engine-numbers"]') !== null);
+      if (has) break;
+      const stepped = await browser.execute(() => {
+        const b = document.querySelector<HTMLButtonElement>('[data-testid="factory-engine-older"]');
+        if (!b || b.disabled) return false;
+        b.click();
+        return true;
+      });
+      if (!stepped) break;
+      await browser.pause(400);
+    }
+    const f = await waitInPage(
+      () => ({
+        figures: [...document.querySelectorAll('[data-testid^="factory-engine-"][data-figure-key]')].map((g) => g.getAttribute("data-figure-key")),
+        cost: document.querySelector('[data-testid="factory-engine-cost"]')?.textContent ?? null,
+        regressions: document.querySelector('[data-testid="factory-engine-regressions"]')?.textContent ?? null,
+        where: document.querySelector('[data-testid="factory-engine-where"]')?.textContent ?? null,
+        escalations: document.querySelectorAll('[data-testid="factory-engine-escalations"] tr[data-task]').length,
+        models: document.querySelectorAll('[data-testid="factory-engine-models"] tr[data-model]').length,
+        empty: document.querySelector('[data-testid="factory-engine-empty"]')?.textContent ?? null,
+      }),
+      (p) => p.cost !== null || p.empty !== null,
+      "the engine's Factory numbers never drew",
+    );
+    expect(f.empty).toBeNull();
+    expect(f.figures).toEqual(expect.arrayContaining(["completed", "merged", "first-run", "average", "waiting", "failed", "corrections"]));
+    expect(f.cost).toBe("Cost per task: not reported");
+    expect(f.regressions).toContain("not shown");
+    expect(f.where).toMatch(/local/);
+    expect(f.models).toBeGreaterThanOrEqual(1);
+    await browser.saveScreenshot(join(shots, "engine-factory.png"));
     await go("Crew");
   });
 

@@ -115,6 +115,9 @@ export function makeFakeEngine(dataDir: string, vps: FakeVps | null, opts: { rea
       { task: "t_0000000b", key: "b8-1796590600", kind: "failed-needs-you", summary: "security check failed: a hook-named file was written", opened_at: 1796590600000 },
       { task: "t_0000000c", key: "l9-1796590700", kind: "failed-needs-you", summary: "This task asked a second question, and Hermes holds a task to one: Which file?", opened_at: 1796590700000 },
     );
+    // Slice 10: a second local model the captain can make the default (the fixture has one local and one cloud).
+    const models = (full as unknown as { models: { id: string; kind: string; default: boolean; available: boolean }[] }).models;
+    models.splice(1, 0, { id: "local-second", kind: "local", default: false, available: true });
     writeFileSync(join(root, "state", "engine-reading.json"), JSON.stringify(full));
   }
   if (held === "minimal") copyFileSync(join(fixtures, "reading.minimal.synthetic.json"), join(root, "state", "engine-reading.json"));
@@ -126,6 +129,8 @@ export function makeFakeEngine(dataDir: string, vps: FakeVps | null, opts: { rea
   writeFileSync(join(root, "state", "runner", "allowlist.json"), JSON.stringify({ v: 1, projects: ["kinas", "scratch-repo"] }) + "\n");
   mkdirSync(join(root, "projects", "scratch-repo", ".git"), { recursive: true });
   writeFileSync(join(root, "projects", "scratch-repo", ".git", "config"), '[remote "origin"]\n\turl = git@github.com:example-owner/scratch-repo.git\n');
+
+  writeRegistry(root);
 
   // The runner's feed for the task the spec opens (the worker that says it is done): the activity fixture, one line each, where the
   // companion's `worker-log` reads it (<state>/runner/<card id>.events.jsonl).
@@ -159,6 +164,30 @@ export function makeFakeEngine(dataDir: string, vps: FakeVps | null, opts: { rea
     ].join("\n"),
   );
   return { ssh, root, calls, env: `hermes|${ENGINE_TARGET}|${ENGINE_LABEL}` };
+}
+
+/**
+ * The runner's registry as the lab's runner would have written it a moment ago: the door's `set-default-model` refuses a registry the runner has not
+ * written for two minutes, so the spec calls this just before it changes the default (the fake has no runner to keep it fresh).
+ */
+export function writeRegistry(root: string): void {
+  mkdirSync(join(root, "state", "runner"), { recursive: true });
+  writeFileSync(
+    join(root, "state", "runner", "registry.json"),
+    JSON.stringify({
+      v: 1, at: Date.now(), default: "local-default", default_source: "registry",
+      models: [{ id: "local-default", kind: "local", available: true }, { id: "local-second", kind: "local", available: true }, { id: "cloud-strong", kind: "cloud", available: true }],
+      pi_version: "0.85.1", model_server: { name: "Example model server", version: "2.3.0", up: true }, limits: { runtime_cap_s: 21600 },
+    }) + "\n",
+  );
+}
+
+/** What the lab's next reading would say after the runner took the captain's choice: another model is the default. */
+export function moveDefaultInReading(root: string, id: string): void {
+  const file = join(root, "state", "engine-reading.json");
+  const r = JSON.parse(readFileSync(file, "utf8")) as { models: { id: string; default: boolean }[] };
+  for (const m of r.models) m.default = m.id === id;
+  writeFileSync(file, JSON.stringify(r));
 }
 
 /** The fake engine's machine stops answering (`true`) or answers again (`false`) on the stub's next call. */

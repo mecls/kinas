@@ -131,6 +131,7 @@ pub fn run() {
             crew::remote_cmds::remote_hello,
             crew::remote_cmds::remote_install,
             crew::factory::factory_data,
+            crew::engine_factory::crew_engine_factory,
             crew::remote_cmds::remote_pair_start,
             crew::remote_cmds::remote_phones,
             crew::remote_cmds::remote_test_notification,

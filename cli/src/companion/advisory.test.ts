@@ -123,6 +123,11 @@ describe("the companion asks for one advisory review per commit, once", () => {
       r.decisions = [{ task: "t_000000f0", key, kind, summary: "x", opened_at: 1 }];
       await tendAdvisories(w.deps, w.state, r);
     }
+    // a held item or a question that happens to carry a ready-looking key is still not a ready pull request
+    for (const kind of ["failed-needs-you", "question"] as const) {
+      r.decisions = [{ task: "t_000000f0", key: `ready-${SHA}`, kind, summary: "x", opened_at: 1 }];
+      await tendAdvisories(w.deps, w.state, r);
+    }
     const unknown = readyTask();
     unknown.t.project = "unknown";
     await tendAdvisories(w.deps, w.state, unknown.r);

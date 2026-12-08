@@ -28,6 +28,9 @@ pub struct EngineFactoryTask {
     pub id: String,
     pub project: String,
     pub first_seen_at: i64,
+    /// When the task was asked for, as `engine_tasks.requested_at` holds it; null when the store has none. `first_seen_at` is when this
+    /// Mac first read the task, not a start time, so a duration is counted from this field alone.
+    pub requested_at: Option<i64>,
     /// The merged, closed or failed time when the store holds it, else null; always null for an open task.
     pub ended_at: Option<i64>,
     pub outcome: Outcome,
@@ -168,19 +171,19 @@ pub(crate) fn read(conn: &Connection, org: &str, to: i64) -> rusqlite::Result<En
     )?;
 
     let mut stmt = conn.prepare(
-        "SELECT t.id, t.project, t.first_seen_at, s.word, s.model_kind, s.corrections, s.escalation_reason, s.escalation_at, s.ended_at
+        "SELECT t.id, t.project, t.first_seen_at, t.requested_at, s.word, s.model_kind, s.corrections, s.escalation_reason, s.escalation_at, s.ended_at
          FROM engine_tasks t JOIN engine_task_state s ON s.org_id = t.org_id AND s.task_id = t.id
          WHERE t.org_id = ?1 AND t.first_seen_at < ?2 ORDER BY t.first_seen_at, t.id",
     )?;
     let base = stmt
         .query_map(params![org, to], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, String>(3)?, r.get::<_, String>(4)?, r.get::<_, i64>(5)?, r.get::<_, Option<String>>(6)?, r.get::<_, Option<i64>>(7)?, r.get::<_, Option<i64>>(8)?))
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, Option<i64>>(3)?, r.get::<_, String>(4)?, r.get::<_, String>(5)?, r.get::<_, i64>(6)?, r.get::<_, Option<String>>(7)?, r.get::<_, Option<i64>>(8)?, r.get::<_, Option<i64>>(9)?))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
 
     let none: (Vec<RunRow>, Vec<(String, i64)>, Vec<DecisionRow>) = Default::default();
     let mut tasks = Vec::with_capacity(base.len());
-    for (id, project, first_seen_at, word, state_kind, corrections, reason, escalated_at, state_ended_at) in base {
+    for (id, project, first_seen_at, requested_at, word, state_kind, corrections, reason, escalated_at, state_ended_at) in base {
         let (task_runs, task_events, task_decisions) = (runs.get(&id).unwrap_or(&none.0), events.get(&id).unwrap_or(&none.1), decisions.get(&id).unwrap_or(&none.2));
         let outcome = outcome_of(&word);
         let ended_at = outcome.word().and_then(|w| state_ended_at.or_else(|| task_events.iter().filter(|(ew, _)| ew == w).map(|(_, at)| *at).max()));
@@ -190,6 +193,7 @@ pub(crate) fn read(conn: &Connection, org: &str, to: i64) -> rusqlite::Result<En
             waiting_ms: waiting_of(conn, org, &id, task_decisions, task_events)?,
             project,
             first_seen_at,
+            requested_at,
             ended_at,
             outcome,
             model_kind: latest.and_then(|r| r.kind.clone()).unwrap_or(state_kind),
@@ -319,7 +323,7 @@ mod tests {
         assert_eq!(
             rows(&store, i64::MAX),
             [json!({
-                "id": "t_00000001", "project": "scratch-repo", "first_seen_at": T, "ended_at": T + 90 * MIN, "outcome": "merged",
+                "id": "t_00000001", "project": "scratch-repo", "first_seen_at": T, "requested_at": null, "ended_at": T + 90 * MIN, "outcome": "merged",
                 "model_kind": "local", "model": "local-default", "runs": 1, "corrections": 0, "first_run_success": true,
                 "escalation": null, "waiting_ms": null, "tokens_in": 1200, "tokens_out": 340, "tokens_source": "reported"
             })]
@@ -431,7 +435,7 @@ mod tests {
         assert_eq!(
             row(&store, "t_00000050"),
             json!({
-                "id": "t_00000050", "project": "scratch-repo", "first_seen_at": T, "ended_at": null, "outcome": "open",
+                "id": "t_00000050", "project": "scratch-repo", "first_seen_at": T, "requested_at": null, "ended_at": null, "outcome": "open",
                 "model_kind": "cloud", "model": null, "runs": 0, "corrections": 0, "first_run_success": false,
                 "escalation": null, "waiting_ms": null, "tokens_in": null, "tokens_out": null, "tokens_source": "unknown"
             })
@@ -520,6 +524,32 @@ mod tests {
         event(&store, "t_00000067", "merged", T + MIN);
         event(&store, "t_00000067", "answered", T + MIN);
         assert_eq!(row(&store, "t_00000067")["waiting_ms"], Value::Null);
+    }
+
+    /// Fails if `requested_at` is anything but the store's own `engine_tasks.requested_at` (null when it has none), if it is replaced
+    /// by `first_seen_at`, or if any other duration is derived: no field of the row is a start-to-end time.
+    #[test]
+    fn requested_at_is_the_stores_own_and_null_when_it_has_none() {
+        let (_d, store) = open();
+        put(&store, Seed { word: "merged", ended_at: Some(T + 90 * MIN), first_seen: T + 80 * MIN, ..seed("t_00000071") });
+        put(&store, Seed { word: "merged", ended_at: Some(T + 90 * MIN), first_seen: T + 80 * MIN, ..seed("t_00000072") });
+        store.conn().execute("UPDATE engine_tasks SET requested_at = ?1 WHERE id = 't_00000072'", params![T + 5 * MIN]).unwrap();
+        let (none, some) = (row(&store, "t_00000071"), row(&store, "t_00000072"));
+        assert_eq!((&none["requested_at"], &none["first_seen_at"]), (&Value::Null, &json!(T + 80 * MIN)), "no request time: null, never the first sight");
+        assert_eq!((&some["requested_at"], &some["first_seen_at"]), (&json!(T + 5 * MIN), &json!(T + 80 * MIN)));
+        let keys: Vec<&str> = some.as_object().unwrap().keys().map(String::as_str).collect();
+        assert!(!keys.iter().any(|k| k.contains("duration") || k.contains("elapsed")), "{keys:?}");
+    }
+
+    /// Fails if a decision's waiting is counted to a later resolving event of its window instead of the first one.
+    #[test]
+    fn waiting_ends_at_the_first_resolving_event_of_the_decisions_window() {
+        let (_d, store) = open();
+        put(&store, Seed { word: "merged", ended_at: Some(T + 60 * MIN), ..seed("t_00000073") });
+        decision(&store, "t_00000073", "b1-1", "question", T);
+        event(&store, "t_00000073", "answered", T + 3 * MIN);
+        event(&store, "t_00000073", "answered", T + 30 * MIN);
+        assert_eq!(row(&store, "t_00000073")["waiting_ms"], json!(3 * MIN));
     }
 
     /// Fails if a Deny's correction hides a later approval in the first decision's time, or the first decision's wait is invented: the

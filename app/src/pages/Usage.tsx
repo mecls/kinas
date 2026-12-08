@@ -6,6 +6,7 @@ import { asOf, gb, gib, tone, usedPct, WINDOW_LABEL, withStale } from "../usage/
 import * as hostinger from "../usage/hostinger.ts";
 import { asOfOldest, QuotaGauge, quotaDetail, shownUsed, sourcesOf } from "../usage/QuotaGauge.tsx";
 import { CrewSection } from "../usage/CrewSection.tsx";
+import { EngineUsage } from "../usage/EngineUsage.tsx";
 import { UsageChart } from "../usage/UsageChart.tsx";
 import { Card, EmptyState, Gauges, MetricRow, Rows, Section, SectionHeader, Table, TitleRow } from "../ui/index.ts";
 import { failedRead } from "./readFailure.ts";
@@ -26,9 +27,12 @@ export function UsagePage({
   error,
   crew = null,
   crewError = null,
+  active = false,
 }: {
   snapshot: UsageSnapshot | null;
   error: string | null;
+  /** Usage is the page on screen: the Hermes engine's block reads its tasks only then. */
+  active?: boolean;
   crew?: CrewSnapshot | null;
   /** The crew's reading itself failed (crew/useCrew.ts): the Crew section keeps the last one and says so. */
   crewError?: string | null;
@@ -88,6 +92,9 @@ export function UsagePage({
       <MacSection host={snapshot.host} reader={reader("host")} now={snapshot.now} />
 
       {snapshot.linux_host && <HostSection title="Linux machine" host={snapshot.linux_host} now={snapshot.now} section="linux-host" />}
+
+      {/* The Hermes engine (DESIGN.md 1.15, slice 10): its lab and its tokens, each figure with its basis. With the first mate as the engine the page is as it was. */}
+      {crew?.engine != null && <EngineUsage engine={crew.engine} active={active} />}
 
       <CrewSection crew={crew} error={crewError} />
     </div>

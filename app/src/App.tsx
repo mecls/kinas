@@ -953,7 +953,7 @@ export function App() {
             <InboxPage crew={crew} error={crewError} folders={folders} request={inboxRequest} focus={inboxFocus} problem={answerProblem} allowlist={allowlist ?? null} armed={armed} onDisarm={disarm} onAnswer={answer} />
           </section>
           <section className="page" data-page="usage" hidden={page !== "usage"}>
-            <UsagePage snapshot={usage.snapshot} error={usage.error} crew={crew} crewError={crewError} />
+            <UsagePage snapshot={usage.snapshot} error={usage.error} crew={crew} crewError={crewError} active={page === "usage"} />
           </section>
           <section className="page" data-page="factory" hidden={page !== "factory"}>
             <FactoryPage active={page === "factory"} />

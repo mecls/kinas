@@ -172,3 +172,18 @@ describe("the Linux machine's section on Usage (DESIGN 1.14, slice 5.2)", () => 
     expect(usage({ snapshot: snapshot({ host: host("mac-9c2e") }), error: null })).not.toContain('data-section="linux-host"');
   });
 });
+
+describe("the Hermes engine's block on Usage (slice 10; AC-14)", () => {
+  const base = { now: NOW, generated: new Date(NOW).toISOString(), reader: reader("crew"), page: "running", blocked: null, tasks: [], decisions: [], reconcile: [], waiting: 0, overnight_since: NOW, crew_repos: [] };
+  const engine = { name: "hermes", version: "0.23.6", pinned: true, status: "up", login_days_left: 9, observed_at: NOW, checks: [], models: [], health: { ram_used_pct: 50, cpu_pct: 10, gpu: null, model_busy: false }, allowlist: [] };
+  test("with the Hermes engine the block is added after what the page already had", () => {
+    const m = usage({ snapshot: snapshot(), error: null, crew: { ...base, engine } as unknown as CrewSnapshot });
+    expect(m).toContain('data-testid="usage-engine"');
+    expect(m).toContain('data-section="claude"');
+    expect(m).toContain('data-section="host"');
+  });
+  test("with the first mate as the engine the page is exactly as before: no block", () => {
+    expect(usage({ snapshot: snapshot(), error: null, crew: base as unknown as CrewSnapshot })).not.toContain("usage-engine");
+    expect(usage({ snapshot: snapshot(), error: null })).not.toContain("usage-engine");
+  });
+});

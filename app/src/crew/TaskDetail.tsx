@@ -6,7 +6,7 @@ import { Button, ChecksList, PanelBody, PanelFooter, PanelHeader, QuestionCard, 
 import { inboxKey } from "../ui/inboxKeys.ts";
 import { BADGE_OF, lanesOf, localMovedLine, reviewLine, shortCommit, worktreeLine } from "./board.ts";
 import { bareHead, checksOf, detailFailure, detailFor, prDetail, settingsLine, timelineOf, worktreeWord } from "./detail.ts";
-import { FROM_WORKER, engineKey, engineOffer, isEngineQuestion } from "./answerEngine.ts";
+import { FROM_WORKER, engineKeyFor, engineOffer, isEngineQuestion } from "./answerEngine.ts";
 import { ageText, answeredText, copiedText, replyText } from "./inbox.ts";
 import { EnginePanelBody } from "./EngineParts.tsx";
 import { approveOff } from "./engine.ts";
@@ -28,6 +28,8 @@ export function TaskDetail({
   onOpenPane,
   onApprove = () => {},
   onOpenBox = () => {},
+  onDecide = () => {},
+  allowlist = null,
 }: {
   id: string | null;
   hidden: boolean;
@@ -39,6 +41,10 @@ export function TaskDetail({
   onOpenPane: (id: string) => void;
   onApprove?: (task: string, key: string) => void;
   onOpenBox?: (task: string, key: string, kind: "answer" | "deny") => void;
+  /** Retry or Escalate on a held item of the Hermes engine: neither takes words (build spec §22 D6). */
+  onDecide?: (task: string, key: string, kind: "retry" | "escalate") => void;
+  /** The cloud allow-list in force; null while unknown. A held item of another project is not offered Escalate. */
+  allowlist?: readonly string[] | null;
 }) {
   /** The last answer, and the id it was for: null when the mirror never held that task. */
   const [answer, setAnswer] = useState<{ id: string; detail: CrewTaskDetail | null } | null>(null);
@@ -90,17 +96,23 @@ export function TaskDetail({
   // The Hermes engine's ready decision may be off: the engine's facts say why (tests, security, sandbox), and the companion refuses the same again.
   const approveBlocked = decision && shown?.engine ? approveOff(shown.engine) : null;
   // On the Hermes engine the footer offers what the decision is (DESIGN.md 1.15): a question Answer and Deny, a ready one Approve, a held one nothing.
-  const offer = decision && shown?.engine ? engineOffer(decision) : null;
-  const act = (action: "approve" | "answer" | "deny") => {
-    if (!decision || (offer && engineKey(action, offer) === null)) return;
+  const offer = decision && shown?.engine ? engineOffer(decision, allowlist) : null;
+  const act = (action: "approve" | "answer" | "deny" | "retry" | "escalate") => {
+    if (!decision) return;
     if (action === "approve") {
-      if (approveBlocked === null) onApprove(decision.task_id, decision.key);
-    } else onOpenBox(decision.task_id, decision.key, action);
+      if ((offer === null || offer.approve) && approveBlocked === null) onApprove(decision.task_id, decision.key);
+    } else if (action === "retry" || action === "escalate") {
+      if (offer && offer[action]) onDecide(decision.task_id, decision.key, action);
+    } else if (offer === null || offer[action]) {
+      // Deny on a worker's question opens no box; the shell says what to do instead (the Inbox's rule: App.openBox).
+      onOpenBox(decision.task_id, decision.key, action);
+    }
   };
-  // A, R and D while the panel holds focus, as on a focused inbox item (keymap.md).
+  // A, R, D and E while the panel holds focus, as on a focused inbox item (keymap.md).
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (!decision || (e.target instanceof HTMLElement && e.target.closest("textarea, input"))) return;
-    const action = inboxKey(e, { boxOpen: false });
+    const ctx = { boxOpen: false };
+    const action = offer ? engineKeyFor(e, ctx, offer) : inboxKey(e, ctx);
     if (!action) return;
     e.preventDefault();
     act(action);
@@ -265,20 +277,30 @@ export function TaskDetail({
           )}
         </PanelBody>
       )}
-      {decision && (offer === null || offer.approve || offer.answer || offer.deny) && (
+      {decision && (offer === null || offer.approve || offer.answer || offer.deny || offer.retry || offer.escalate) && (
         <PanelFooter>
           {(offer === null || offer.deny) && (
-            <Button kind="text" hint="D" onClick={() => act("deny")}>
+            <Button kind="text" hint="D" data-testid="detail-deny" onClick={() => act("deny")}>
               Deny
             </Button>
           )}
+          {offer?.escalate && (
+            <Button kind="text" hint="E" data-testid="detail-escalate" onClick={() => act("escalate")}>
+              Escalate
+            </Button>
+          )}
+          {offer?.retry && (
+            <Button hint="R" data-testid="detail-retry" onClick={() => act("retry")}>
+              Retry
+            </Button>
+          )}
           {(offer === null || offer.answer) && (
-            <Button hint="R" onClick={() => act("answer")}>
+            <Button hint="R" data-testid="detail-answer" onClick={() => act("answer")}>
               Answer
             </Button>
           )}
           {(offer === null || offer.approve) && (
-            <Button kind="primary" hint="A" disabled={approveBlocked !== null} onClick={() => act("approve")}>
+            <Button kind="primary" hint="A" data-testid="detail-approve" disabled={approveBlocked !== null} onClick={() => act("approve")}>
               Approve
             </Button>
           )}

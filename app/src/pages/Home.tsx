@@ -1,6 +1,6 @@
 import { useEffect, useMemo, type KeyboardEvent } from "react";
 import type { CrewDecision, CrewSnapshot, ProjectRow, UsageSnapshot } from "../api.ts";
-import { FROM_WORKER, engineKey, engineOffer, isEngineQuestion } from "../crew/answerEngine.ts";
+import { FROM_WORKER, engineKeyFor, engineOffer, isEngineQuestion } from "../crew/answerEngine.ts";
 import { ageText, answeredText, copiedText, heldLine, replyText, titleOf } from "../crew/inbox.ts";
 import { useCleared } from "../crew/useCleared.ts";
 import { seatFolders, shownFolders } from "../shell/folders.ts";
@@ -38,6 +38,8 @@ export function HomePage({
   onSelectTask = () => {},
   onApprove = () => {},
   onOpenBox = () => {},
+  onDecide = () => {},
+  allowlist = null,
 }: {
   /** App's one usage snapshot (usage/useUsageSnapshot.ts), shared with the Usage page. */
   usage: UsageSnapshot | null;
@@ -60,6 +62,10 @@ export function HomePage({
   onSelectTask?: (id: string) => void;
   onApprove?: (task: string, key: string) => void;
   onOpenBox?: (task: string, key: string, kind: "answer" | "deny") => void;
+  /** Retry or Escalate on a held item of the Hermes engine (build spec §22 D6): neither takes words. */
+  onDecide?: (task: string, key: string, kind: "retry" | "escalate") => void;
+  /** The cloud allow-list in force; null while unknown. A held item of another project is not offered Escalate. */
+  allowlist?: readonly string[] | null;
 }) {
   // Seated over every folder, then only the shown ones (folder views, 2026-09-23): a hidden folder is off Home too.
   const seated = seatFolders(projects);
@@ -169,7 +175,7 @@ export function HomePage({
         ) : (
           <ul className="ui-inbox inbox-list">
             {waiting.slice(0, WAITING_SHOWN).map((d) => (
-              <Waiting key={`${d.task_id}\u0000${d.key}`} d={d} folders={seated} now={crew!.now} engine={crew!.engine != null} onApprove={onApprove} onOpenBox={onOpenBox} />
+              <Waiting key={`${d.task_id}\u0000${d.key}`} d={d} folders={seated} now={crew!.now} engine={crew!.engine != null} allowlist={allowlist} onApprove={onApprove} onOpenBox={onOpenBox} onDecide={onDecide} />
             ))}
           </ul>
         )}
@@ -188,25 +194,30 @@ function Waiting({
   folders,
   now,
   engine = false,
+  allowlist = null,
   onApprove,
   onOpenBox,
+  onDecide,
 }: {
   d: CrewDecision;
   folders: readonly ReturnType<typeof seatFolders>[number][];
   now: number;
   /** The Hermes engine (DESIGN.md 1.15): the item offers what it is, and a worker's question says so. */
   engine?: boolean;
+  allowlist?: readonly string[] | null;
   onApprove: (task: string, key: string) => void;
   onOpenBox: (task: string, key: string, kind: "answer" | "deny") => void;
+  onDecide: (task: string, key: string, kind: "retry" | "escalate") => void;
 }) {
-  const offer = engine ? engineOffer(d) : undefined;
+  const offer = engine ? engineOffer(d, allowlist) : undefined;
   const folder = d.repo ? folders.find((f) => !f.removed && f.repo === d.repo) : undefined;
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    const pressed = inboxKey(e, { boxOpen: false, answered: d.answered !== null });
-    const action = offer ? engineKey(pressed, offer) : pressed;
+    const ctx = { boxOpen: false, answered: d.answered !== null };
+    const action = offer ? engineKeyFor(e, ctx, offer) : inboxKey(e, ctx);
     if (!action) return;
     e.preventDefault();
     if (action === "approve") onApprove(d.task_id, d.key);
+    else if (action === "retry" || action === "escalate") onDecide(d.task_id, d.key, action);
     else onOpenBox(d.task_id, d.key, action);
   };
   return (
@@ -226,6 +237,8 @@ function Waiting({
         onApprove={() => onApprove(d.task_id, d.key)}
         onAnswer={() => onOpenBox(d.task_id, d.key, "answer")}
         onDeny={() => onOpenBox(d.task_id, d.key, "deny")}
+        onRetry={() => onDecide(d.task_id, d.key, "retry")}
+        onEscalate={() => onDecide(d.task_id, d.key, "escalate")}
       />
     </li>
   );

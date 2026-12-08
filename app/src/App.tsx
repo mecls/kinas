@@ -8,6 +8,9 @@ import {
   NOT_SENT,
   crewErrorCode,
   answerEngine,
+  crewDenyEngine,
+  crewEscalateEngine,
+  crewRetryEngine,
   crewErrorOf,
   decideCrew,
   focusCrewPane,
@@ -55,10 +58,11 @@ import type { Notice } from "./shell/notice.ts";
 import { Sidebar } from "./shell/Sidebar.tsx";
 import { CrewPage } from "./pages/Crew.tsx";
 import { HomePage } from "./pages/Home.tsx";
-import { InboxPage, type AnswerKind, type InboxBox } from "./pages/Inbox.tsx";
+import { InboxPage, type InboxBox, type InboxSend } from "./pages/Inbox.tsx";
 import { TaskDetail } from "./crew/TaskDetail.tsx";
 import { taskHidden } from "./crew/detail.ts";
 import { answerFailure, answerNotice, answerWords, denyAction, denyOnEngine, nextAnswerId, recordTry, type AnswerTries } from "./crew/answerEngine.ts";
+import { actionFailure, actionNotice, nextActionId, recordActionTry, type EngineVerb } from "./crew/engineActions.ts";
 import { decideDone, decideNotice } from "./crew/engine.ts";
 import { ALLOW_REPLY_MS, type AllowReply, effectiveAllowlist, replyFrom, settleReply } from "./crew/allowlist.ts";
 import { type Draft, EMPTY_DRAFT, emptyLine, projectsToOffer } from "./crew/newTask.ts";
@@ -622,7 +626,7 @@ export function App() {
   // machine (slice 6.2), Rust delivers it as a note: the notice says what became of it, and the page stays. Resolves
   // whether the box is done with: the line copied, or the note's question answered or no longer waiting.
   const answer = useCallback(
-    async (task: string, key: string, kind: AnswerKind, text: string): Promise<boolean> => {
+    async (task: string, key: string, kind: InboxSend, text: string): Promise<boolean> => {
       // The captain's Approve on the Hermes engine (PRD §3.4, ADR 0036): one typed request to the engine's companion, which merges only the commit
       // that was tested and says in its own sentence why not. Everything else about an answer is still Firstmate's.
       if (kind === "approve" && crew?.engine != null) {
@@ -638,11 +642,41 @@ export function App() {
           reloadCrew();
         }
       }
-      // A worker's question, answered on the Hermes engine (build spec §20 D2): the words go to the engine's companion under a request id that
-      // lives as long as the try (newTask.ts), and the companion's own sentence says what became of them. Deny is not built there yet.
-      if (crew?.engine != null && kind === "deny") {
-        say(denyOnEngine());
-        return false;
+      // Deny, Retry and Escalate on the Hermes engine (build spec §22 D2, D6): one typed request to the engine's companion under a request id that
+      // lives as long as the try, and the companion's own sentence says what became of it. Deny carries the captain's note; the other two carry no
+      // words. Deny on a worker's question opens no box: "no" is an answer, so the captain says what the worker should do instead.
+      if (crew?.engine != null && (kind === "deny" || kind === "retry" || kind === "escalate")) {
+        if (kind === "deny" && denyAction(true, key) === "notice") {
+          say(denyOnEngine());
+          return false;
+        }
+        let words = "";
+        if (kind === "deny") {
+          const checked = answerWords(text);
+          if (!checked.on || checked.words === null) return false;
+          words = checked.words;
+        }
+        const verb: EngineVerb = kind;
+        const memo = nextActionId(answerTries.current, verb, task, key, words);
+        // Until the companion answers, the try is as good as a failed one: the same press reuses this id.
+        answerTries.current = recordActionTry(answerTries.current, verb, task, key, memo, "door-failed");
+        setAnswerProblem(null);
+        const problem = (line: string) => setAnswerProblem((p) => ({ task, key, line, seq: (p?.seq ?? 0) + 1 }));
+        try {
+          const decided = verb === "deny" ? await crewDenyEngine(task, key, words, memo.id) : verb === "retry" ? await crewRetryEngine(task, key, memo.id) : await crewEscalateEngine(task, key, memo.id);
+          answerTries.current = recordActionTry(answerTries.current, verb, task, key, memo, "answered");
+          const n = actionNotice(verb, decided);
+          say(n.text, n.error ? "error" : undefined);
+          if (n.problem !== null) problem(n.problem);
+          return n.close;
+        } catch (e) {
+          const line = actionFailure(verb, crewErrorCode(e), crewErrorOf(e));
+          say(line, "error");
+          problem(line);
+          return false;
+        } finally {
+          reloadCrew();
+        }
       }
       if (crew?.engine != null && kind === "answer") {
         const checked = answerWords(text);
@@ -669,6 +703,8 @@ export function App() {
         }
       }
       try {
+        // Retry and Escalate are the Hermes engine's alone; they are handled above, so this is the first mate's three.
+        if (kind === "retry" || kind === "escalate") return false;
         const result = await answerCrew(task, key, kind, text);
         if (result.sent) {
           const n = sentNotice(result.sent);
@@ -710,8 +746,8 @@ export function App() {
   );
   const openBox = useCallback(
     (task: string, key: string, kind: InboxBox["kind"]) => {
-      // Deny on the Hermes engine opens no box: it says it is not built, wherever it was pressed (the task panel, Home).
-      if (denyAction(crewRef.current?.engine != null) === "notice" && kind === "deny") {
+      // Deny on a worker's question opens no box: it says what to do instead, wherever it was pressed (the task panel, Home).
+      if (kind === "deny" && denyAction(crewRef.current?.engine != null, key) === "notice") {
         say(denyOnEngine());
         return;
       }
@@ -861,6 +897,8 @@ export function App() {
               onSelectTask={openTask}
               onApprove={(task, key) => void answer(task, key, "approve", "")}
               onOpenBox={openBox}
+              onDecide={(task, key, kind) => void answer(task, key, kind, "")}
+              allowlist={allowlist ?? null}
             />
           </section>
           <section className="page" data-page="crew" hidden={page !== "crew"}>
@@ -880,7 +918,7 @@ export function App() {
             />
           </section>
           <section className="page" data-page="inbox" hidden={page !== "inbox"}>
-            <InboxPage crew={crew} error={crewError} folders={folders} request={inboxRequest} focus={inboxFocus} problem={answerProblem} onAnswer={answer} />
+            <InboxPage crew={crew} error={crewError} folders={folders} request={inboxRequest} focus={inboxFocus} problem={answerProblem} allowlist={allowlist ?? null} onAnswer={answer} />
           </section>
           <section className="page" data-page="usage" hidden={page !== "usage"}>
             <UsagePage snapshot={usage.snapshot} error={usage.error} crew={crew} crewError={crewError} />
@@ -943,6 +981,8 @@ export function App() {
             onOpenPane={(id) => void openPane(id)}
             onApprove={(task, key) => void answer(task, key, "approve", "")}
             onOpenBox={openBox}
+            onDecide={(task, key, kind) => void answer(task, key, kind, "")}
+            allowlist={allowlist ?? null}
           />
         </aside>
       </div>

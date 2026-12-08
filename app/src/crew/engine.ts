@@ -92,13 +92,31 @@ const WHY: Record<string, string> = {
   "local-failed": "the local model could not finish it",
   "too-large": "the task was too large for the local model",
   "model-unavailable": "the local model was unavailable",
-  captain: "you asked",
 };
 
-/** Every escalation is visible, with its reason or the word unknown (PRD rule 7). */
+/**
+ * Every escalation is visible, with its reason or the word unknown (PRD rule 7). A reason this Kinas has no words for is unknown too, and never
+ * shown raw. The captain's own press is said as theirs: "sent to a cloud model by you".
+ */
 export function escalationText(e: EngineTaskView): string | null {
   if (e.escalation === null) return null;
-  return `sent to a cloud model: ${e.escalation.reason === null ? "reason unknown" : (WHY[e.escalation.reason] ?? "reason unknown")}`;
+  const reason = e.escalation.reason;
+  if (reason === "captain") return "sent to a cloud model by you";
+  return `sent to a cloud model: ${reason === null ? "reason unknown" : (WHY[reason] ?? "reason unknown")}`;
+}
+
+/** The longest note the companion keeps of Hermes's advisory review. */
+const ADVISORY_NOTE_MAX = 600;
+const ADVISORY_WORD: Record<string, string> = { consistent: "consistent", concerns: "has concerns", pending: "waiting" };
+
+/**
+ * Hermes's advisory review, as the panel says it (build spec §22 D7; PRD rule 4, AC-4): always labelled advisory, its word and its note. Null when
+ * there is no review, and then nothing is drawn. Nothing here feeds `approveOff`: the review never turns Approve on or off.
+ */
+export function advisoryView(e: EngineTaskView): { line: string; note: string | null } | null {
+  if (e.advisory === "none") return null;
+  const note = e.advisory_note?.trim().slice(0, ADVISORY_NOTE_MAX).trim() ?? "";
+  return { line: `Hermes (advisory): ${ADVISORY_WORD[e.advisory] ?? "unknown"}`, note: note === "" ? null : note };
 }
 
 const count = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));

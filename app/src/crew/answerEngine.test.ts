@@ -6,7 +6,7 @@ import {
   answerWords,
   denyAction,
   denyOnEngine,
-  engineKey,
+  engineKeyFor,
   engineOffer,
   isEngineQuestion,
   nextAnswerId,
@@ -18,8 +18,11 @@ import { MAX_WORDS_BYTES } from "./newTask.ts";
 // Slice 8 of "the crew becomes Hermes and Pi" (build spec §20 D1 and D2): answering a worker's question on the Hermes engine.
 
 const question = { verb: "blocked", key: "b4-1796590000" };
-const held = { verb: "captain-hold", key: "b4-1796590000" };
-const ready = { verb: "ready", key: `ready-${"a".repeat(40)}` };
+const held = { verb: "captain-hold", key: "b4-1796590000", repo: "example-project" };
+const parked = { verb: "captain-hold", key: "l7-1796590000", repo: "example-project" };
+const ready = { verb: "needs-decision", key: `ready-${"a".repeat(40)}` };
+const NONE = { approve: false, answer: false, deny: false, retry: false, escalate: false };
+const ON_LIST = ["example-project", "other-project"];
 
 describe("what the Inbox offers on the Hermes engine", () => {
   test("a worker's question is an answerable question: verb blocked, key b<run>-<seconds>", () => {
@@ -38,17 +41,41 @@ describe("what the Inbox offers on the Hermes engine", () => {
     expect(isEngineQuestion({ verb: "blocked", key: "b1-1234567890123" })).toBe(false);
     expect(isEngineQuestion({ verb: "captain-hold", key: "b4-1796590000" })).toBe(false);
   });
-  test("a question offers Answer and Deny (Deny only says it is not built), never Approve", () => {
-    expect(engineOffer(question)).toEqual({ approve: false, answer: true, deny: true });
+  test("a question offers Answer and Deny (Deny only says what to do instead), never Approve, Retry or Escalate", () => {
+    expect(engineOffer(question, ON_LIST)).toEqual({ ...NONE, answer: true, deny: true });
   });
-  test("a held item offers nothing: it shows its one line", () => {
-    expect(engineOffer(held)).toEqual({ approve: false, answer: false, deny: false });
+  test("a held item (key b) offers Retry, and Escalate only when its project is on the cloud allow-list", () => {
+    expect(engineOffer(held, ON_LIST)).toEqual({ ...NONE, retry: true, escalate: true });
+    expect(engineOffer(held, ["other-project"])).toEqual({ ...NONE, retry: true });
+    expect(engineOffer(held, [])).toEqual({ ...NONE, retry: true });
   });
-  test("a ready-to-merge item offers Approve only", () => {
-    expect(engineOffer(ready)).toEqual({ approve: true, answer: false, deny: false });
+  test("a list the Mac has not read, or an item with no project, hides Escalate: the Mac only hides, the companion refuses too", () => {
+    expect(engineOffer(held)).toEqual({ ...NONE, retry: true });
+    expect(engineOffer(held, null)).toEqual({ ...NONE, retry: true });
+    expect(engineOffer({ verb: "captain-hold", key: held.key, repo: null }, ON_LIST)).toEqual({ ...NONE, retry: true });
+    expect(engineOffer({ verb: "captain-hold", key: held.key }, ON_LIST)).toEqual({ ...NONE, retry: true });
+  });
+  test("the project is matched whole: a prefix or another case is not on the list", () => {
+    expect(engineOffer({ ...held, repo: "example" }, ON_LIST).escalate).toBe(false);
+    expect(engineOffer({ ...held, repo: "Example-Project" }, ON_LIST).escalate).toBe(false);
+  });
+  test("a card Hermes parked (key l) offers nothing: neither Retry nor Escalate can act on it", () => {
+    expect(engineOffer(parked, ON_LIST)).toEqual(NONE);
+  });
+  test("a held item of any other key shape offers nothing", () => {
+    expect(engineOffer({ verb: "captain-hold", key: "whatever", repo: "example-project" }, ON_LIST)).toEqual(NONE);
+    expect(engineOffer({ verb: "captain-hold", key: "b4-", repo: "example-project" }, ON_LIST)).toEqual(NONE);
+    expect(engineOffer({ verb: "captain-hold", key: "xb4-1796590000", repo: "example-project" }, ON_LIST)).toEqual(NONE);
+  });
+  test("a ready-to-merge item offers Approve and Deny, never Retry or Escalate", () => {
+    expect(engineOffer(ready, ON_LIST)).toEqual({ ...NONE, approve: true, deny: true });
+    expect(engineOffer({ ...ready, repo: "example-project" }, ON_LIST).escalate).toBe(false);
+  });
+  test("a ready-looking key on a held item is not a ready item", () => {
+    expect(engineOffer({ verb: "captain-hold", key: ready.key, repo: "example-project" }, ON_LIST)).toEqual(NONE);
   });
   test("a decision of any other shape offers nothing: the companion could only refuse it", () => {
-    expect(engineOffer({ verb: "blocked", key: "whatever" })).toEqual({ approve: false, answer: false, deny: false });
+    expect(engineOffer({ verb: "blocked", key: "whatever" })).toEqual(NONE);
   });
   test("every question is labelled From the worker, and nothing says Hermes answered", () => {
     expect(FROM_WORKER).toBe("From the worker");
@@ -188,31 +215,70 @@ describe("a door failure", () => {
 });
 
 describe("Deny on the Hermes engine", () => {
-  test("it says it arrives with corrections and opens no box", () => {
-    expect(denyOnEngine()).toBe("Deny arrives with corrections: for now, answer the question or leave it");
+  test("on a worker's question it says to answer in words and opens no box", () => {
+    expect(denyOnEngine()).toBe("Answer in words: say what the worker should do instead");
   });
-  test("on the Hermes engine Deny is a notice; on Firstmate it is the box it always was", () => {
-    expect(denyAction(true)).toBe("notice");
-    expect(denyAction(false)).toBe("box");
+  test("on a ready item Deny is the note box; on a question a notice; on Firstmate always the box it was", () => {
+    expect(denyAction(true, ready.key)).toBe("box");
+    expect(denyAction(true, question.key)).toBe("notice");
+    expect(denyAction(true, held.key)).toBe("notice");
+    expect(denyAction(false, question.key)).toBe("box");
+    expect(denyAction(false, ready.key)).toBe("box");
+  });
+  test("a key that only looks like a ready key is not one", () => {
+    expect(denyAction(true, `ready-${"a".repeat(39)}`)).toBe("notice");
+    expect(denyAction(true, `ready-${"A".repeat(40)}`)).toBe("notice");
+    expect(denyAction(true, `xready-${"a".repeat(40)}`)).toBe("notice");
   });
 });
 
-describe("the keys A, R and D on the Hermes engine follow what the item offers", () => {
-  test("a question: R and D act, A does nothing", () => {
-    const o = engineOffer(question);
-    expect(engineKey("approve", o)).toBeNull();
-    expect(engineKey("answer", o)).toBe("answer");
-    expect(engineKey("deny", o)).toBe("deny");
+describe("the keys A, R, D and E on the Hermes engine follow what the item offers", () => {
+  const press = (key: string, offer: ReturnType<typeof engineOffer>, ctx: { boxOpen?: boolean; answered?: boolean } = {}, mods: Partial<{ metaKey: boolean; ctrlKey: boolean; altKey: boolean }> = {}) =>
+    engineKeyFor({ key, metaKey: false, ctrlKey: false, altKey: false, ...mods }, { boxOpen: false, ...ctx }, offer);
+  test("a question: R and D act, A and E do nothing", () => {
+    const o = engineOffer(question, ON_LIST);
+    expect(press("a", o)).toBeNull();
+    expect(press("r", o)).toBe("answer");
+    expect(press("d", o)).toBe("deny");
+    expect(press("e", o)).toBeNull();
   });
-  test("a ready item: A acts, R and D do nothing", () => {
-    const o = engineOffer(ready);
-    expect(engineKey("approve", o)).toBe("approve");
-    expect(engineKey("answer", o)).toBeNull();
-    expect(engineKey("deny", o)).toBeNull();
+  test("a ready item: A and D act, R and E do nothing", () => {
+    const o = engineOffer(ready, ON_LIST);
+    expect(press("a", o)).toBe("approve");
+    expect(press("d", o)).toBe("deny");
+    expect(press("r", o)).toBeNull();
+    expect(press("e", o)).toBeNull();
   });
-  test("a held item: nothing acts; no key at all is no action", () => {
-    const o = engineOffer(held);
-    for (const a of ["approve", "answer", "deny"] as const) expect(engineKey(a, o)).toBeNull();
-    expect(engineKey(null, engineOffer(question))).toBeNull();
+  test("a held item on the allow-list: R retries and E escalates; A and D do nothing", () => {
+    const o = engineOffer(held, ON_LIST);
+    expect(press("r", o)).toBe("retry");
+    expect(press("R", o)).toBe("retry");
+    expect(press("e", o)).toBe("escalate");
+    expect(press("E", o)).toBe("escalate");
+    expect(press("a", o)).toBeNull();
+    expect(press("d", o)).toBeNull();
+  });
+  test("a held item off the allow-list: E does nothing, R still retries", () => {
+    const o = engineOffer(held, []);
+    expect(press("e", o)).toBeNull();
+    expect(press("r", o)).toBe("retry");
+  });
+  test("a parked card: no key acts", () => {
+    const o = engineOffer(parked, ON_LIST);
+    for (const k of ["a", "r", "d", "e"]) expect(press(k, o)).toBeNull();
+  });
+  test("no key acts while the item's box is open (the letters are the words), on an answered item, or with a modifier", () => {
+    const o = engineOffer(held, ON_LIST);
+    expect(press("r", o, { boxOpen: true })).toBeNull();
+    expect(press("e", o, { boxOpen: true })).toBeNull();
+    expect(press("e", o, { answered: true })).toBeNull();
+    for (const mod of ["metaKey", "ctrlKey", "altKey"] as const) {
+      expect(press("e", o, {}, { [mod]: true })).toBeNull();
+      expect(press("r", o, {}, { [mod]: true })).toBeNull();
+    }
+  });
+  test("other keys are nothing", () => {
+    const o = engineOffer(held, ON_LIST);
+    for (const k of ["x", "Enter", "Escape", "Tab", " "]) expect(press(k, o)).toBeNull();
   });
 });

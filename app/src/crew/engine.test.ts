@@ -1,12 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import type { CrewTask, EngineHeaderView, EngineTaskView } from "../api.ts";
-import { approveOff, correctionsText, decideDone, decideNotice, escalationText, FEED_MAX, feedLabel, feedTime, hermesLine, mergeFeed, kindTag, ordinal, securityTag, testsTag, tokensText, waitText, WARN_DAYS } from "./engine.ts";
+import { advisoryView, approveOff, correctionsText, decideDone, decideNotice, escalationText, FEED_MAX, feedLabel, feedTime, hermesLine, mergeFeed, kindTag, ordinal, securityTag, testsTag, tokensText, waitText, WARN_DAYS } from "./engine.ts";
 
 // The Crew page's rules for the Hermes engine (DESIGN.md 1.15, PRD rules 3, 4, 7, 8, 9). The lab sends the word; these only say it.
 
 const view = (over: Partial<EngineTaskView> = {}): EngineTaskView => ({
   lab_word: "working", lane: "pi-local", model_kind: "local", queue_position: null, wait_estimate_s: null, tests: { state: "unknown", passed: null, failed: null },
-  security: { state: "unknown", findings: null }, advisory: "none", corrections: 0, escalation: null, tokens: { in: null, out: null, source: "unknown" },
+  security: { state: "unknown", findings: null }, advisory: "none", advisory_note: null, corrections: 0, escalation: null, tokens: { in: null, out: null, source: "unknown" },
   last_activity_at: null, model: null, harness: null, sandbox: null, worktree: null, activity: null, run_status: null, ...over,
 });
 
@@ -80,10 +80,17 @@ describe("the rest of a worker's facts", () => {
   });
   test("an escalation says why, in words, and unknown when it is not known (PRD rule 7)", () => {
     expect(escalationText(view({ escalation: { reason: "corrections-limit", at: 1 } }))).toBe("sent to a cloud model: the correction limit was reached");
+    expect(escalationText(view({ escalation: { reason: "too-large", at: 1 } }))).toBe("sent to a cloud model: the task was too large for the local model");
+    expect(escalationText(view({ escalation: { reason: "captain", at: 1 } }))).toBe("sent to a cloud model by you");
     expect(escalationText(view({ escalation: { reason: "local-failed", at: 1 } }))).toBe("sent to a cloud model: the local model could not finish it");
-    expect(escalationText(view({ escalation: { reason: "captain", at: 1 } }))).toBe("sent to a cloud model: you asked");
+    expect(escalationText(view({ escalation: { reason: "model-unavailable", at: 1 } }))).toBe("sent to a cloud model: the local model was unavailable");
     expect(escalationText(view({ escalation: { reason: null, at: 1 } }))).toBe("sent to a cloud model: reason unknown");
     expect(escalationText(view())).toBeNull();
+  });
+  test("a reason this Kinas has no words for is shown as unknown, never guessed or shown raw", () => {
+    const text = escalationText(view({ escalation: { reason: "something-new", at: 1 } }));
+    expect(text).toBe("sent to a cloud model: reason unknown");
+    expect(text).not.toContain("something-new");
   });
   test("tokens say whether they were reported or estimated (PRD rule 16)", () => {
     expect(tokensText(view({ tokens: { in: 18000, out: 2100, source: "reported" } }))).toBe("18.0k in · 2.1k out · reported");
@@ -179,4 +186,47 @@ describe("what the Mac says of an Approve on the Hermes engine (Slice 6)", () =>
   test("a refusal that arrives with no sentence is still said, never blank", () => {
     expect(decideNotice({ outcome: "refused", reason: "blocked", why: null })).toEqual({ text: "Not merged", error: true });
   });
+});
+
+describe("Hermes's advisory review (build spec §22 D7)", () => {
+  test("none says nothing at all", () => {
+    expect(advisoryView(view({ advisory: "none" }))).toBeNull();
+    expect(advisoryView(view({ advisory: "none", advisory_note: "ignored: there is no review" }))).toBeNull();
+  });
+  test("each word reads as advisory, in the words of the panel", () => {
+    expect(advisoryView(view({ advisory: "consistent" }))?.line).toBe("Hermes (advisory): consistent");
+    expect(advisoryView(view({ advisory: "concerns" }))?.line).toBe("Hermes (advisory): has concerns");
+    expect(advisoryView(view({ advisory: "pending" }))?.line).toBe("Hermes (advisory): waiting");
+  });
+  test("the note is its own field, trimmed; a blank or missing note is null", () => {
+    expect(advisoryView(view({ advisory: "concerns", advisory_note: "  The report names no test for the change.\n" }))?.note).toBe("The report names no test for the change.");
+    expect(advisoryView(view({ advisory: "consistent", advisory_note: "   " }))?.note).toBeNull();
+    expect(advisoryView(view({ advisory: "consistent", advisory_note: null }))?.note).toBeNull();
+  });
+  test("a note longer than the companion's 600 characters is cut at 600", () => {
+    expect(advisoryView(view({ advisory: "concerns", advisory_note: "x".repeat(900) }))?.note?.length).toBe(600);
+  });
+  test("a word this Kinas does not know is shown as unknown, not as nothing", () => {
+    expect(advisoryView(view({ advisory: "maybe" }))?.line).toBe("Hermes (advisory): unknown");
+  });
+});
+
+describe("the advisory never decides whether Approve is on (AC-4)", () => {
+  const states = [
+    { tests: { state: "passed", passed: 3, failed: 0 }, security: { state: "passed", findings: 0 }, sandbox: "bwrap" },
+    { tests: { state: "failed", passed: 1, failed: 1 }, security: { state: "passed", findings: 0 }, sandbox: "bwrap" },
+    { tests: { state: "not-run", passed: null, failed: null }, security: { state: "unknown", findings: null }, sandbox: null },
+    { tests: { state: "passed", passed: 3, failed: 0 }, security: { state: "failed", findings: 2 }, sandbox: "bwrap" },
+    { tests: { state: "passed", passed: 3, failed: 0 }, security: { state: "passed", findings: 0 }, sandbox: "unknown" },
+  ];
+  for (const [i, base] of states.entries()) {
+    test(`state ${i}: Approve is on or off the same under every advisory word and note`, () => {
+      const expected = approveOff(view({ ...base, advisory: "none" }));
+      for (const advisory of ["none", "pending", "consistent", "concerns", "maybe"]) {
+        for (const advisory_note of [null, "all fine", "The report does not match the request."]) {
+          expect(approveOff(view({ ...base, advisory, advisory_note }))).toBe(expected);
+        }
+      }
+    });
+  }
 });

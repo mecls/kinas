@@ -5,3 +5,9 @@ export const submitArgs = (project: string, words: string, requestId: string) =>
 export const allowlistArgs = (project: string, on: boolean) => ({ project, on });
 /** `crew_answer_engine`: a worker's question answered, with the id that makes a resend one answer. */
 export const answerEngineArgs = (task: string, key: string, words: string, requestId: string) => ({ task, key, words, requestId });
+/** `crew_deny_engine`: a ready item sent back with the captain's note, with the id that makes a resend one correction. */
+export const denyEngineArgs = (task: string, key: string, words: string, requestId: string) => ({ task, key, words, requestId });
+/** `crew_retry_engine`: a held card tried again. No words. */
+export const retryEngineArgs = (task: string, key: string, requestId: string) => ({ task, key, requestId });
+/** `crew_escalate_engine`: a held card sent to a cloud model. No words. */
+export const escalateEngineArgs = (task: string, key: string, requestId: string) => ({ task, key, requestId });

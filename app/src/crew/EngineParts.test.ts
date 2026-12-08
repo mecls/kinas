@@ -8,7 +8,7 @@ import { EngineCardLines, EnginePanelBody, HermesCard, WorkerFeed } from "./Engi
 
 const view = (over: Partial<EngineTaskView> = {}): EngineTaskView => ({
   lab_word: "working", lane: "pi-local", model_kind: "local", queue_position: null, wait_estimate_s: null, tests: { state: "unknown", passed: null, failed: null },
-  security: { state: "unknown", findings: null }, advisory: "none", corrections: 0, escalation: null, tokens: { in: null, out: null, source: "unknown" },
+  security: { state: "unknown", findings: null }, advisory: "none", advisory_note: null, corrections: 0, escalation: null, tokens: { in: null, out: null, source: "unknown" },
   last_activity_at: null, model: "local-default", harness: "pi 0.85.1", sandbox: "bwrap", worktree: null, activity: null, run_status: null, ...over,
 });
 const task = (e: EngineTaskView, word: CrewTask["word"] = "working") => ({ id: "t_0a1b2c3d", word, engine: e }) as unknown as CrewTask;
@@ -59,10 +59,64 @@ describe("the worker panel", () => {
   test("a failed security check turns Approve off and says so", () => {
     expect(panel(view({ tests: { state: "passed", passed: 12, failed: 0 }, security: { state: "failed", findings: 1 } }))).toContain("A security check failed.");
   });
-  test("Hermes's review is always labelled advisory", () => {
+  test("Hermes's review is always labelled advisory, with its word", () => {
     expect(panel(view({ advisory: "consistent" }))).toContain("Hermes (advisory): consistent");
     expect(panel(view({ advisory: "concerns" }))).toContain("Hermes (advisory): has concerns");
-    expect(panel(view({ advisory: "none" }))).toContain("Hermes has not reviewed yet.");
+    expect(panel(view({ advisory: "pending" }))).toContain("Hermes (advisory): waiting");
+    for (const advisory of ["consistent", "concerns", "pending"]) {
+      const m = panel(view({ advisory }));
+      expect(m).toContain("Hermes&#x27;s advisory review");
+      expect(m).toContain('data-testid="engine-advisory"');
+      expect(m).toContain("Advisory only: it never changes whether you can approve.");
+    }
+  });
+  test("with no review the panel says nothing of it: no heading, no word, no note", () => {
+    const m = panel(view({ advisory: "none", advisory_note: "a stray note" }));
+    expect(m).not.toContain("advisory");
+    expect(m).not.toContain("Advisory");
+    expect(m).not.toContain("engine-advisory");
+    expect(m).not.toContain("a stray note");
+    expect(m).not.toContain("Hermes has not reviewed yet");
+  });
+  test("the note is drawn as text under the word, in its own line", () => {
+    const m = panel(view({ advisory: "concerns", advisory_note: "The report names no test <b>for</b> the change." }));
+    expect(m).toContain('data-testid="engine-advisory-note"');
+    expect(m).toContain("The report names no test &lt;b&gt;for&lt;/b&gt; the change.");
+    expect(m).not.toContain("<b>for</b>");
+    expect(m.indexOf("Hermes (advisory): has concerns")).toBeLessThan(m.indexOf("The report names no test"));
+  });
+  test("a review with no note draws no note line", () => {
+    expect(panel(view({ advisory: "consistent", advisory_note: null }))).not.toContain("engine-advisory-note");
+  });
+  test("the advisory is never styled as a gate: no tone, no button, away from Approve's reason", () => {
+    const m = panel(view({ advisory: "concerns", advisory_note: "Worth a look.", tests: { state: "not-run", passed: null, failed: null } }));
+    const at = m.indexOf('data-testid="engine-advisory"');
+    const para = m.slice(m.lastIndexOf("<p", at), m.indexOf("</p>", at));
+    expect(para).not.toContain("data-tone");
+    expect(m).not.toContain("<button");
+    expect(m.indexOf("engine-advisory-note")).toBeLessThan(m.indexOf("engine-approve-off"));
+    // the advisory comes before the tests and the checks, so it never sits beside Approve
+    expect(at).toBeLessThan(m.indexOf('data-testid="engine-tests"'));
+  });
+  test("Approve's reason is the same under every advisory word (AC-4)", () => {
+    const base = { tests: { state: "not-run", passed: null, failed: null } } as Partial<EngineTaskView>;
+    const reason = (advisory: string) => /Approve is off: [^<]*/.exec(panel(view({ ...base, advisory, advisory_note: "x" })))?.[0] ?? null;
+    expect(reason("none")).toBe("Approve is off: The tests were not run.");
+    for (const advisory of ["pending", "consistent", "concerns"]) expect(reason(advisory)).toBe(reason("none"));
+    const ok = { tests: { state: "passed", passed: 3, failed: 0 }, security: { state: "passed", findings: 0 } } as Partial<EngineTaskView>;
+    for (const advisory of ["none", "pending", "consistent", "concerns"]) expect(panel(view({ ...ok, advisory, advisory_note: "x" }))).not.toContain("Approve is off");
+  });
+  test("the corrections are said in words, on their own line", () => {
+    expect(panel(view({ corrections: 2 }))).toContain('data-testid="engine-corrections">2 corrections<');
+    expect(panel(view({ corrections: 1 }))).toContain('data-testid="engine-corrections">1 correction<');
+    expect(panel(view({ corrections: 0 }))).toContain('data-testid="engine-corrections">no corrections<');
+  });
+  test("an escalation is on its own line with its reason, as the PRD's rule 7 asks; none draws no line", () => {
+    expect(panel(view({ escalation: { reason: "corrections-limit", at: 1 } }))).toContain('data-testid="engine-escalation">sent to a cloud model: the correction limit was reached<');
+    expect(panel(view({ escalation: { reason: "too-large", at: 1 } }))).toContain("sent to a cloud model: the task was too large for the local model");
+    expect(panel(view({ escalation: { reason: "captain", at: 1 } }))).toContain('data-testid="engine-escalation">sent to a cloud model by you<');
+    expect(panel(view({ escalation: { reason: null, at: 1 } }))).toContain("sent to a cloud model: reason unknown");
+    expect(panel(view())).not.toContain("engine-escalation");
   });
   test("what the lab could not say reads unknown, never blank or zero", () => {
     const m = panel(view({ model: null, harness: null, sandbox: null, activity: null }));
@@ -70,6 +124,7 @@ describe("the worker panel", () => {
     expect(m).toContain("tokens unknown");
   });
   test("tokens say reported or estimated", () => expect(panel(view({ tokens: { in: 18000, out: 2100, source: "estimated" } }))).toContain("18.0k in · 2.1k out · estimated"));
+  test("tokens have a line of their own", () => expect(panel(view())).toContain('data-testid="engine-tokens">tokens unknown<'));
   test("the panel has no button in this slice", () => expect(panel(view())).not.toContain("<button"));
 });
 

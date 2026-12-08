@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { openCrewPr, type CrewDecision, type CrewSnapshot } from "../api.ts";
 import { fleetAsOf } from "../crew/board.ts";
-import { FROM_WORKER, answerWords, engineKey, engineOffer, isEngineQuestion } from "../crew/answerEngine.ts";
+import { FROM_WORKER, answerWords, denyAction, engineKeyFor, engineOffer, isEngineQuestion } from "../crew/answerEngine.ts";
 import { ageText, answeredText, approveOffFor, copiedText, heldLine, inboxGroups, reconcileRows, replyText, titleOf } from "../crew/inbox.ts";
 import type { SeatedFolder } from "../shell/folders.ts";
 import { Dot, EmptyState, InboxItem, Section, SectionHeader, TitleRow } from "../ui/index.ts";
+import { CORRECTION_HINT } from "../ui/InboxItem.tsx";
 import { inboxKey } from "../ui/inboxKeys.ts";
 import { failedRead } from "./readFailure.ts";
 
@@ -15,6 +16,8 @@ import { failedRead } from "./readFailure.ts";
 // still counts, until Firstmate closes it in its chat. A, R and D act on a focused item (keymap.md).
 
 export type AnswerKind = "approve" | "answer" | "deny";
+/** What an Inbox item sends up: the first mate's three, and the Hermes engine's Retry and Escalate on a held item (slice 9). */
+export type InboxSend = AnswerKind | "retry" | "escalate";
 
 /** An item's reply box, opened from here or from the task detail's footer. */
 export interface InboxBox {
@@ -38,6 +41,7 @@ function Item({
   onAnswer,
   approveOff = null,
   engine = false,
+  allowlist = null,
   problem = null,
 }: {
   d: CrewDecision;
@@ -50,15 +54,17 @@ function Item({
   text: string;
   onText: (t: string) => void;
   onBox: (kind: InboxBox["kind"] | null) => void;
-  onAnswer: (kind: AnswerKind, text: string) => void;
+  onAnswer: (kind: InboxSend, text: string) => void;
   /** Why Approve is off for this item (the Hermes engine's facts), or null. */
   approveOff?: string | null;
   /** The Hermes engine (DESIGN.md 1.15): what the item offers follows what it is, and a question's answer goes to the worker. */
   engine?: boolean;
-  /** Why the last try did not go, said under the open box. */
+  /** The cloud allow-list in force, which decides whether a held item offers Escalate (the companion refuses an off-list project too); null while it is unknown. */
+  allowlist?: readonly string[] | null;
+  /** Why the last try did not go, said under the open box, or under the item when no box is open. */
   problem?: string | null;
 }) {
-  const offer = engine ? engineOffer(d) : undefined;
+  const offer = engine ? engineOffer(d, allowlist) : undefined;
   const question = engine && isEngineQuestion(d);
   const folder = d.repo ? folders.find((f) => !f.removed && f.repo === d.repo) : undefined;
   const context = held ? (
@@ -74,16 +80,18 @@ function Item({
     </>
   );
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    const pressed = inboxKey(e, { boxOpen: box !== null, answered: d.answered !== null });
-    const action = offer ? engineKey(pressed, offer) : pressed;
+    const ctx = { boxOpen: box !== null, answered: d.answered !== null };
+    const action = offer ? engineKeyFor(e, ctx, offer) : inboxKey(e, ctx);
     if (!action) return;
     e.preventDefault();
     if (action === "approve") {
       if (approveOff === null) onAnswer("approve", "");
-    } else press(action);
+    } else if (action === "retry" || action === "escalate") onAnswer(action, "");
+    else press(action);
   };
-  // Deny on the Hermes engine opens no box: the shell says it is not built (DESIGN.md 1.15).
-  const press = (kind: InboxBox["kind"]) => (engine && kind === "deny" ? onAnswer("deny", "") : onBox(kind));
+  // Deny on a ready item of the Hermes engine opens the note box; on a worker's question it opens none, and the shell says what to do instead (DESIGN.md 1.15).
+  const press = (kind: InboxBox["kind"]) => (engine && kind === "deny" && denyAction(true, d.key) === "notice" ? onAnswer("deny", "") : onBox(kind));
+  const writing = engine && box !== null;
   return (
     <li className="inbox-item" data-task={d.task_id} data-key={d.key} data-verb={d.verb}>
       <InboxItem
@@ -96,10 +104,13 @@ function Item({
         state={box ? "answering" : "open"}
         answer={text}
         onAnswerChange={onText}
-        copyDisabled={box === "answer" && (engine ? !answerWords(text).on : text.trim() === "")}
+        copyDisabled={box !== null && (engine ? !answerWords(text).on : box === "answer" && text.trim() === "")}
         offer={offer}
-        toWorker={question}
-        problem={problem ?? (engine && box === "answer" ? answerWords(text).off : null)}
+        toWorker={question || (engine && box === "deny")}
+        boxLabel={engine && box === "deny" ? "Your note" : undefined}
+        boxHint={engine && box === "deny" ? CORRECTION_HINT : undefined}
+        problem={box !== null ? (problem ?? (writing ? answerWords(text).off : null)) : null}
+        actionProblem={box === null ? problem : null}
         copied={byNote ? undefined : (copiedText(d.copied_at) ?? undefined)}
         byNote={byNote}
         answered={answeredText(d.answered) ?? undefined}
@@ -110,6 +121,8 @@ function Item({
         onApprove={() => onAnswer("approve", "")}
         onAnswer={() => onBox("answer")}
         onDeny={() => press("deny")}
+        onRetry={() => onAnswer("retry", "")}
+        onEscalate={() => onAnswer("escalate", "")}
         onCopy={() => box && onAnswer(box, text)}
         onCancel={() => onBox(null)}
       />
@@ -124,6 +137,7 @@ export function InboxPage({
   request = null,
   focus = null,
   problem = null,
+  allowlist = null,
   onAnswer = async () => false,
 }: {
   crew: CrewSnapshot | null;
@@ -134,13 +148,15 @@ export function InboxPage({
   request?: (InboxBox & { seq: number }) | null;
   /** An item the palette chose (interface polish, rule 16): scrolled to and focused, where its keys work. */
   focus?: { task: string; key: string; seq: number } | null;
-  /** Why the last answer on the Hermes engine did not go (a refusal's sentence, or a door that could not be reached), for the item whose box is open. */
+  /** Why the last answer on the Hermes engine did not go (a refusal's sentence, or a door that could not be reached): under the item's open box, or under the item when it is a Retry or an Escalate. */
   problem?: { task: string; key: string; line: string; seq: number } | null;
   /**
    * Resolves true once the answer is done with: on the clipboard (a launcher refusal after that still counts as copied),
    * or, on a Linux machine, delivered or no longer wanted — a door that failed keeps the box for a resend.
    */
-  onAnswer?: (task: string, key: string, kind: AnswerKind, text: string) => Promise<boolean>;
+  onAnswer?: (task: string, key: string, kind: InboxSend, text: string) => Promise<boolean>;
+  /** The cloud allow-list in force (App's own: the engine's reading, or an answer's until the reading changes); null while unknown. A held item of another project is not offered Escalate. */
+  allowlist?: readonly string[] | null;
 }) {
   const [box, setBox] = useState<(InboxBox & { text: string }) | null>(null);
   const busy = useRef(false);
@@ -164,7 +180,7 @@ export function InboxPage({
     item.focus({ preventScroll: true });
   }, [focus, crew]);
 
-  const answer = (d: CrewDecision, kind: AnswerKind, text: string) => {
+  const answer = (d: CrewDecision, kind: InboxSend, text: string) => {
     if (busy.current) return;
     busy.current = true;
     void onAnswer(d.task_id, d.key, kind, text)
@@ -214,6 +230,7 @@ export function InboxPage({
               onAnswer={(kind, text) => answer(d, kind, text)}
               approveOff={approveOffFor(crew, d)}
               engine={crew.engine != null}
+              allowlist={allowlist}
               problem={said && said.task === d.task_id && said.key === d.key ? said.line : null}
             />
           );

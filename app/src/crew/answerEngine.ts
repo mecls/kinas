@@ -1,4 +1,5 @@
 import type { EngineDecision } from "../api.ts";
+import { inboxKey } from "../ui/inboxKeys.ts";
 import { MAX_WORDS_BYTES, NOT_HERMES_LINE, checkWords, nextRequestId, type RequestMemo } from "./newTask.ts";
 
 // Answering a worker's question on the Hermes engine (build spec §20 D1 and D2; PRD rule 10 as revised; DESIGN.md 1.15). Pure, so
@@ -9,23 +10,51 @@ const QUESTION_KEY = /^b[0-9]{1,10}-[0-9]{1,12}$/;
 /** A ready-to-merge decision: its key names the commit that was tested. */
 const READY_KEY = /^ready-[0-9a-f]{40}$/;
 
-type Shape = { verb: string; key: string };
+type Shape = { verb: string; key: string; repo?: string | null };
 
 export const isEngineQuestion = (d: Shape): boolean => d.verb === "blocked" && QUESTION_KEY.test(d.key);
 
+/** Which actions an item offers on the Hermes engine (DESIGN.md 1.15, slices 8 and 9). */
+export interface EngineOffer {
+  approve: boolean;
+  answer: boolean;
+  deny: boolean;
+  /** A held item (a block of the runner's, key `b...`): try the card again. */
+  retry: boolean;
+  /** A held item whose project is on the cloud allow-list: send it to a cloud model. */
+  escalate: boolean;
+}
+const NONE: EngineOffer = { approve: false, answer: false, deny: false, retry: false, escalate: false };
+
 /**
- * The actions an item offers on the Hermes engine. A question is answered (Deny is there only to say it is not built yet); a ready item is
- * approved and nothing else; a held item ("failed, needs you") shows its one line and offers nothing, since no answer would unblock it.
+ * The actions an item offers on the Hermes engine. A question is answered (Deny is there only to say what to do instead); a ready item is
+ * approved or sent back with a note; a held item (`failed, needs you`, a block the runner made, key `b...`) is retried, and escalated when its
+ * project is on the cloud allow-list. The Mac only hides Escalate: the companion refuses an off-list project too. A card Hermes parked
+ * (key `l...`) offers nothing, since Retry and Escalate could not act on it.
  */
-export function engineOffer(d: Shape): { approve: boolean; answer: boolean; deny: boolean } {
-  if (isEngineQuestion(d)) return { approve: false, answer: true, deny: true };
-  if (d.verb !== "captain-hold" && READY_KEY.test(d.key)) return { approve: true, answer: false, deny: false };
-  return { approve: false, answer: false, deny: false };
+export function engineOffer(d: Shape, allowlist: readonly string[] | null = null): EngineOffer {
+  if (isEngineQuestion(d)) return { ...NONE, answer: true, deny: true };
+  if (d.verb === "captain-hold") {
+    if (!QUESTION_KEY.test(d.key)) return NONE;
+    return { ...NONE, retry: true, escalate: d.repo != null && allowlist !== null && allowlist.includes(d.repo) };
+  }
+  if (READY_KEY.test(d.key)) return { ...NONE, approve: true, deny: true };
+  return NONE;
 }
 
-/** What a pressed A, R or D does on the Hermes engine: only what the item offers; anything else is nothing. */
-export function engineKey(action: "approve" | "answer" | "deny" | null, offer: { approve: boolean; answer: boolean; deny: boolean }): "approve" | "answer" | "deny" | null {
-  return action !== null && offer[action] ? action : null;
+export type EngineAction = "approve" | "answer" | "deny" | "retry" | "escalate";
+
+/**
+ * What a pressed key does on the Hermes engine (keymap.md): A approves, R answers (on a held item, retries: there is no answer box there),
+ * D denies, E escalates; only what the item offers, and nothing while its box is open, on an answered item, or with a modifier.
+ */
+export function engineKeyFor(e: { key: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean }, item: { boxOpen: boolean; answered?: boolean }, offer: EngineOffer): EngineAction | null {
+  const pressed = inboxKey(e, item);
+  if (pressed === "approve") return offer.approve ? "approve" : null;
+  if (pressed === "answer") return offer.answer ? "answer" : offer.retry ? "retry" : null;
+  if (pressed === "deny") return offer.deny ? "deny" : null;
+  if (item.boxOpen || item.answered || e.metaKey || e.ctrlKey || e.altKey) return null;
+  return (e.key === "e" || e.key === "E") && offer.escalate ? "escalate" : null;
 }
 
 /** Every worker question goes straight to the captain: nothing says Hermes answered (PRD rule 10). */
@@ -93,8 +122,8 @@ export function answerFailure(code: string | null, message: string): string {
   return said !== "" ? said : "Can't reach the home lab. Nothing was sent; your words are kept.";
 }
 
-/** Deny is not built on the Hermes engine: it arrives with corrections (build spec §20 D2). */
-export const denyOnEngine = (): string => "Deny arrives with corrections: for now, answer the question or leave it";
+/** What Deny says on a worker's question: "no" is an answer, so the captain says what the worker should do instead (build spec §22 D2). */
+export const denyOnEngine = (): string => "Answer in words: say what the worker should do instead";
 
-/** What Deny does: on the Hermes engine a notice and no box; on Firstmate the box it always opened. */
-export const denyAction = (engine: boolean): "notice" | "box" => (engine ? "notice" : "box");
+/** What Deny does: on the Hermes engine a note box for a ready item and a notice for anything else (a question); on Firstmate the box it always opened. */
+export const denyAction = (engine: boolean, key: string): "notice" | "box" => (!engine || READY_KEY.test(key) ? "box" : "notice");

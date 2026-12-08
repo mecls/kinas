@@ -3,7 +3,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { allowlistArgs, answerEngineArgs, submitArgs } from "./crew/doorArgs.ts";
+import { allowlistArgs, answerEngineArgs, denyEngineArgs, escalateEngineArgs, retryEngineArgs, submitArgs } from "./crew/doorArgs.ts";
 
 export type ReadingState = "fresh" | "stale" | "dead" | "reset";
 export type Subscription = "claude-plan" | "ollama-cloud";
@@ -144,6 +144,8 @@ export interface EngineTaskView {
   security: { state: string; findings: number | null };
   /** Hermes's report-only review: advisory, never a gate. */
   advisory: string;
+  /** What Hermes wrote with its advisory review (at most 600 characters, scrubbed); null when there is none. Read as text, never as a gate. */
+  advisory_note: string | null;
   corrections: number;
   escalation: { reason: string | null; at: number } | null;
   tokens: { in: number | null; out: number | null; source: string };
@@ -995,6 +997,19 @@ export const decideCrew = (task: string, key: string) => invoke<EngineDecision>(
  * means nothing was sent; `unreachable` comes at once, and the box keeps the words.
  */
 export const answerEngine = (task: string, key: string, words: string, requestId: string) => invoke<EngineDecision>("crew_answer_engine", answerEngineArgs(task, key, words, requestId));
+
+/**
+ * The captain's Deny of a ready item on the Hermes engine (`crew_deny_engine`; build spec §22 D2): a correction with a note. The page makes the
+ * request id and re-sends it for the same task, key and words after a door failure, so the companion sees one correction. A CrewError
+ * (`bad_task`, `bad_words`, `bad_request`, `engine_not_ready`, `no_engine_address`, `unreachable`, `not_hermes`, `internal`) means nothing was sent.
+ */
+export const crewDenyEngine = (task: string, key: string, words: string, requestId: string) => invoke<EngineDecision>("crew_deny_engine", denyEngineArgs(task, key, words, requestId));
+
+/** A held card tried again (`crew_retry_engine`; build spec §22 D6). No words; the same request id rules and errors as `crewDenyEngine`. */
+export const crewRetryEngine = (task: string, key: string, requestId: string) => invoke<EngineDecision>("crew_retry_engine", retryEngineArgs(task, key, requestId));
+
+/** A held card of an allow-listed project sent to a cloud model (`crew_escalate_engine`; build spec §22 D5, D6). No words; the companion refuses a project that is not on its allow-list. */
+export const crewEscalateEngine = (task: string, key: string, requestId: string) => invoke<EngineDecision>("crew_escalate_engine", escalateEngineArgs(task, key, requestId));
 
 /**
  * What the Hermes engine's companion answered to a New task (`crew_submit`; PRD §3.1, rules 6, 15, 18): one card made, the same request

@@ -1,6 +1,6 @@
 import type { CrewTask, EngineHeaderView, EngineTaskView, FeedLine } from "../api.ts";
 import { StatusBadge, Tag } from "../ui/index.ts";
-import { approveOff, correctionsText, escalationText, feedLabel, feedTime, hermesLine, kindTag, securityTag, testsTag, tokensText, waitText, type Tone } from "./engine.ts";
+import { advisoryView, approveOff, correctionsText, escalationText, feedLabel, feedTime, hermesLine, kindTag, securityTag, testsTag, tokensText, waitText, type Tone } from "./engine.ts";
 
 // The Hermes engine's parts on the Crew page (DESIGN.md 1.15): the details a worker's card shows, Hermes's own card above
 // the lanes, and the worker panel's body. Composition only: the words are engine.ts's and the lab's. Read-only in this slice:
@@ -104,19 +104,13 @@ export function WorkerFeed({ lines, error }: { lines: readonly FeedLine[]; error
   );
 }
 
-const ADVISORY: Record<string, string> = {
-  none: "Hermes has not reviewed yet.",
-  pending: "Hermes's advisory review is running.",
-  consistent: "Hermes (advisory): consistent: the report matches the request.",
-  concerns: "Hermes (advisory): has concerns about the report.",
-};
-
 /** The worker panel's body (PRD §4 Worker detail): the facts in the order the mockup draws them. */
 export function EnginePanelBody({ engine, feed }: { engine: EngineTaskView; feed?: { lines: readonly FeedLine[]; error: string | null } }) {
   const off = approveOff(engine);
   const tests = testsTag(engine);
   const sec = securityTag(engine);
   const esc = escalationText(engine);
+  const advisory = advisoryView(engine);
   return (
     <div data-testid="engine-panel">
       <h4>Worker</h4>
@@ -131,6 +125,21 @@ export function EnginePanelBody({ engine, feed }: { engine: EngineTaskView; feed
           <WorkerFeed lines={feed.lines} error={feed.error} />
         </>
       )}
+      {/* Advisory only (PRD rule 4, AC-4): it sits above the tests and the checks, away from Approve, with no tone and no button, and nothing reads it for a decision. */}
+      {advisory && (
+        <>
+          <h4>Hermes&apos;s advisory review</h4>
+          <p className="ui-ink2" data-testid="engine-advisory">
+            {advisory.line}
+          </p>
+          {advisory.note && (
+            <p className="ui-ink2" data-testid="engine-advisory-note">
+              {advisory.note}
+            </p>
+          )}
+          <p className="ui-ink2">Advisory only: it never changes whether you can approve.</p>
+        </>
+      )}
       <h4>Tests</h4>
       <p className="crew-engine-line" data-tone={tests?.tone ?? "warn"} data-testid="engine-tests">
         {tests?.text ?? "tests: unknown"}
@@ -139,12 +148,17 @@ export function EnginePanelBody({ engine, feed }: { engine: EngineTaskView; feed
       <p className="crew-engine-line" data-tone={sec?.tone ?? "ok"} data-testid="engine-security">
         {sec?.text ?? (engine.security.state === "passed" ? "security: passed" : "security: unknown")}
       </p>
-      <h4>Review</h4>
-      <p className="ui-ink2" data-testid="engine-advisory">
-        {ADVISORY[engine.advisory] ?? ADVISORY.none}
+      <h4>Run</h4>
+      <p className="ui-ink2" data-testid="engine-corrections">
+        {correctionsText(engine.corrections) ?? "no corrections"}
       </p>
-      <p className="ui-ink2">
-        {[correctionsText(engine.corrections) ?? "no corrections", esc, tokensText(engine)].filter(Boolean).join(" · ")}
+      {esc && (
+        <p className="ui-ink2" data-testid="engine-escalation">
+          {esc}
+        </p>
+      )}
+      <p className="ui-ink2" data-testid="engine-tokens">
+        {tokensText(engine)}
       </p>
       {off && (
         <p className="crew-engine-line" data-tone="warn" data-testid="engine-approve-off">

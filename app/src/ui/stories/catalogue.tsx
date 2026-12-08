@@ -506,6 +506,50 @@ export const STORIES: Story[] = [
           </Inbox>
         ),
       },
+      // 1.15 (slice 9): a held item on the Hermes engine offers Retry and Escalate; a refusal says why, under the item.
+      {
+        name: "engine-held",
+        node: (
+          <Inbox>
+            <InboxItem
+              cat={1}
+              keys
+              question="The publish step could not reach the remote."
+              context="Held for you · Fix the empty-file crash · 12 min ago"
+              offer={{ approve: false, answer: false, deny: false, retry: true, escalate: true }}
+              actionProblem="Not retried: That card is not held for a failure."
+              onApprove={noop}
+              onAnswer={noop}
+              onDeny={noop}
+              onRetry={noop}
+              onEscalate={noop}
+            />
+          </Inbox>
+        ),
+      },
+      // 1.15 (slice 9): Deny on a ready item opens the note box; the note goes back to the worker as a correction.
+      {
+        name: "engine-deny-note",
+        node: (
+          <Inbox>
+            <InboxItem
+              cat={1}
+              keys
+              state="answering"
+              toWorker
+              boxLabel="Your note"
+              boxHint="Goes back to the worker as a correction · Enter sends, ⇧Enter a new line, Esc closes"
+              question="Add MIT licence check is ready to merge."
+              context="Add MIT licence check · ready · 5 min ago"
+              answer="The licence check should also read the package manifest."
+              offer={{ approve: true, answer: false, deny: true }}
+              onApprove={noop}
+              onAnswer={noop}
+              onDeny={noop}
+            />
+          </Inbox>
+        ),
+      },
     ],
   },
   {

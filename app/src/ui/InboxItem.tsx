@@ -16,12 +16,19 @@ export const ANSWER_HINT = "Goes on the clipboard for the first mate's pane · E
 export const SEND_HINT = "Goes to the first mate · Enter sends, ⇧Enter a new line, Esc closes";
 /** The Hermes engine (DESIGN.md 1.15): the answer goes to the worker that asked. */
 export const WORKER_SEND_HINT = "Goes to the worker · Enter sends, ⇧Enter a new line, Esc closes";
+/** Deny on a ready item (slice 9): the note goes back to the worker as a correction, and is counted. */
+export const CORRECTION_HINT = "Goes back to the worker as a correction · Enter sends, ⇧Enter a new line, Esc closes";
 
-/** Which of the three actions an item offers; all three unless its caller says otherwise (the Hermes engine's items, DESIGN.md 1.15). */
+/**
+ * Which actions an item offers; the first mate's three unless its caller says otherwise (the Hermes engine's items, DESIGN.md 1.15). Retry and
+ * Escalate are the engine's, for a held item (slice 9); left out they are not offered.
+ */
 export interface Offer {
   approve: boolean;
   answer: boolean;
   deny: boolean;
+  retry?: boolean;
+  escalate?: boolean;
 }
 const ALL: Offer = { approve: true, answer: true, deny: true };
 
@@ -45,11 +52,16 @@ export function InboxItem({
   approveOff,
   offer = ALL,
   toWorker = false,
+  boxLabel = "Your answer",
+  boxHint,
   problem,
+  actionProblem,
   onAnswerChange,
   onApprove,
   onAnswer,
   onDeny,
+  onRetry,
+  onEscalate,
   onCopy,
   onCancel,
   className,
@@ -85,12 +97,21 @@ export function InboxItem({
   offer?: Offer;
   /** The answer goes to a worker on the Hermes engine: the box's button is Send, and its hint says where it goes. */
   toWorker?: boolean;
-  /** The one line that says why the last try did not go: a refusal's own sentence, or a door that could not be reached. */
+  /** What the open box is called to a screen reader: "Your answer", or "Your note" for a Deny's correction. */
+  boxLabel?: string;
+  /** The hint under the open box, when it is not the default for where the words go. */
+  boxHint?: string;
+  /** The one line that says why the last try did not go: a refusal's own sentence, or a door that could not be reached. Under the open box. */
   problem?: string | null;
+  /** The same, for a Retry or an Escalate that was refused: under the item, since no box is open. */
+  actionProblem?: string | null;
   onAnswerChange?: (text: string) => void;
   onApprove: () => void;
   onAnswer: () => void;
   onDeny: () => void;
+  /** A held item on the Hermes engine: try the card again; send it to a cloud model. Neither takes words. */
+  onRetry?: () => void;
+  onEscalate?: () => void;
   onCopy?: () => void;
   onCancel?: () => void;
 } & Omit<HTMLAttributes<HTMLDivElement>, "onCopy">) {
@@ -132,14 +153,17 @@ export function InboxItem({
             <textarea
               ref={box}
               className="inbox-answer"
-              aria-label="Your answer"
+              aria-label={boxLabel}
+              data-testid="inbox-box-text"
               value={answer}
               onChange={(e) => onAnswerChange?.(e.target.value)}
               onKeyDown={onBoxKey}
             />
             <div className="ui-inbox-answer-row">
-              <span className="ui-inbox-hint">{toWorker ? WORKER_SEND_HINT : byNote ? SEND_HINT : ANSWER_HINT}</span>
-              <Button kind="primary" disabled={copyDisabled} onClick={() => onCopy?.()}>
+              <span className="ui-inbox-hint" data-testid="inbox-box-hint">
+                {boxHint ?? (toWorker ? WORKER_SEND_HINT : byNote ? SEND_HINT : ANSWER_HINT)}
+              </span>
+              <Button kind="primary" data-testid="inbox-box-send" disabled={copyDisabled} onClick={() => onCopy?.()}>
                 {byNote || toWorker ? "Send" : "Copy and go"}
               </Button>
             </div>
@@ -153,13 +177,18 @@ export function InboxItem({
         {copied && <p className="ui-inbox-rec inbox-copied">{copied}</p>}
         {answered && <p className="ui-inbox-rec inbox-answered">{answered}</p>}
         {reply && <p className="ui-inbox-rec inbox-reply">{reply}</p>}
+        {actionProblem && !answering && (
+          <p className="ui-inbox-rec ui-inbox-problem" data-testid="inbox-action-error" role="alert">
+            {actionProblem}
+          </p>
+        )}
         {approveOff && offer.approve && !answering && !answered && (
           <p className="ui-inbox-rec inbox-approve-off" data-testid="inbox-approve-off">
             Approve is off: {approveOff}
           </p>
         )}
       </div>
-      {!answering && !answered && (offer.approve || offer.answer || offer.deny || extra) && (
+      {!answering && !answered && (offer.approve || offer.answer || offer.deny || offer.retry || offer.escalate || extra) && (
         <div className="ui-inbox-acts">
           {extra && (
             <Button kind="text" className="ui-inbox-extra" onClick={extra.onClick}>
@@ -167,17 +196,27 @@ export function InboxItem({
             </Button>
           )}
           {offer.deny && (
-            <Button kind="text" hint={keys ? "D" : undefined} onClick={onDeny}>
+            <Button kind="text" hint={keys ? "D" : undefined} data-testid="inbox-deny" onClick={onDeny}>
               Deny
             </Button>
           )}
+          {offer.escalate && (
+            <Button kind="text" hint={keys ? "E" : undefined} data-testid="inbox-escalate" onClick={() => onEscalate?.()}>
+              Escalate
+            </Button>
+          )}
+          {offer.retry && (
+            <Button hint={keys ? "R" : undefined} data-testid="inbox-retry" onClick={() => onRetry?.()}>
+              Retry
+            </Button>
+          )}
           {offer.answer && (
-            <Button hint={keys ? "R" : undefined} onClick={onAnswer}>
+            <Button hint={keys ? "R" : undefined} data-testid="inbox-answer" onClick={onAnswer}>
               Answer
             </Button>
           )}
           {offer.approve && (
-            <Button kind="primary" hint={keys ? "A" : approveHint} disabled={Boolean(approveOff)} onClick={onApprove}>
+            <Button kind="primary" hint={keys ? "A" : approveHint} data-testid="inbox-approve" disabled={Boolean(approveOff)} onClick={onApprove}>
               {approveLabel}
             </Button>
           )}

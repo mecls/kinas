@@ -170,6 +170,62 @@ describe("the reading is built from Kanban's own JSON, and validated by the cont
     expect(r.reading.tasks.find((x) => x.id === "t_b2000002")!.word).toBe("needs-you");
   });
 
+  // Build spec §22 D7 (PRD rule 5 revised): the planner's advisory card is not a task. The reading leaves it off the board and the Inbox, and puts its answer on the
+  // task it reviews, but only for the commit that was reviewed. Nothing here is a gate: the word is shown, and `merge.ts` never reads it (merge.test.ts reads the source).
+  describe("the advisory review is read, labelled, and never a task (D7)", () => {
+    const withAdvisory = async (adv: { status: string; summary: string | null; title?: string; assignee?: string } | null, head = "a".repeat(40)) => {
+      const review = withMeta({ ...goodMeta, head_sha: head, tested_sha: head });
+      const list = listWith({ t_b2000002: { tenant: "scratch-repo" } });
+      const shows: Record<string, unknown> = { t_b2000002: review };
+      if (adv !== null) {
+        const card = { ...list.find((c: { id: string }) => c.id === "t_a1000001"), id: "t_ad000001", title: adv.title ?? "ADVISORY t_b2000002 aaaaaaa", assignee: adv.assignee ?? "cto", tenant: "scratch-repo", status: adv.status };
+        list.push(card);
+        const doc = fx("show.cto.synthetic.json");
+        doc.task = { ...doc.task, ...card };
+        doc.latest_summary = adv.summary;
+        doc.children = [];
+        shows["t_ad000001"] = doc;
+      }
+      const out = await buildReading(deps({ kanban: fakeKanban({ list, show: shows }) }));
+      if (!out.ok) throw new Error(out.why);
+      return out.reading;
+    };
+    const review = (r: Awaited<ReturnType<typeof withAdvisory>>) => r.tasks.find((t) => t.id === "t_b2000002")!;
+
+    test("the advisory card is on no board and in no Inbox, and the reading still validates", async () => {
+      const r = await withAdvisory({ status: "done", summary: "CONSISTENT\nThe report matches." });
+      expect(r.tasks.map((t) => t.id)).not.toContain("t_ad000001");
+      expect(r.decisions.map((d) => d.task)).not.toContain("t_ad000001");
+      expect(r.workers.map((w) => w.task)).not.toContain("t_ad000001");
+      expect(parseReading(JSON.stringify(r))).not.toHaveProperty("refused");
+    });
+
+    test("no advisory card: none and no note; one still waiting: pending and no note", async () => {
+      expect(review(await withAdvisory(null))).toMatchObject({ advisory: "none", advisory_note: null });
+      for (const status of ["todo", "ready", "running", "blocked"]) expect(review(await withAdvisory({ status, summary: null })), status).toMatchObject({ advisory: "pending", advisory_note: null });
+    });
+
+    test("an answered card says its word and its note", async () => {
+      expect(review(await withAdvisory({ status: "done", summary: "CONSISTENT\nThe report matches the request." }))).toMatchObject({ advisory: "consistent", advisory_note: "The report matches the request." });
+      expect(review(await withAdvisory({ status: "done", summary: "CONCERNS\nNo test names the new check." }))).toMatchObject({ advisory: "concerns", advisory_note: "No test names the new check." });
+    });
+
+    test("an answer that is not a word and a note is no answer: none, never a guess", async () => {
+      for (const summary of ["LGTM", "", null, "consistent"]) expect(review(await withAdvisory({ status: "done", summary })), String(summary)).toMatchObject({ advisory: "none", advisory_note: null });
+    });
+
+    test("an advisory for another commit than the one now ready is stale: none, so the new commit is asked about", async () => {
+      expect(review(await withAdvisory({ status: "done", summary: "CONSISTENT" }, "b".repeat(40)))).toMatchObject({ advisory: "none" });
+    });
+
+    test("a card with the advisory title that is not the planner's is an ordinary card, and one for a task that is not here changes nothing", async () => {
+      const r = await withAdvisory({ status: "done", summary: "CONSISTENT", assignee: "pi-local" });
+      expect(review(r).advisory).toBe("none");
+      const other = await withAdvisory({ status: "done", summary: "CONSISTENT", title: "ADVISORY t_0a1b2c3d aaaaaaa" });
+      expect(review(other).advisory).toBe("none");
+    });
+  });
+
   // Build spec §22 D5, PRD rule 7 (test 17): a card sent to the cloud says why, from a structured field: the AUTHOR of a comment, `escalate:<reason>`. The text of
   // a comment is never read, and a reason outside the contract's list, or none at all, is shown as unknown.
   describe("an escalated card says its reason (rule 7)", () => {

@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseReading } from "@kinas/engine-contract";
-import { HERMES_PIN, healthNow, pinnedVersion, readEngineOnce, readRunnerStatus, type EngineLoopDeps } from "./engine-run.ts";
+import { HERMES_PIN, freshEngineState, healthNow, pinnedVersion, readEngineOnce, readRunnerStatus, type EngineLoopDeps } from "./engine-run.ts";
 import type { Kanban, KanbanCall, KanbanResult } from "./kanban.ts";
 import { CloudError, freshTend } from "./cloud.ts";
 import { engineFileCloud } from "./engine-cloud.ts";
@@ -438,6 +438,57 @@ describe("the cloud allow-list in the reading, and a card off it (Slice 7; PRD r
       expect(w.logs.filter((l) => l.includes("allow-list")).length).toBe(1);
       expect(w.logs.join("\n")).not.toContain("client-portal");
       expect(existsSync(w.paths.engineReading)).toBe(true);
+    } finally {
+      w.done();
+    }
+  });
+});
+
+describe("the advisory review in the loop (Slice 9, D7): off unless the companion's settings say so", () => {
+  /** The recorded cards with the review card carrying a full report, so a pull request is ready; every `create` is recorded. */
+  function ready() {
+    const base = kanban();
+    const list = fx("list.synthetic.json").map((c: { id: string }) => (c.id === "t_b2000002" ? { ...c, tenant: "scratch-repo" } : c));
+    const meta = JSON.parse(readFileSync(join(FIX, "..", "runner-metadata.ok.synthetic.json"), "utf8"));
+    const show = fx("show.review.synthetic.json");
+    show.task.tenant = "scratch-repo";
+    show.runs[1].metadata = meta;
+    const creates: KanbanCall[] = [];
+    const k: Kanban = {
+      async run(call): Promise<KanbanResult> {
+        if (call.call === "list") return { ok: true, json: list };
+        if (call.call === "show" && call.id === "t_b2000002") return { ok: true, json: show };
+        if (call.call === "create") {
+          creates.push(call);
+          return { ok: true, json: {} };
+        }
+        return base.run(call);
+      },
+    };
+    return { k, creates, sha: meta.head_sha as string };
+  }
+
+  test("on: a ready pull request makes one advisory card for its commit, and a second reading makes no other", async () => {
+    const { k, creates, sha } = ready();
+    const w = world(k);
+    try {
+      const state = freshEngineState();
+      await readEngineOnce({ ...w.deps, advisory: true }, NOW, state);
+      await readEngineOnce({ ...w.deps, advisory: true }, NOW, state);
+      expect(creates).toHaveLength(1);
+      expect(creates[0]).toMatchObject({ call: "create", project: "scratch-repo", key: `kinas-adv-t_b2000002-${sha}`, title: `ADVISORY t_b2000002 ${sha.slice(0, 7)}` });
+    } finally {
+      w.done();
+    }
+  });
+
+  test("off, the default: nothing is asked of the planner, however many readings", async () => {
+    const { k, creates } = ready();
+    const w = world(k);
+    try {
+      await readEngineOnce(w.deps, NOW, null);
+      await readEngineOnce({ ...w.deps, advisory: false }, NOW, null);
+      expect(creates).toEqual([]);
     } finally {
       w.done();
     }

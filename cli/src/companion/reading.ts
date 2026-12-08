@@ -8,6 +8,7 @@ import {
   type RunnerMetadata, type RunnerStatus, type TaskOut, type WorkerOut,
 } from "@kinas/engine-contract";
 import { latestBlock, latestLoop, normalizeCard, normalizeShow, type Block, type Kanban, type KanbanCard, type KanbanDetail, type KanbanRun } from "./kanban.ts";
+import { advisoryOf, isAdvisoryCard, parseAdvisory } from "./advisory.ts";
 import { queuePosition, waitEstimate } from "./queue.ts";
 import { isShown, taskWord } from "./words.ts";
 
@@ -121,12 +122,31 @@ export async function buildReading(d: EngineReadDeps): Promise<BuildResult> {
     return runners.get(lane) ?? null;
   };
 
+  // The planner's advisory cards (D7) are not tasks: they stay off the board, and each one's answer goes on the task it reviewed, for the commit it reviewed.
+  const advisories = new Map<string, { card: KanbanCard; detail: KanbanDetail; sha7: string }[]>();
+  for (const c of cards) {
+    const of = advisoryOf(c);
+    const detail = details.get(c.id);
+    if (of === null || detail === undefined) continue;
+    advisories.set(of.task, [...(advisories.get(of.task) ?? []), { card: c, detail, sha7: of.sha7 }]);
+  }
+  const advisoryFor = (task: string, head: string | null): { state: TaskOut["advisory"]; note: string | null } => {
+    const mine = (advisories.get(task) ?? []).filter((a) => head !== null && a.sha7 === head.slice(0, 7)).sort((x, y) => y.card.created_at - x.card.created_at);
+    const a = mine[0];
+    if (a === undefined || a.card.status === "archived") return { state: "none", note: null };
+    if (a.card.status !== "done") return { state: "pending", note: null };
+    const parsed = parseAdvisory(a.detail.latest_summary, d.scrub);
+    return parsed === null ? { state: "none", note: null } : { state: parsed.state, note: parsed.note };
+  };
+
   for (const card of cards) {
+    if (isAdvisoryCard(card)) continue;
     const lane = card.assignee === null ? undefined : LANE_OF[card.assignee];
     const detail = details.get(card.id) ?? null;
     if (lane === undefined || detail === null || !isShown(card, detail)) continue;
     const project = card.tenant ?? "unknown";
     const meta = metaOf(detail);
+    const advisory = advisoryFor(card.id, meta?.head_sha ?? null);
     const runner = runnerFor(lane);
     const word = taskWord({ card, detail, meta, runner, model_busy: busy, now });
     const holds = runner !== null && runner.task === card.id;
@@ -144,7 +164,7 @@ export async function buildReading(d: EngineReadDeps): Promise<BuildResult> {
       pr: meta?.pr ? { url: meta.pr.url, number: meta.pr.number, checks_total: 0, checks_failed: 0 } : null,
       tests: meta ? { state: meta.tests.state, passed: meta.tests.passed ?? "unknown", failed: meta.tests.failed ?? "unknown" } : { state: "unknown", passed: "unknown", failed: "unknown" },
       security: meta ? { state: meta.security.state, findings: meta.security.findings } : { state: "unknown", findings: "unknown" },
-      advisory: "none", advisory_note: null,
+      advisory: advisory.state, advisory_note: advisory.note,
       corrections: detail.runs.filter((r) => parseRunnerMetadata(r.metadata) && (parseRunnerMetadata(r.metadata) as RunnerMetadata).trigger === "correction").length,
       escalation: escalated ? { reason: escalationReasonOf(detail), at: runStart ?? now } : null,
       tokens: meta ? { in: meta.tokens.in ?? "unknown", out: meta.tokens.out ?? "unknown", source: meta.tokens.source } : { in: "unknown", out: "unknown", source: "unknown" },

@@ -9,6 +9,7 @@ import { parseReading, parseRunnerStatus, type CrewReading, type Known, type Lan
 import type { Kanban, KanbanDetail } from "./kanban.ts";
 import type { Paths } from "./paths.ts";
 import { buildReading } from "./reading.ts";
+import { freshAdvisory, tendAdvisories, type AdvisoryState } from "./advisory.ts";
 import { readAllowlist } from "./allowlist.ts";
 import { freshTend, type TendState } from "./cloud.ts";
 import type { DecideDeps } from "./decide.ts";
@@ -72,6 +73,8 @@ export interface EngineLoopDeps {
   /** What delivering a phone's answer or Approve needs; with `submit`, what its task needs. Without them the store is told the reading and takes nothing. */
   decide?: DecideDeps;
   submit?: SubmitDeps;
+  /** Hermes's advisory review of a ready report (build spec §22 D7): off unless the companion's settings turn it on, since each is a turn on Hermes's own model. */
+  advisory?: boolean;
 }
 
 export interface EngineLoopState {
@@ -83,8 +86,9 @@ export interface EngineLoopState {
   blockSaid: Set<string>;
   /** When the store was last told of the reading and of a beat. */
   tend: TendState;
+  advisory: AdvisoryState;
 }
-export const freshEngineState = (): EngineLoopState => ({ cache: new Map(), cpu: null, blockTried: new Map(), blockSaid: new Set(), tend: freshTend() });
+export const freshEngineState = (): EngineLoopState => ({ cache: new Map(), cpu: null, blockTried: new Map(), blockSaid: new Set(), tend: freshTend(), advisory: freshAdvisory() });
 
 /** This machine's disk as a percentage used (the phone's summary has one); 0 when it cannot be read, as the Firstmate summary does. */
 function diskPct(home: string): number {
@@ -183,6 +187,7 @@ export async function readEngineOnce(d: EngineLoopDeps, since: number, state: En
       await tendEngineCloud(d.cloud.cloud, summary, d.cloud.label, d.version, st.tend, now, d.log);
     }
     if (list.state === "ok") await holdOffList(d, st, now, built.reading, list.projects);
+    if (d.advisory === true) await tendAdvisories({ kanban: d.kanban, scrub, log: d.log }, st.advisory, built.reading);
     return { ok: true };
   }
   // One line, no card and no path: the reason is a fixed phrase from the normalizers.

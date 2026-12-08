@@ -18,6 +18,7 @@ import { engineLoop } from "./engine-run.ts";
 import { kanbanRunner } from "./kanban.ts";
 import { lastReading, loop, readOnce, type Deps } from "./run.ts";
 import type { SetupDeps } from "./setup.ts";
+import { advisoryOn } from "./companion-settings.ts";
 import { engineCloudOf } from "./engine-cloud.ts";
 import { tokenCommand } from "./engine-token.ts";
 import type { MergeDeps } from "./merge.ts";
@@ -199,6 +200,7 @@ export async function companion(args: string[]): Promise<number> {
       const submit = submitDeps(paths, log);
       return engineLoop({
         paths, version: COMPANION_VERSION, clock: Date.now, log, kanban: kanbanRunner({ bin: paths.hermes, hermesHome: paths.hermesHome, path: companionPath(home, executable) }, home),
+        ...(advisoryOn(paths) ? { advisory: true } : {}),
         ...(store === null ? {} : { cloud: { cloud: store.cloud, label: store.label } }),
         ...(store === null || merge === undefined || submit === undefined ? {} : { decide: { paths, merge, clock: Date.now, log }, submit }),
       });

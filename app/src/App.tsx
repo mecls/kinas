@@ -62,6 +62,7 @@ import { InboxPage, type InboxBox, type InboxSend } from "./pages/Inbox.tsx";
 import { TaskDetail } from "./crew/TaskDetail.tsx";
 import { taskHidden } from "./crew/detail.ts";
 import { answerFailure, answerNotice, answerWords, denyAction, denyOnEngine, nextAnswerId, recordTry, type AnswerTries } from "./crew/answerEngine.ts";
+import { ARM_MS, disarmed, pressEscalate, type Armed } from "./crew/armEscalate.ts";
 import { actionFailure, actionNotice, nextActionId, recordActionTry, type EngineVerb } from "./crew/engineActions.ts";
 import { decideDone, decideNotice } from "./crew/engine.ts";
 import { ALLOW_REPLY_MS, type AllowReply, effectiveAllowlist, replyFrom, settleReply } from "./crew/allowlist.ts";
@@ -211,6 +212,29 @@ export function App() {
   const [answerProblem, setAnswerProblem] = useState<{ task: string; key: string; line: string; seq: number } | null>(null);
   /** The last try of every answer on the Hermes engine, so a resend after a door failure goes under the same request id (PRD rule 18). */
   const answerTries = useRef<AnswerTries>(new Map());
+  /** The one Escalate that was pressed once and waits for its second press (crew/armEscalate.ts; DESIGN.md 1.15). */
+  const [armed, setArmed] = useState<Armed>(disarmed);
+  const armedRef = useRef<Armed>(disarmed);
+  const setArm = useCallback((a: Armed) => {
+    armedRef.current = a;
+    setArmed(a);
+  }, []);
+  /** Esc, or focus leaving the item: that item's arming ends (another item's stays). */
+  const disarm = useCallback(
+    (task: string, key: string) => {
+      const a = armedRef.current;
+      if (a !== null && a.task === task && a.key === key) setArm(disarmed);
+    },
+    [setArm],
+  );
+  // The window runs out by itself.
+  useEffect(() => {
+    if (armed === null) return;
+    const timer = window.setTimeout(() => {
+      if (armedRef.current === armed) setArm(disarmed);
+    }, Math.max(0, armed.at + ARM_MS - Date.now()) + 20);
+    return () => window.clearTimeout(timer);
+  }, [armed, setArm]);
   const [inboxFocus, setInboxFocus] = useState<{ task: string; key: string; seq: number } | null>(null);
   /** A setting the palette chose: Settings scrolls to it and focuses its control (rule 16; build-spec 3.2). */
   const [settingsTarget, setSettingsTarget] = useState<{ id: string; seq: number } | null>(null);
@@ -646,6 +670,12 @@ export function App() {
       // lives as long as the try, and the companion's own sentence says what became of it. Deny carries the captain's note; the other two carry no
       // words. Deny on a worker's question opens no box: "no" is an answer, so the captain says what the worker should do instead.
       if (crew?.engine != null && (kind === "deny" || kind === "retry" || kind === "escalate")) {
+        // Escalate sends the task's text and code excerpts to a cloud model: the first press only arms it, the second on the same item sends.
+        if (kind === "escalate") {
+          const pressed = pressEscalate(armedRef.current, task, key, Date.now());
+          setArm(pressed.armed);
+          if (!pressed.send) return false;
+        }
         if (kind === "deny" && denyAction(true, key) === "notice") {
           say(denyOnEngine());
           return false;
@@ -724,7 +754,7 @@ export function App() {
         reloadCrew();
       }
     },
-    [crew, goTo, say, reloadCrew],
+    [crew, goTo, say, reloadCrew, setArm],
   );
   // Add to crew (§11.3; ADR 0017): Rust starts the first mate with the sentence, or — it was running — puts the sentence
   // on the clipboard; either way the Work page shows with the terminal holding the keys. A refusal says why.
@@ -899,6 +929,8 @@ export function App() {
               onOpenBox={openBox}
               onDecide={(task, key, kind) => void answer(task, key, kind, "")}
               allowlist={allowlist ?? null}
+              armed={armed}
+              onDisarm={disarm}
             />
           </section>
           <section className="page" data-page="crew" hidden={page !== "crew"}>
@@ -918,7 +950,7 @@ export function App() {
             />
           </section>
           <section className="page" data-page="inbox" hidden={page !== "inbox"}>
-            <InboxPage crew={crew} error={crewError} folders={folders} request={inboxRequest} focus={inboxFocus} problem={answerProblem} allowlist={allowlist ?? null} onAnswer={answer} />
+            <InboxPage crew={crew} error={crewError} folders={folders} request={inboxRequest} focus={inboxFocus} problem={answerProblem} allowlist={allowlist ?? null} armed={armed} onDisarm={disarm} onAnswer={answer} />
           </section>
           <section className="page" data-page="usage" hidden={page !== "usage"}>
             <UsagePage snapshot={usage.snapshot} error={usage.error} crew={crew} crewError={crewError} />
@@ -983,6 +1015,8 @@ export function App() {
             onOpenBox={openBox}
             onDecide={(task, key, kind) => void answer(task, key, kind, "")}
             allowlist={allowlist ?? null}
+            armed={armed}
+            onDisarm={disarm}
           />
         </aside>
       </div>

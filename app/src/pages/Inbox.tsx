@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { openCrewPr, type CrewDecision, type CrewSnapshot } from "../api.ts";
 import { fleetAsOf } from "../crew/board.ts";
-import { FROM_WORKER, answerWords, denyAction, engineKeyFor, engineOffer, isEngineQuestion } from "../crew/answerEngine.ts";
+import { FROM_WORKER, boxWords, denyAction, engineKeyFor, engineOffer, isEngineQuestion } from "../crew/answerEngine.ts";
 import { ageText, answeredText, approveOffFor, copiedText, heldLine, inboxGroups, reconcileRows, replyText, titleOf } from "../crew/inbox.ts";
 import type { SeatedFolder } from "../shell/folders.ts";
 import { Dot, EmptyState, InboxItem, Section, SectionHeader, TitleRow } from "../ui/index.ts";
+import { armedFor, type Armed } from "../crew/armEscalate.ts";
 import { CORRECTION_HINT } from "../ui/InboxItem.tsx";
 import { inboxKey } from "../ui/inboxKeys.ts";
 import { failedRead } from "./readFailure.ts";
@@ -42,6 +43,8 @@ function Item({
   approveOff = null,
   engine = false,
   allowlist = null,
+  escalateArmed = false,
+  onDisarm = () => {},
   problem = null,
 }: {
   d: CrewDecision;
@@ -61,6 +64,10 @@ function Item({
   engine?: boolean;
   /** The cloud allow-list in force, which decides whether a held item offers Escalate (the companion refuses an off-list project too); null while it is unknown. */
   allowlist?: readonly string[] | null;
+  /** Escalate was pressed once on this item and waits for its second press (crew/armEscalate.ts). */
+  escalateArmed?: boolean;
+  /** Esc, or focus leaving the item, ends an arming. */
+  onDisarm?: () => void;
   /** Why the last try did not go, said under the open box, or under the item when no box is open. */
   problem?: string | null;
 }) {
@@ -80,6 +87,11 @@ function Item({
     </>
   );
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === "Escape" && escalateArmed) {
+      e.preventDefault();
+      onDisarm();
+      return;
+    }
     const ctx = { boxOpen: box !== null, answered: d.answered !== null };
     const action = offer ? engineKeyFor(e, ctx, offer) : inboxKey(e, ctx);
     if (!action) return;
@@ -99,17 +111,21 @@ function Item({
         keys
         tabIndex={0}
         onKeyDown={onKeyDown}
+        onBlur={(e) => {
+          if (escalateArmed && !e.currentTarget.contains(e.relatedTarget as Node | null)) onDisarm();
+        }}
+        escalateArmed={escalateArmed}
         question={d.summary || titleOf(d)}
         context={context}
         state={box ? "answering" : "open"}
         answer={text}
         onAnswerChange={onText}
-        copyDisabled={box !== null && (engine ? !answerWords(text).on : box === "answer" && text.trim() === "")}
+        copyDisabled={box !== null && (engine ? !boxWords(text, box).on : box === "answer" && text.trim() === "")}
         offer={offer}
         toWorker={question || (engine && box === "deny")}
         boxLabel={engine && box === "deny" ? "Your note" : undefined}
         boxHint={engine && box === "deny" ? CORRECTION_HINT : undefined}
-        problem={box !== null ? (problem ?? (writing ? answerWords(text).off : null)) : null}
+        problem={box !== null ? (problem ?? (writing ? boxWords(text, box).off : null)) : null}
         actionProblem={box === null ? problem : null}
         copied={byNote ? undefined : (copiedText(d.copied_at) ?? undefined)}
         byNote={byNote}
@@ -138,6 +154,8 @@ export function InboxPage({
   focus = null,
   problem = null,
   allowlist = null,
+  armed = null,
+  onDisarm = () => {},
   onAnswer = async () => false,
 }: {
   crew: CrewSnapshot | null;
@@ -157,6 +175,10 @@ export function InboxPage({
   onAnswer?: (task: string, key: string, kind: InboxSend, text: string) => Promise<boolean>;
   /** The cloud allow-list in force (App's own: the engine's reading, or an answer's until the reading changes); null while unknown. A held item of another project is not offered Escalate. */
   allowlist?: readonly string[] | null;
+  /** The Escalate pressed once and waiting for its second press (crew/armEscalate.ts), if any. */
+  armed?: Armed;
+  /** Esc, or focus leaving that item, ends its arming. */
+  onDisarm?: (task: string, key: string) => void;
 }) {
   const [box, setBox] = useState<(InboxBox & { text: string }) | null>(null);
   const busy = useRef(false);
@@ -231,6 +253,8 @@ export function InboxPage({
               approveOff={approveOffFor(crew, d)}
               engine={crew.engine != null}
               allowlist={allowlist}
+              escalateArmed={armedFor(armed, d.task_id, d.key, Date.now())}
+              onDisarm={() => onDisarm(d.task_id, d.key)}
               problem={said && said.task === d.task_id && said.key === d.key ? said.line : null}
             />
           );

@@ -1,6 +1,7 @@
 import { useEffect, useRef, type HTMLAttributes, type KeyboardEvent, type ReactNode } from "react";
 import { Button } from "./Button.tsx";
 import { Chip, type Category } from "./Dot.tsx";
+import { ARMED_LABEL } from "../crew/armEscalate.ts";
 import "./InboxItem.css";
 
 // DESIGN.md §4 Inbox item: the question, then what its source carries — a quiet context line (1.4: the crew's task,
@@ -56,6 +57,7 @@ export function InboxItem({
   boxHint,
   problem,
   actionProblem,
+  escalateArmed = false,
   onAnswerChange,
   onApprove,
   onAnswer,
@@ -105,6 +107,8 @@ export function InboxItem({
   problem?: string | null;
   /** The same, for a Retry or an Escalate that was refused: under the item, since no box is open. */
   actionProblem?: string | null;
+  /** Escalate was pressed once and waits for the second (crew/armEscalate.ts): the button says what the next press does. */
+  escalateArmed?: boolean;
   onAnswerChange?: (text: string) => void;
   onApprove: () => void;
   onAnswer: () => void;
@@ -201,8 +205,8 @@ export function InboxItem({
             </Button>
           )}
           {offer.escalate && (
-            <Button kind="text" hint={keys ? "E" : undefined} data-testid="inbox-escalate" onClick={() => onEscalate?.()}>
-              Escalate
+            <Button kind="text" hint={keys ? "E" : undefined} data-testid="inbox-escalate" data-armed={escalateArmed ? "true" : "false"} onClick={() => onEscalate?.()}>
+              {escalateArmed ? ARMED_LABEL : "Escalate"}
             </Button>
           )}
           {offer.retry && (

@@ -4,6 +4,7 @@ import {
   answerFailure,
   answerNotice,
   answerWords,
+  boxWords,
   denyAction,
   denyOnEngine,
   engineKeyFor,
@@ -99,6 +100,26 @@ describe("the words of an answer", () => {
     expect(r.on).toBe(false);
     expect(r.off).toContain("control");
     expect(answerWords("a\u001bb").on).toBe(false);
+  });
+  test("a Deny's note says note, not answer, in both lines; an answer's lines are unchanged", () => {
+    const long = "x".repeat(MAX_WORDS_BYTES + 1);
+    expect(answerWords(long, "note").off).toBe("A note is at most 8192 bytes: shorten it.");
+    expect(answerWords("a\u0000b", "note").off).toBe("A note can't hold control characters.");
+    expect(answerWords(long).off).toBe("An answer is at most 8192 bytes: shorten it.");
+    expect(answerWords(long, "answer").off).toBe("An answer is at most 8192 bytes: shorten it.");
+    expect(answerWords("a\u0000b").off).toBe("An answer can't hold control characters.");
+  });
+  test("the open box decides the noun: a Deny's is a note, an answer's an answer", () => {
+    const long = "x".repeat(MAX_WORDS_BYTES + 1);
+    expect(boxWords(long, "deny").off).toBe("A note is at most 8192 bytes: shorten it.");
+    expect(boxWords(long, "answer").off).toBe("An answer is at most 8192 bytes: shorten it.");
+    expect(boxWords("a\u0000b", "deny").off).toBe("A note can't hold control characters.");
+    expect(boxWords("ok", "deny")).toEqual({ on: true, words: "ok", off: null });
+  });
+  test("a note's words are checked as an answer's are: same rules, same result apart from the noun", () => {
+    expect(answerWords("  fix the test \n", "note")).toEqual({ on: true, words: "fix the test", off: null });
+    expect(answerWords("", "note")).toEqual({ on: false, words: null, off: null });
+    expect(answerWords("é".repeat(MAX_WORDS_BYTES / 2 + 1), "note").on).toBe(false);
   });
   test("8192 bytes is the most, counted in bytes not characters", () => {
     expect(answerWords("x".repeat(MAX_WORDS_BYTES)).on).toBe(true);

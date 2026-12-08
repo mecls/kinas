@@ -1,5 +1,6 @@
 import { useEffect, useMemo, type KeyboardEvent } from "react";
 import type { CrewDecision, CrewSnapshot, ProjectRow, UsageSnapshot } from "../api.ts";
+import { armedFor, type Armed } from "../crew/armEscalate.ts";
 import { FROM_WORKER, engineKeyFor, engineOffer, isEngineQuestion } from "../crew/answerEngine.ts";
 import { ageText, answeredText, copiedText, heldLine, replyText, titleOf } from "../crew/inbox.ts";
 import { useCleared } from "../crew/useCleared.ts";
@@ -40,6 +41,8 @@ export function HomePage({
   onOpenBox = () => {},
   onDecide = () => {},
   allowlist = null,
+  armed = null,
+  onDisarm = () => {},
 }: {
   /** App's one usage snapshot (usage/useUsageSnapshot.ts), shared with the Usage page. */
   usage: UsageSnapshot | null;
@@ -66,6 +69,10 @@ export function HomePage({
   onDecide?: (task: string, key: string, kind: "retry" | "escalate") => void;
   /** The cloud allow-list in force; null while unknown. A held item of another project is not offered Escalate. */
   allowlist?: readonly string[] | null;
+  /** The Escalate pressed once and waiting for its second press (crew/armEscalate.ts), if any. */
+  armed?: Armed;
+  /** Esc, or focus leaving that item, ends its arming. */
+  onDisarm?: (task: string, key: string) => void;
 }) {
   // Seated over every folder, then only the shown ones (folder views, 2026-09-23): a hidden folder is off Home too.
   const seated = seatFolders(projects);
@@ -175,7 +182,7 @@ export function HomePage({
         ) : (
           <ul className="ui-inbox inbox-list">
             {waiting.slice(0, WAITING_SHOWN).map((d) => (
-              <Waiting key={`${d.task_id}\u0000${d.key}`} d={d} folders={seated} now={crew!.now} engine={crew!.engine != null} allowlist={allowlist} onApprove={onApprove} onOpenBox={onOpenBox} onDecide={onDecide} />
+              <Waiting key={`${d.task_id}\u0000${d.key}`} d={d} folders={seated} now={crew!.now} engine={crew!.engine != null} allowlist={allowlist} escalateArmed={armedFor(armed, d.task_id, d.key, Date.now())} onDisarm={() => onDisarm(d.task_id, d.key)} onApprove={onApprove} onOpenBox={onOpenBox} onDecide={onDecide} />
             ))}
           </ul>
         )}
@@ -195,6 +202,8 @@ function Waiting({
   now,
   engine = false,
   allowlist = null,
+  escalateArmed = false,
+  onDisarm,
   onApprove,
   onOpenBox,
   onDecide,
@@ -205,6 +214,8 @@ function Waiting({
   /** The Hermes engine (DESIGN.md 1.15): the item offers what it is, and a worker's question says so. */
   engine?: boolean;
   allowlist?: readonly string[] | null;
+  escalateArmed?: boolean;
+  onDisarm: () => void;
   onApprove: (task: string, key: string) => void;
   onOpenBox: (task: string, key: string, kind: "answer" | "deny") => void;
   onDecide: (task: string, key: string, kind: "retry" | "escalate") => void;
@@ -212,6 +223,11 @@ function Waiting({
   const offer = engine ? engineOffer(d, allowlist) : undefined;
   const folder = d.repo ? folders.find((f) => !f.removed && f.repo === d.repo) : undefined;
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === "Escape" && escalateArmed) {
+      e.preventDefault();
+      onDisarm();
+      return;
+    }
     const ctx = { boxOpen: false, answered: d.answered !== null };
     const action = offer ? engineKeyFor(e, ctx, offer) : inboxKey(e, ctx);
     if (!action) return;
@@ -228,6 +244,10 @@ function Waiting({
         keys
         tabIndex={0}
         onKeyDown={onKeyDown}
+        onBlur={(e) => {
+          if (escalateArmed && !e.currentTarget.contains(e.relatedTarget as Node | null)) onDisarm();
+        }}
+        escalateArmed={escalateArmed}
         question={d.summary || titleOf(d)}
         context={d.verb === "captain-hold" ? heldLine(d, now) : `${engine && isEngineQuestion(d) ? `${FROM_WORKER} · ` : ""}${titleOf(d)} · ${ageText(d.opened_at, now)}`}
         offer={offer}

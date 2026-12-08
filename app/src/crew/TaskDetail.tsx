@@ -6,6 +6,7 @@ import { Button, ChecksList, PanelBody, PanelFooter, PanelHeader, QuestionCard, 
 import { inboxKey } from "../ui/inboxKeys.ts";
 import { BADGE_OF, lanesOf, localMovedLine, reviewLine, shortCommit, worktreeLine } from "./board.ts";
 import { bareHead, checksOf, detailFailure, detailFor, prDetail, settingsLine, timelineOf, worktreeWord } from "./detail.ts";
+import { ARMED_LABEL, armedFor, type Armed } from "./armEscalate.ts";
 import { FROM_WORKER, engineKeyFor, engineOffer, isEngineQuestion } from "./answerEngine.ts";
 import { ageText, answeredText, copiedText, replyText } from "./inbox.ts";
 import { EnginePanelBody } from "./EngineParts.tsx";
@@ -30,6 +31,8 @@ export function TaskDetail({
   onOpenBox = () => {},
   onDecide = () => {},
   allowlist = null,
+  armed = null,
+  onDisarm = () => {},
 }: {
   id: string | null;
   hidden: boolean;
@@ -45,6 +48,10 @@ export function TaskDetail({
   onDecide?: (task: string, key: string, kind: "retry" | "escalate") => void;
   /** The cloud allow-list in force; null while unknown. A held item of another project is not offered Escalate. */
   allowlist?: readonly string[] | null;
+  /** The Escalate pressed once and waiting for its second press (crew/armEscalate.ts), if any. */
+  armed?: Armed;
+  /** Esc, or focus leaving the panel, ends its arming. */
+  onDisarm?: (task: string, key: string) => void;
 }) {
   /** The last answer, and the id it was for: null when the mirror never held that task. */
   const [answer, setAnswer] = useState<{ id: string; detail: CrewTaskDetail | null } | null>(null);
@@ -97,6 +104,7 @@ export function TaskDetail({
   const approveBlocked = decision && shown?.engine ? approveOff(shown.engine) : null;
   // On the Hermes engine the footer offers what the decision is (DESIGN.md 1.15): a question Answer and Deny, a ready one Approve, a held one nothing.
   const offer = decision && shown?.engine ? engineOffer(decision, allowlist) : null;
+  const escalateArmed = decision !== null && armedFor(armed, decision.task_id, decision.key, Date.now());
   const act = (action: "approve" | "answer" | "deny" | "retry" | "escalate") => {
     if (!decision) return;
     if (action === "approve") {
@@ -111,6 +119,11 @@ export function TaskDetail({
   // A, R, D and E while the panel holds focus, as on a focused inbox item (keymap.md).
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     if (!decision || (e.target instanceof HTMLElement && e.target.closest("textarea, input"))) return;
+    if (e.key === "Escape" && escalateArmed) {
+      e.preventDefault();
+      onDisarm(decision.task_id, decision.key);
+      return;
+    }
     const ctx = { boxOpen: false };
     const action = offer ? engineKeyFor(e, ctx, offer) : inboxKey(e, ctx);
     if (!action) return;
@@ -119,7 +132,15 @@ export function TaskDetail({
   };
 
   return (
-    <div className="crew-detail" hidden={hidden} data-task={shown?.task.id} onKeyDown={onKeyDown}>
+    <div
+      className="crew-detail"
+      hidden={hidden}
+      data-task={shown?.task.id}
+      onKeyDown={onKeyDown}
+      onBlur={(e) => {
+        if (escalateArmed && decision && !e.currentTarget.contains(e.relatedTarget as Node | null)) onDisarm(decision.task_id, decision.key);
+      }}
+    >
       {shown && !missing && (
         <PanelHeader
           cat={lane?.cat ?? undefined}
@@ -285,8 +306,8 @@ export function TaskDetail({
             </Button>
           )}
           {offer?.escalate && (
-            <Button kind="text" hint="E" data-testid="detail-escalate" onClick={() => act("escalate")}>
-              Escalate
+            <Button kind="text" hint="E" data-testid="detail-escalate" data-armed={escalateArmed ? "true" : "false"} onClick={() => act("escalate")}>
+              {escalateArmed ? ARMED_LABEL : "Escalate"}
             </Button>
           )}
           {offer?.retry && (

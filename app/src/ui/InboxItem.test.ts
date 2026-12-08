@@ -59,6 +59,22 @@ describe("what the item draws", () => {
     expect(r).toContain("inbox-retry");
     expect(r).not.toContain("inbox-escalate");
   });
+  test("Escalate reads Escalate until armed, then says what the second press does, with data-armed on the same button", () => {
+    const off = draw({ offer: { ...NONE, escalate: true }, onEscalate: noop });
+    expect(off).toMatch(/data-testid="inbox-escalate"[^>]*data-armed="false"|data-armed="false"[^>]*data-testid="inbox-escalate"/);
+    expect(off).toContain(">Escalate<");
+    expect(off).not.toContain("press again");
+    const on = draw({ offer: { ...NONE, escalate: true }, onEscalate: noop, escalateArmed: true });
+    expect(on).toMatch(/data-testid="inbox-escalate"[^>]*data-armed="true"|data-armed="true"[^>]*data-testid="inbox-escalate"/);
+    expect(on).toContain("Send to a cloud model: press again");
+    expect(on).not.toContain(">Escalate<");
+    expect(on).toContain("<kbd");
+  });
+  test("armed does nothing to Retry or to an item that does not offer Escalate", () => {
+    const m = draw({ offer: { ...NONE, retry: true }, onRetry: noop, escalateArmed: true });
+    expect(m).not.toContain("press again");
+    expect(m).toContain(">Retry<");
+  });
   test("an answered item draws no actions, held or not", () => {
     expect(draw({ offer: { ...NONE, retry: true, escalate: true }, answered: "Answered from the Mac at 14:05" })).not.toContain("inbox-retry");
   });

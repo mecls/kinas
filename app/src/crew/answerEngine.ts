@@ -61,13 +61,17 @@ export function engineKeyFor(e: { key: string; metaKey: boolean; ctrlKey: boolea
 export const FROM_WORKER = "From the worker";
 
 /** Whether Send is on, the words it would send, and the one line that says why it is off when there is something to say (an empty box says nothing). */
-export function answerWords(typed: string): { on: boolean; words: string | null; off: string | null } {
+export function answerWords(typed: string, noun: "answer" | "note" = "answer"): { on: boolean; words: string | null; off: string | null } {
   const checked = checkWords(typed);
+  const A = noun === "note" ? "A note" : "An answer";
   if (checked.ok) return { on: true, words: checked.words, off: null };
-  if (checked.why === "too-long") return { on: false, words: null, off: `An answer is at most ${MAX_WORDS_BYTES} bytes: shorten it.` };
-  if (checked.why === "control") return { on: false, words: null, off: "An answer can't hold control characters." };
+  if (checked.why === "too-long") return { on: false, words: null, off: `${A} is at most ${MAX_WORDS_BYTES} bytes: shorten it.` };
+  if (checked.why === "control") return { on: false, words: null, off: `${A} can't hold control characters.` };
   return { on: false, words: null, off: null };
 }
+
+/** The words of whichever box is open: a Deny's is a note, a question's an answer. */
+export const boxWords = (typed: string, box: "answer" | "deny") => answerWords(typed, box === "deny" ? "note" : "answer");
 
 /** How an answer's last try ended, and the id it used. */
 export interface AnswerTry {

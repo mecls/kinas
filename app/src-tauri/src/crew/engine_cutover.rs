@@ -5,6 +5,7 @@
 
 use super::engine_read::{engine_of, Engine};
 use super::CrewError;
+use crate::cutover_backup::{counts_text, day_of, make_private_dir, open_backup, seal, vacuum_into, write_new, BackupRoot, BACKUP_KEEP_DAYS, DAY_MS};
 use crate::readers::runtime::ReaderControl;
 use crate::store::{now_ms, Store};
 use rusqlite::{params, Connection, Transaction, TransactionBehavior};
@@ -119,11 +120,6 @@ fn flip_with(conn: &mut Connection, org: &str, to: Engine, now: i64, work: impl 
     };
     let detail = serde_json::json!({ "to": to.as_str(), "before": preflight.before, "after": preflight.after }).to_string();
     tx.execute("INSERT INTO engine_cutover_steps (org_id, at, kind, ref, detail) VALUES (?1, ?2, ?3, NULL, ?4)", params![org, now, kind, detail])?;
-    // The step is the engine's own table, so the old tables are counted once more: nothing the flip did after the first proof
-    // (there is nothing) can have moved one.
-    if let Some((table, b, a)) = first_difference(&before, &old_counts(&tx)?) {
-        return Err(FlipError::Moved { table, before: b, after: a });
-    }
     tx.commit()?;
     Ok(preflight)
 }
@@ -187,6 +183,8 @@ pub(crate) struct FirstTask {
     /// The commit the captain approved: the 40 digits in the key of the decision they approved.
     pub approved_sha: String,
     pub run_id: i64,
+    /// How the approval is known: see `APPROVAL_BASES`.
+    pub approval: &'static str,
     /// What ties the approved commit to the tested one: `tested_sha` when the store holds one, else the latest run alone.
     pub tie: &'static str,
 }
@@ -231,17 +229,22 @@ pub(crate) fn first_task_check(conn: &Connection, org: &str, task: &str) -> Resu
     if !runs.iter().all(|r| r.1.as_deref() == Some("local")) || !latest_passed || tests.as_deref() != Some("passed") || escalated_at.is_some() || escalated_event > 0 {
         return Err(no_local());
     }
-    let approved_sha = approved_commit(conn, org, task).ok_or_else(|| refusal("no-approval", "You have not approved a pull request of that task in Kinas."))?;
+    let (approved_sha, approval) = approved_commit(conn, org, task).ok_or_else(|| refusal("no-approval", "Kinas has no record that you approved a pull request of that task."))?;
     if tested_sha.as_deref().is_some_and(|sha| sha != approved_sha) {
         return Err(no_local());
     }
     let pr_url = pr_url.filter(|u| !u.trim().is_empty()).ok_or_else(|| refusal("no-pr", "That task has no pull request on record."))?;
-    Ok(FirstTask { task: task.to_string(), title, pr_url, approved_sha, run_id, tie: if tested_sha.is_some() { "tested-sha" } else { "latest-local-run" } })
+    Ok(FirstTask { task: task.to_string(), title, pr_url, approved_sha, run_id, approval, tie: if tested_sha.is_some() { "tested-sha" } else { "latest-local-run" } })
 }
 
-/// The commit the captain approved for a task: the digits in the key of the ready-to-merge decision their latest delivered Approve
-/// was given to. None when there is no such approval, or the decision it names is not one the Mac holds.
-fn approved_commit(conn: &Connection, org: &str, task: &str) -> Option<String> {
+/// How the captain's approval of a task's pull request is known, strongest first: `answer-recorded` (a delivered Approve in
+/// `engine_answers`, which nothing on the Mac writes yet), or `decision-closed-and-merged` (the ready-to-merge decision the Mac held
+/// is closed and the lab says the task merged; nothing but the captain's Approve, here or on GitHub, merges, since workers may not).
+const APPROVAL_BASES: [&str; 2] = ["answer-recorded", "decision-closed-and-merged"];
+
+/// The commit the captain approved for a task and how that is known: the digits in the key of the ready-to-merge decision. None
+/// when there is no such approval, or the decision it names is not one the Mac holds.
+fn approved_commit(conn: &Connection, org: &str, task: &str) -> Option<(String, &'static str)> {
     let item_keys: Vec<String> = conn
         .prepare("SELECT item_key FROM engine_answers WHERE org_id = ?1 AND task_id = ?2 AND kind = 'approve' AND outcome = 'delivered' ORDER BY delivered_at DESC, request_id")
         .ok()?
@@ -249,14 +252,29 @@ fn approved_commit(conn: &Connection, org: &str, task: &str) -> Option<String> {
         .ok()?
         .collect::<rusqlite::Result<_>>()
         .ok()?;
-    item_keys.iter().find_map(|item| {
+    let recorded = item_keys.iter().find_map(|item| {
         let mut parts = item.split('@');
         let (t, key) = (parts.next()?, parts.next()?);
         let held: i64 = conn
             .query_row("SELECT count(*) FROM engine_decisions WHERE org_id = ?1 AND task_id = ?2 AND key = ?3 AND verb = 'ready-to-merge'", params![org, task, key], |r| r.get(0))
             .ok()?;
         (t == task && super::engine::decision_key(key) && held > 0).then(|| key.trim_start_matches("ready-").to_string())
-    })
+    });
+    if let Some(sha) = recorded {
+        return Some((sha, APPROVAL_BASES[0]));
+    }
+    let merged_event: i64 = conn.query_row("SELECT count(*) FROM engine_events WHERE org_id = ?1 AND task_id = ?2 AND word = 'merged'", params![org, task], |r| r.get(0)).ok()?;
+    if merged_event == 0 {
+        return None;
+    }
+    let keys: Vec<String> = conn
+        .prepare("SELECT key FROM engine_decisions WHERE org_id = ?1 AND task_id = ?2 AND verb = 'ready-to-merge' AND closed_at IS NOT NULL ORDER BY closed_at DESC, opened_at DESC, key")
+        .ok()?
+        .query_map(params![org, task], |r| r.get(0))
+        .ok()?
+        .collect::<rusqlite::Result<_>>()
+        .ok()?;
+    keys.iter().find(|k| super::engine::decision_key(k)).map(|k| (k.trim_start_matches("ready-").to_string(), APPROVAL_BASES[1]))
 }
 
 /// How a step ended.
@@ -301,7 +319,7 @@ pub(crate) fn record_first_task(conn: &Connection, org: &str, task: &str, now: i
         Err(r) => return Ok(CutoverResult::refused(r)),
     };
     let detail = serde_json::json!({
-        "task": found.task, "pr_url": found.pr_url, "approved_commit": found.approved_sha, "run": found.run_id, "tie": found.tie,
+        "task": found.task, "pr_url": found.pr_url, "approved_commit": found.approved_sha, "approval": found.approval, "run": found.run_id, "tie": found.tie,
         "events_epoch": events_epoch(conn, org),
     })
     .to_string();
@@ -341,60 +359,6 @@ pub(crate) fn record_reboot_check(conn: &Connection, org: &str, now: i64) -> Res
     Ok(CutoverResult::done())
 }
 
-const DAY_MS: i64 = 86_400_000;
-/// How long a backup is kept before the captain may delete it: 14 days, named in its `RESTORE.txt`. Nothing in Kinas deletes it.
-pub(crate) const BACKUP_KEEP_DAYS: i64 = 14;
-/// The folder under the home in which the captain's backups live by default; the injected root replaces it in tests and the e2e.
-const DEFAULT_ROOT: &str = "backups/kinas";
-
-/// Where backups go: `~/backups/kinas` in production; a temp folder in tests and the e2e (`KINAS_BACKUP_ROOT`). The app creates
-/// folders and files under it and nothing else: it has no code that removes anything.
-pub struct BackupRoot(pub std::path::PathBuf);
-
-impl BackupRoot {
-    pub fn from_env() -> Self {
-        let named = std::env::var_os("KINAS_BACKUP_ROOT").filter(|v| !v.to_string_lossy().trim().is_empty()).map(std::path::PathBuf::from);
-        BackupRoot(named.unwrap_or_else(|| std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_else(|| std::path::PathBuf::from("/")).join(DEFAULT_ROOT)))
-    }
-}
-
-/// The date of a moment, `2026-12-08`, on the Lisbon calendar every date in the app uses.
-fn day_of(ms: i64) -> String {
-    jiff::Timestamp::from_millisecond(ms).ok().and_then(|t| t.in_tz("Europe/Lisbon").ok()).map(|z| z.strftime("%Y-%m-%d").to_string()).unwrap_or_else(|| "0000-00-00".into())
-}
-
-fn counts_text(counts: &BTreeMap<String, i64>) -> String {
-    counts.iter().map(|(t, n)| format!("{t}\t{n}\n")).collect()
-}
-
-/// The store copied whole into a file that does not exist yet (SQLite refuses one that does), consistent as of now.
-fn vacuum_into(conn: &Connection, target: &std::path::Path) -> rusqlite::Result<()> {
-    conn.execute("VACUUM INTO ?1", params![target.to_string_lossy()])?;
-    Ok(())
-}
-
-/// A read-only, immutable open of a file that never changes while it is read: a backup. No journal or lock file is made beside it.
-fn open_backup(path: &std::path::Path) -> rusqlite::Result<Connection> {
-    let mut uri = String::from("file:");
-    for b in path.to_string_lossy().bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'/' | b'-' | b'_' | b'.' | b'~') {
-            uri.push(b as char);
-        } else {
-            uri.push_str(&format!("%{b:02X}"));
-        }
-    }
-    uri.push_str("?mode=ro&immutable=1");
-    Connection::open_with_flags(uri, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI)
-}
-
-/// A new file, owner-only; an existing one is an error (never overwritten).
-fn write_new(path: &std::path::Path, text: &str) -> std::io::Result<()> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
-    f.write_all(text.as_bytes())
-}
-
 /// The backup (build spec section 26 D2): the store's own copy, verified, under the injected root. The caller holds the store's one
 /// connection (`conn`) from before the first count until after the last, so the app cannot write between them; the CLI opens the
 /// store read-only. `copy` makes the file; production hands `vacuum_into`, and a test hands one that spoils the copy, since the
@@ -408,7 +372,6 @@ fn backup_with(
     now: i64,
     copy: impl FnOnce(&Connection, &std::path::Path) -> rusqlite::Result<()>,
 ) -> Result<CutoverResult, String> {
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     let dir = root.join(format!("{}-engine-cutover", day_of(now)));
     let file = dir.join("kinas.sqlite");
     if file.exists() || dir.join("FAILED").exists() {
@@ -421,14 +384,14 @@ fn backup_with(
             format!("A backup folder for today is already there ({}). Kinas never overwrites or removes a backup: move that folder aside yourself, then try again.", dir.display()),
         )));
     }
-    if let Err(e) = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir) {
+    if let Err(e) = make_private_dir(&dir) {
         return Ok(CutoverResult::refused(refusal("backup-failed", format!("Kinas could not make the backup folder ({e}), so it took no backup."))));
     }
     let live = all_counts(conn).map_err(|e| e.to_string())?;
     if let Err(e) = copy(conn, &file) {
         return Ok(CutoverResult::refused(refusal("backup-failed", format!("Kinas could not make the copy ({e}), so it took no backup. Anything it left is in {}.", dir.display()))));
     }
-    let _ = std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600));
+    seal(&file);
     // Opened read-only, as a separate file: its own rows are counted, and its own pages checked.
     let verdict: Result<BTreeMap<String, i64>, String> = open_backup(&file).map_err(|e| e.to_string()).and_then(|c| {
         let integrity: String = c.query_row("PRAGMA integrity_check", [], |r| r.get(0)).map_err(|e| e.to_string())?;
@@ -1054,6 +1017,7 @@ mod tests {
         let detail: serde_json::Value = serde_json::from_str(step.detail.as_deref().unwrap()).unwrap();
         assert_eq!(detail["pr_url"], "https://github.com/example-owner/scratch-repo/pull/7");
         assert_eq!(detail["approved_commit"], SHA);
+        assert_eq!(detail["approval"], "answer-recorded");
         assert_eq!(detail["events_epoch"], "e100");
         assert_eq!(detail["tie"], "latest-local-run", "the Mac stores no tested commit, and the detail says which tie was used");
         assert_eq!(record_first_task(&conn, &org, "t_whatever", NOW + 1).unwrap(), CutoverResult::already(), "already recorded, whatever the id");
@@ -1332,15 +1296,18 @@ mod tests {
         assert_eq!(steps(&store3.conn()), 0);
     }
 
-    /// The captain's rule, in the source: the app has no code path that deletes, renames or truncates anything. Fails if this
-    /// module's own code (everything above its tests) calls any function that does, so no path can reach the backup root.
+    /// The captain's rule, in the source: the app has no code path that deletes, renames or truncates anything. Fails if either file
+    /// of the cut-over's code (this one and the file side of the backup, everything above their tests) calls any function that does,
+    /// so no path can reach the backup root.
     #[test]
-    fn the_module_has_no_code_that_deletes_renames_or_truncates_a_file() {
-        let source = include_str!("engine_cutover.rs");
-        let code = source.split("#[cfg(test)]").next().unwrap();
+    fn the_cutovers_code_has_nothing_that_deletes_renames_or_truncates_a_file() {
         let words = ["remove_file", "remove_dir", "fs::remove", "unlink", "fs::rename", "::rename(", "truncate", "set_len", "OpenOptions::truncate", ".truncate(", "File::create(", "fs::write("];
-        for w in words {
-            assert!(!code.lines().filter(|l| !l.trim_start().starts_with("//")).any(|l| l.contains(w)), "the module's code contains {w}");
+        for (name, source) in [("engine_cutover.rs", include_str!("engine_cutover.rs")), ("cutover_backup.rs", include_str!("../cutover_backup.rs"))] {
+            assert!(source.len() > 2_000, "{name} was read");
+            let code = source.split("#[cfg(test)]").next().unwrap();
+            for w in words {
+                assert!(!code.lines().filter(|l| !l.trim_start().starts_with("//")).any(|l| l.contains(w)), "{name}'s code contains {w}");
+            }
         }
         // The control: the scan does see such a call.
         let planted = "fn x() { std::fs::remove_file(p); }";
@@ -1944,6 +1911,11 @@ mod tests {
             }
         }
         assert_eq!(copy.file_name().and_then(|n| n.to_str()), Some("kinas.sqlite"), "the copy is a file called kinas.sqlite");
+        // The first look at the copy ignores a journal (it is opened immutable), so a copy with one beside it would be read stale.
+        for side in ["kinas.sqlite-wal", "kinas.sqlite-shm"] {
+            let f = copy.with_file_name(side);
+            assert!(!f.exists() || std::fs::metadata(&f).unwrap().len() == 0, "{} sits beside the copy: make the copy a single file (sqlite3 .backup writes one)", f.display());
+        }
         assert!(out.is_dir(), "the output folder exists");
         assert!(!out.join("rehearsal-counts.txt").exists(), "an earlier proof is never overwritten");
         let mut text = String::new();
@@ -2153,5 +2125,44 @@ mod tests {
         let (reason, _) = refused(backup_with(&conn, store.path(), root.path(), &org, NOW, damage));
         assert_eq!(reason, "backup-unverified");
         assert_eq!(steps(&conn), 0);
+    }
+
+    /// Nothing on the Mac writes a delivered Approve to `engine_answers` yet, so on a real store the approval is known from what the
+    /// Mac does hold: the ready-to-merge decision closed, and the lab's word and event that the task merged. Fails if that is not
+    /// accepted (the switch could never be reached), if the basis is not named in the step, or if a decision still open, a task with no
+    /// merged event, another kind of decision or a key that is not a commit's is taken for an approval.
+    #[test]
+    fn with_no_recorded_approve_a_closed_ready_decision_and_the_merged_word_are_the_approval() {
+        let setup = |spoil: &str| {
+            let (_d, store) = open();
+            let org = store.org_id().to_string();
+            {
+                let conn = store.conn();
+                engine_read(&conn, &org, NOW, "e100");
+                seed_first_task(&conn, &org, TASK);
+                exec(&conn, "DELETE FROM engine_answers");
+                exec(&conn, &format!("INSERT INTO engine_events (org_id, task_id, project, word, at) VALUES ('{org}', '{TASK}', 'scratch-repo', 'merged', 9)"));
+                exec(&conn, spoil);
+            }
+            (_d, store, org)
+        };
+        let (_d, store, org) = setup("SELECT 1");
+        let conn = store.conn();
+        assert_eq!(record_first_task(&conn, &org, TASK, NOW).unwrap(), CutoverResult::done());
+        let detail: serde_json::Value = serde_json::from_str(latest_step(&conn, &org, "first-real-task").unwrap().unwrap().detail.as_deref().unwrap()).unwrap();
+        assert_eq!((&detail["approval"], &detail["approved_commit"]), (&serde_json::json!("decision-closed-and-merged"), &serde_json::json!(SHA)));
+        drop(conn);
+        for (what, spoil) in [
+            ("a decision still open", "UPDATE engine_decisions SET closed_at = NULL"),
+            ("no merged event", "DELETE FROM engine_events"),
+            ("not a ready pull request", "UPDATE engine_decisions SET verb = 'question'"),
+            ("a key that is not a commit's", "UPDATE engine_decisions SET key = 'ready-57'"),
+            ("no decision at all", "DELETE FROM engine_decisions"),
+        ] {
+            let (_d, store, org) = setup(spoil);
+            let conn = store.conn();
+            assert_eq!(refused(record_first_task(&conn, &org, TASK, NOW)).0, "no-approval", "{what}");
+            assert_eq!(steps(&conn), 0, "{what}");
+        }
     }
 }

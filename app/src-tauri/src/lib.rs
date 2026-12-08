@@ -1,6 +1,7 @@
 mod cli_link;
 mod commands;
 mod crew;
+mod cutover_backup;
 mod herdr;
 mod keychain;
 mod login_path;
@@ -110,7 +111,7 @@ pub fn run() {
         .manage(reader::ReaderState::default())
         .manage(reader::changes::ChangesState::default())
         .manage(search::Index::default())
-        .manage(crew::engine_cutover::BackupRoot::from_env())
+        .manage(cutover_backup::BackupRoot::from_env())
         .manage(recent::RecentMemory::default())
         .invoke_handler(tauri::generate_handler![
             commands::store_info,

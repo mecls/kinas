@@ -19,6 +19,7 @@ pub const MIGRATIONS: &[(i64, &str)] = &[
     (10, include_str!("../../../migrations/0010_crew_worktree_scan.sql")),
     (11, include_str!("../../../migrations/0011_crew_local_moved.sql")),
     (12, include_str!("../../../migrations/0012_engine.sql")),
+    (13, include_str!("../../../migrations/0013_engine_advisory_note.sql")),
 ];
 
 pub const DB_FILE: &str = "kinas.sqlite";
@@ -681,7 +682,8 @@ mod tests {
         for (name, rows) in &rows_before {
             let mut kept = rows_after.get(name).cloned().unwrap_or_default();
             if name == "schema_migrations" {
-                assert_eq!(kept.len(), rows.len() + 1, "schema_migrations gains exactly 0012");
+                let later = MIGRATIONS.iter().filter(|(v, _)| *v > 11).count();
+                assert_eq!(kept.len(), rows.len() + later, "schema_migrations gains exactly the migrations after 0011");
                 kept.truncate(rows.len());
             }
             assert_eq!(&kept, rows, "{name}: rows changed by 0012");
@@ -691,5 +693,82 @@ mod tests {
         }
         assert!(conn.execute("INSERT INTO engine_state (org_id, engine) VALUES ('org-1', 'claude')", []).is_err(), "only the two engines");
         assert!(conn.execute("INSERT INTO engine_events (org_id, task_id, project, word, at) VALUES ('org-1', 't_00000000', 'p', 'status', 1)", []).is_err(), "only the contract's event words");
+    }
+
+    /// The advisory review's note (build spec §22 D9): 0013 adds one nullable column to `engine_task_state` and nothing else.
+    /// Held at three levels: the SQL is exactly that one statement; every other table and index of a v12 store keeps its
+    /// byte-identical `sqlite_master` text; and a v12 store seeded with a row in every table, migrated, keeps every row of
+    /// every table value for value, the engine's task state rows gaining the column as NULL, never as a made-up value.
+    ///
+    /// Fails if 0013 ever drops, rebuilds, renames, rewrites or backfills anything, or adds a column that is not nullable.
+    #[test]
+    fn migration_0013_adds_one_nullable_column_and_changes_nothing_else() {
+        let sql = MIGRATIONS.iter().find(|(v, _)| *v == 13).expect("0013 listed").1;
+        let statements: Vec<&str> = sql.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("--")).collect();
+        assert_eq!(statements, ["ALTER TABLE engine_task_state ADD COLUMN advisory_note TEXT;"]);
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(DB_FILE);
+        let (objects_before, rows_before) = {
+            let mut conn = Connection::open(&path).unwrap();
+            conn.execute_batch("CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL)").unwrap();
+            for (version, sql) in MIGRATIONS.iter().filter(|(v, _)| *v <= 12) {
+                let tx = conn.transaction().unwrap();
+                tx.execute_batch(sql).unwrap();
+                tx.execute("INSERT INTO schema_migrations (version, applied_at) VALUES (?1, 0)", params![version]).unwrap();
+                tx.commit().unwrap();
+            }
+            conn.execute_batch(
+                "INSERT INTO orgs (id, name, created_at) VALUES ('org-1', 'test', 0);
+                 INSERT INTO settings (org_id, key, value) VALUES ('org-1', 'appearance', '\"dark\"');
+                 INSERT INTO crew_tasks (org_id, id, kind, snapshot_generated, first_seen_at, last_seen_at) VALUES ('org-1', 'live-9c2e', 'scout', 'g', 2, 3);
+                 INSERT INTO engine_state (org_id, engine, observed_at, status, version, info) VALUES ('org-1', 'hermes', 5, 'up', '0.23.6', '{}');
+                 INSERT INTO engine_tasks (org_id, id, project, title, lane, first_seen_at, last_seen_at) VALUES ('org-1', 't_0a1b2c3d', 'scratch-repo', 'A task', 'pi-local', 1, 5);
+                 INSERT INTO engine_task_state (org_id, task_id, word, lane, model_kind, tests_state, security_state, advisory, corrections, tokens_source, observed_at)
+                   VALUES ('org-1', 't_0a1b2c3d', 'ready', 'pi-local', 'local', 'passed', 'passed', 'consistent', 1, 'unknown', 5);
+                 INSERT INTO engine_task_state (org_id, task_id, word, lane, model_kind, tests_state, security_state, advisory, corrections, escalation_reason, escalation_at, tokens_source, observed_at)
+                   VALUES ('org-1', 't_0a1b2c3e', 'working', 'pi-cloud', 'cloud', 'not-run', 'not-run', 'none', 0, 'captain', 4, 'unknown', 5);
+                 INSERT INTO engine_runs (org_id, task_id, run_id, attempt) VALUES ('org-1', 't_0a1b2c3d', 3, 1);
+                 INSERT INTO engine_events (org_id, task_id, project, word, at) VALUES ('org-1', 't_0a1b2c3d', 'scratch-repo', 'ready', 5);
+                 INSERT INTO engine_decisions (org_id, task_id, key, verb, summary, opened_at) VALUES ('org-1', 't_0a1b2c3d', 'ready-0123456789abcdef0123456789abcdef01234567', 'ready-to-merge', 's', 5);
+                 INSERT INTO engine_answers (org_id, request_id, task_id, item_key, kind, origin, outcome) VALUES ('org-1', 'r1', 't_0a1b2c3d', 'k', 'answer', 'mac', 'delivered');",
+            )
+            .unwrap();
+            let rows = all_rows(&conn);
+            for table in ["orgs", "settings", "crew_tasks", "engine_state", "engine_tasks", "engine_task_state", "engine_runs", "engine_events", "engine_decisions", "engine_answers"] {
+                assert!(!rows[table].is_empty(), "the v12 store has a row in {table}");
+            }
+            (schema_objects(&conn), rows)
+        };
+
+        let store = Store::open(dir.path()).unwrap();
+        assert_eq!(count(&store, "SELECT MAX(version) FROM schema_migrations"), MIGRATIONS.last().unwrap().0);
+        let conn = store.conn();
+        let objects_after = schema_objects(&conn);
+        let changed: Vec<&(String, String, String, Option<String>)> = objects_before.iter().filter(|o| !objects_after.contains(o)).collect();
+        assert_eq!(changed.len(), 1, "0013 changes one schema object: {changed:?}");
+        assert_eq!((changed[0].0.as_str(), changed[0].1.as_str()), ("table", "engine_task_state"));
+        assert!(objects_after.len() == objects_before.len(), "0013 creates and drops no table or index");
+        let columns = |c: &Connection| -> Vec<(String, String, i64, i64)> {
+            c.prepare("SELECT name, type, \"notnull\", pk FROM pragma_table_info('engine_task_state')").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap().map(Result::unwrap).collect()
+        };
+        let after_columns = columns(&conn);
+        assert_eq!(after_columns.last().unwrap(), &("advisory_note".to_string(), "TEXT".to_string(), 0, 0), "a nullable TEXT column, last");
+        assert_eq!(after_columns.len(), 28, "the 27 columns it had, and one");
+
+        let rows_after = all_rows(&conn);
+        for (name, rows) in &rows_before {
+            let mut kept = rows_after.get(name).cloned().unwrap_or_default();
+            if name == "schema_migrations" {
+                assert_eq!(kept.len(), rows.len() + MIGRATIONS.iter().filter(|(v, _)| *v > 12).count(), "schema_migrations gains exactly the migrations after 0012");
+                kept.truncate(rows.len());
+            }
+            if name == "engine_task_state" {
+                for row in &mut kept {
+                    assert_eq!(row.pop(), Some(rusqlite::types::Value::Null), "the new column starts NULL on every row");
+                }
+            }
+            assert_eq!(&kept, rows, "{name}: rows changed by 0013");
+        }
     }
 }

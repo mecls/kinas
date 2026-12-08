@@ -114,6 +114,8 @@ pub struct EngineTaskView {
     pub tests: TestsView,
     pub security: SecurityView,
     pub advisory: String,
+    /// Hermes's advisory review, in words, as the lab gave them; null when there are none. Shown, never read for a decision.
+    pub advisory_note: Option<String>,
     pub corrections: i64,
     pub escalation: Option<EscalationView>,
     pub tokens: TokensView,
@@ -241,7 +243,7 @@ const TASK_SELECT: &str = "SELECT t.id, t.project, t.title, t.lane, t.first_seen
        r.model, r.harness, r.sandbox, r.worktree_name, r.activity, r.run_status,
        (SELECT e.at FROM engine_events e WHERE e.org_id = t.org_id AND e.task_id = t.id ORDER BY e.at DESC, e.id DESC LIMIT 1),
        (SELECT e.word FROM engine_events e WHERE e.org_id = t.org_id AND e.task_id = t.id ORDER BY e.at DESC, e.id DESC LIMIT 1),
-       r.harness_version
+       r.harness_version, s.advisory_note
      FROM engine_tasks t
      JOIN engine_task_state s ON s.org_id = t.org_id AND s.task_id = t.id
      LEFT JOIN engine_runs r ON r.org_id = t.org_id AND r.task_id = t.id
@@ -266,6 +268,7 @@ fn task_row(r: &rusqlite::Row) -> rusqlite::Result<TaskRow> {
         tests: TestsView { state: r.get(14)?, passed: r.get(15)?, failed: r.get(16)? },
         security: SecurityView { state: r.get(17)?, findings: r.get(18)? },
         advisory: r.get(19)?,
+        advisory_note: r.get(38)?,
         corrections: r.get(20)?,
         escalation: r.get::<_, Option<i64>>(22)?.map(|at| EscalationView { reason: r.get(21).ok().flatten(), at }),
         tokens: TokensView { input: r.get(23)?, out: r.get(24)?, source: r.get(25)? },
@@ -654,7 +657,7 @@ mod tests {
                 "lab_word": "queued", "lane": "pi-local", "model_kind": "local", "queue_position": 1, "wait_estimate_s": 900,
                 "tests": {"state": "not-run", "passed": null, "failed": null},
                 "security": {"state": "not-run", "findings": null},
-                "advisory": "none", "corrections": 0, "escalation": null,
+                "advisory": "none", "advisory_note": null, "corrections": 0, "escalation": null,
                 "tokens": {"in": null, "out": null, "source": "unknown"},
                 "last_activity_at": null, "model": null, "harness": null, "sandbox": null, "worktree": null, "activity": null, "run_status": null
             })
@@ -666,7 +669,7 @@ mod tests {
                 "lab_word": "working", "lane": "pi-local", "model_kind": "local", "queue_position": null, "wait_estimate_s": null,
                 "tests": {"state": "not-run", "passed": null, "failed": null},
                 "security": {"state": "not-run", "findings": null},
-                "advisory": "none", "corrections": 0, "escalation": null,
+                "advisory": "none", "advisory_note": null, "corrections": 0, "escalation": null,
                 "tokens": {"in": null, "out": null, "source": "unknown"},
                 "last_activity_at": 1796590500000u64, "model": "local-default", "harness": "pi 0.85.1", "sandbox": "bwrap",
                 "worktree": "wt-0a1b", "activity": "editing a test file", "run_status": "working"
@@ -678,6 +681,11 @@ mod tests {
         assert_eq!(cloud["tokens"], json!({"in": 40000, "out": 5200, "source": "estimated"}));
         assert_eq!(cloud["tests"], json!({"state": "passed", "passed": 4, "failed": 0}));
         assert_eq!(cloud["advisory"], json!("concerns"));
+        assert_eq!(cloud["advisory_note"], json!("The report says the tests passed but names no test for the new check."));
+        assert_eq!(view("t_00000007")["advisory_note"], json!("The report matches the request."));
+        assert_eq!(view("t_00000007")["advisory"], json!("consistent"));
+        // A task with no note draws null, never an empty string, and the key is always there.
+        assert!(snap.tasks.iter().all(|t| serde_json::to_value(t.engine.as_ref().unwrap()).unwrap().as_object().unwrap().contains_key("advisory_note")));
         assert_eq!(view("t_000000f1")["escalation"], json!({"reason": null, "at": 1796589500000u64}));
         // The shared row names the engine's view only when there is one, and the Firstmate era's rows never carry it.
         let row = serde_json::to_value(snap.tasks.iter().find(|t| t.id == "t_00000002").unwrap()).unwrap();
@@ -802,7 +810,7 @@ mod tests {
                 "lab_word": "working", "lane": "pi-local", "model_kind": "local", "queue_position": null, "wait_estimate_s": null,
                 "tests": {"state": "not-run", "passed": null, "failed": null},
                 "security": {"state": "not-run", "findings": null},
-                "advisory": "none", "corrections": 0, "escalation": null,
+                "advisory": "none", "advisory_note": null, "corrections": 0, "escalation": null,
                 "tokens": {"in": null, "out": null, "source": "unknown"},
                 "last_activity_at": 1796590500000u64, "model": "local-default", "harness": "pi 0.85.1", "sandbox": "bwrap",
                 "worktree": "wt-0a1b", "activity": "editing a test file", "run_status": "working",

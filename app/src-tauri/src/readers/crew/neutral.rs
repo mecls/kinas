@@ -348,6 +348,9 @@ pub(crate) struct TaskOut {
     pub tests: TestsOut,
     pub security: SecurityOut,
     pub advisory: AdvisoryState,
+    /// The advisory review's words: null when there are none, never missing, never empty.
+    #[serde(deserialize_with = "required")]
+    pub advisory_note: Option<NonEmpty<600>>,
     pub corrections: Int,
     #[serde(deserialize_with = "required")]
     pub escalation: Option<EscalationOut>,
@@ -588,8 +591,8 @@ pub(crate) fn apply_neutral(tx: &rusqlite::Transaction, org: &str, r: &NeutralRe
         tx.execute(
             "INSERT INTO engine_task_state (org_id, task_id, word, lane, model_kind, queue_position, wait_estimate_s, pr_url, pr_number, pr_checks_total,
                pr_checks_failed, tests_state, tests_passed, tests_failed, security_state, security_findings, advisory, corrections, escalation_reason,
-               escalation_at, tokens_in, tokens_out, tokens_source, last_activity_at, started_at, ended_at, observed_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)
+               escalation_at, tokens_in, tokens_out, tokens_source, last_activity_at, started_at, ended_at, observed_at, advisory_note)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28)
              ON CONFLICT (org_id, task_id) DO UPDATE SET word = excluded.word, lane = excluded.lane, model_kind = excluded.model_kind,
                queue_position = excluded.queue_position, wait_estimate_s = excluded.wait_estimate_s, pr_url = excluded.pr_url, pr_number = excluded.pr_number,
                pr_checks_total = excluded.pr_checks_total, pr_checks_failed = excluded.pr_checks_failed, tests_state = excluded.tests_state,
@@ -597,7 +600,8 @@ pub(crate) fn apply_neutral(tx: &rusqlite::Transaction, org: &str, r: &NeutralRe
                security_findings = excluded.security_findings, advisory = excluded.advisory, corrections = excluded.corrections,
                escalation_reason = excluded.escalation_reason, escalation_at = excluded.escalation_at, tokens_in = excluded.tokens_in,
                tokens_out = excluded.tokens_out, tokens_source = excluded.tokens_source, last_activity_at = excluded.last_activity_at,
-               started_at = excluded.started_at, ended_at = excluded.ended_at, observed_at = excluded.observed_at",
+               started_at = excluded.started_at, ended_at = excluded.ended_at, observed_at = excluded.observed_at,
+               advisory_note = excluded.advisory_note",
             params![
                 org,
                 t.id.0,
@@ -626,6 +630,7 @@ pub(crate) fn apply_neutral(tx: &rusqlite::Transaction, org: &str, r: &NeutralRe
                 opt(&t.started_at),
                 opt(&t.ended_at),
                 now,
+                t.advisory_note.as_ref().map(|n| n.0.as_str()),
             ],
         )?;
     }
@@ -868,7 +873,7 @@ mod tests {
 
     #[test]
     fn a_nullable_field_must_be_present_and_an_unknown_field_is_refused() {
-        for (path, key) in [("/tasks/0", "pr"), ("/tasks/0", "escalation"), ("/tasks/0", "queue_position"), ("/workers/0", "ended_at"), ("/events/items/0", "value"), ("/engine/checks/0", "why")] {
+        for (path, key) in [("/tasks/0", "pr"), ("/tasks/0", "escalation"), ("/tasks/0", "advisory_note"), ("/tasks/0", "queue_position"), ("/workers/0", "ended_at"), ("/events/items/0", "value"), ("/engine/checks/0", "why")] {
             let text = changed(|r| {
                 r.pointer_mut(path).unwrap().as_object_mut().unwrap().remove(key);
             });
@@ -933,6 +938,29 @@ mod tests {
             assert!(parse(&task("title", json!(format!("a{c}b")))).is_err(), "control character {:?}", c);
         }
         assert!(parse(&task("title", json!("a b \u{80} é"))).is_ok(), "U+0080 and above are not control characters here");
+    }
+
+    /// The advisory review's note (build spec §22 D9) is `null` or non-empty text of at most 600 UTF-16 units with no control
+    /// character, the contract's `nullable(nonEmpty(600))`; absent is refused (it may be null, never missing).
+    #[test]
+    fn the_advisory_note_is_null_or_non_empty_text_of_at_most_600_units() {
+        let note = |v: Value| changed(|r| r["tasks"][7]["advisory_note"] = v);
+        assert!(parse(&note(Value::Null)).is_ok());
+        assert!(parse(&note(json!("x"))).is_ok());
+        assert!(parse(&note(json!("a".repeat(600)))).is_ok());
+        assert!(parse(&note(json!("😀".repeat(300)))).is_ok(), "300 emoji are 600 units");
+        assert!(parse(&note(json!("a b \u{80} é"))).is_ok());
+        for bad in [json!(""), json!("a".repeat(601)), json!("😀".repeat(301)), json!(3), json!(true), json!(["a"]), json!({"a": 1})] {
+            assert!(parse(&note(bad.clone())).is_err(), "{bad}");
+        }
+        for c in ['\u{0}', '\u{1f}', '\u{7f}', '\n', '\t'] {
+            assert!(parse(&note(json!(format!("a{c}b")))).is_err(), "control character {c:?}");
+        }
+        let reading = parse(&fixture("reading.full.synthetic.json")).unwrap();
+        let notes: Vec<Option<&str>> = reading.tasks.iter().map(|t| t.advisory_note.as_ref().map(|n| n.0.as_str())).collect();
+        assert_eq!(notes.iter().filter(|n| n.is_some()).count(), 2);
+        assert_eq!(notes[7], Some("The report matches the request."));
+        assert_eq!(notes[14], Some("The report says the tests passed but names no test for the new check."));
     }
 
     #[test]
@@ -1273,6 +1301,29 @@ mod tests {
         assert_eq!((model, harness, sandbox, worktree, activity), (None, None, None, None, None));
         let (model, sandbox): (Option<String>, Option<String>) = conn.query_row("SELECT model, sandbox FROM engine_runs WHERE run_id = 3", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
         assert_eq!((model.as_deref(), sandbox.as_deref()), (Some("local-default"), Some("bwrap")));
+    }
+
+    /// Fails if the advisory note is not kept on the task's state, is made up where there is none, or outlives the reading that
+    /// said it (the next reading's null clears it: the lab's reading is the whole truth about the task).
+    #[test]
+    fn the_advisory_note_is_kept_and_cleared_with_the_reading() {
+        let (_dir, store) = store();
+        let org = store.org_id().to_string();
+        let mut conn = store.conn();
+        set_engine(&conn, &org, Engine::Hermes).unwrap();
+        let note_of = |conn: &Connection, id: &str| -> Option<String> { conn.query_row("SELECT advisory_note FROM engine_task_state WHERE task_id = ?1", [id], |r| r.get(0)).unwrap() };
+        apply_text(&mut conn, &org, &fixture("reading.full.synthetic.json"), 1_000);
+        assert_eq!(note_of(&conn, "t_00000007").as_deref(), Some("The report matches the request."));
+        assert_eq!(note_of(&conn, "t_000000f0").as_deref(), Some("The report says the tests passed but names no test for the new check."));
+        assert_eq!(note_of(&conn, "t_00000000"), None, "no note is NULL, not an empty string");
+        assert_eq!(count(&conn, "SELECT count(*) FROM engine_task_state WHERE advisory_note IS NOT NULL"), 2);
+        // A later reading changes it, then takes it away.
+        apply_text(&mut conn, &org, &full_changed(|r| r["tasks"][7]["advisory_note"] = json!("Changed.")), 2_000);
+        assert_eq!(note_of(&conn, "t_00000007").as_deref(), Some("Changed."));
+        apply_text(&mut conn, &org, &full_changed(|r| r["tasks"][7]["advisory_note"] = Value::Null), 3_000);
+        assert_eq!(note_of(&conn, "t_00000007"), None);
+        // The note is only ever the lab's: reading again without it leaves no other column changed.
+        assert_eq!(count(&conn, "SELECT count(*) FROM engine_task_state WHERE advisory_note IS NOT NULL"), 1);
     }
 
     /// Fails if a reading can flip the engine the pages read, or make the row that says so. `engine_state` defaults to Firstmate.

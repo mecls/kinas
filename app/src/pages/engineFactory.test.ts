@@ -88,7 +88,9 @@ describe("what is not known is said as not known", () => {
   test("a task the lab did not name a model for is the unknown model, never blank", () => expect(view([task({ model: null })]).models[0]!.model).toBe("unknown model"));
   test("tokens of one model by source are two lines, and an unknown source is the word unknown", () => {
     const v = view([task({ tokens_source: "reported" }), task({ tokens_source: "estimated" }), task({ tokens_source: "unknown", tokens_in: null, tokens_out: null })]);
-    expect(v.models[0]!.tokens.map((t) => [t.basis, t.value])).toEqual([["reported", "1k in · 500 out"], ["estimated", "1k in · 500 out"], ["unknown", "unknown"]]);
+    expect(v.models[0]!.tokens.map((t) => [t.basis, t.value])).toEqual([["reported", "1k in · 500 out"], ["estimated", "1k in · 500 out"]]);
+    expect(v.models[0]!.tokensUnknown).toBe(true);
+    expect(view([task()]).models[0]!.tokensUnknown).toBe(false);
   });
 });
 

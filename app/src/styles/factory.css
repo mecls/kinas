@@ -61,6 +61,6 @@
   display: grid;
   gap: var(--space-1);
 }
-.factory-engine-token[data-basis="unknown"] {
+.factory-engine-token[data-tokens="unknown"] {
   color: var(--ink-2);
 }

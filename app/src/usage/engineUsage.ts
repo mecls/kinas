@@ -3,12 +3,13 @@ import type { EngineFactory, EngineFactoryTask, EngineHeaderView } from "../api.
 import { inWeek } from "../crew/engineWeek.ts";
 
 // Usage's engine block (PRD rule 16, AC-13; build spec §24 D6, test 32). EVERY figure the block can show is made by `figure()`, which takes a
-// basis it cannot be called without: `reported` (the provider said it), `estimated` (the lab or Kinas counted it), or `unknown` (the source is not
-// known, so the value is the word unknown and there is no number). The page draws only what `figure()` made, and a test walks every figure.
-// A total that mixes reported and estimated is two figures, never added together.
+// basis it cannot be called without: `reported` (the provider said it) or `estimated` (the lab or Kinas counted it). The page draws only what `figure()`
+// made, and a test walks every figure. A total that mixes reported and estimated is two figures, never added together. Tokens whose source is not
+// known have no number to mark, so they are not a figure at all: `hasUnknownTokens` and `unknownTokens` say they exist, and the page draws the bare
+// word unknown beside them, with no basis and no number.
 
-export type Basis = "reported" | "estimated" | "unknown";
-const BASES: readonly Basis[] = ["reported", "estimated", "unknown"];
+export type Basis = "reported" | "estimated";
+const BASES: readonly Basis[] = ["reported", "estimated"];
 
 declare const made: unique symbol;
 /** A figure with its label, value and basis. It cannot be written as an object literal: only `figure()` makes one. */
@@ -24,7 +25,7 @@ const MADE = new WeakSet<object>();
 
 /** The one place a usage figure is made. A basis that is not one of the three is refused, so an unmarked figure cannot exist. */
 export function figure(key: string, label: string, value: string, basis: Basis): UsageFigure {
-  if (!BASES.includes(basis)) throw new Error(`a usage figure needs a basis (reported, estimated or unknown), not ${String(basis)}`);
+  if (!BASES.includes(basis)) throw new Error(`a usage figure needs a basis (reported or estimated), not ${String(basis)}`);
   const f = Object.freeze({ key, label, value, basis }) as unknown as UsageFigure;
   MADE.add(f);
   return f;
@@ -36,34 +37,63 @@ export const isMadeFigure = (v: unknown): v is UsageFigure => typeof v === "obje
 const UNKNOWN = "unknown";
 const words = (n: number) => tokenWords(n);
 
+/** Whether a task's tokens are counted: its source is known and both counts are there. */
+const counted = (t: EngineFactoryTask): t is EngineFactoryTask & { tokens_in: number; tokens_out: number; tokens_source: Basis } =>
+  (t.tokens_source === "reported" || t.tokens_source === "estimated") && t.tokens_in !== null && t.tokens_out !== null;
+
 /**
- * The tokens of some tasks, as figures by source: one for the reported ones, one for the estimated ones, and one `unknown` for every task whose
- * source or whose counts the lab did not give. Sources are never added together (PRD rule 16). Nothing for no tasks.
+ * The tokens of some tasks, as figures by source: one for the reported ones and one for the estimated ones, never added together (PRD rule 16).
+ * A task whose source or counts the lab did not give is in neither: `hasUnknownTokens` says there is one. Nothing for no tasks.
  */
 export function tokenFigures(label: string, tasks: readonly EngineFactoryTask[], keyBase: string): UsageFigure[] {
   const sums = { reported: { in: 0, out: 0, n: 0 }, estimated: { in: 0, out: 0, n: 0 } };
-  let unknown = 0;
   for (const t of tasks) {
-    if ((t.tokens_source === "reported" || t.tokens_source === "estimated") && t.tokens_in !== null && t.tokens_out !== null) {
-      const s = sums[t.tokens_source];
-      s.in += t.tokens_in;
-      s.out += t.tokens_out;
-      s.n += 1;
-    } else unknown += 1;
+    if (!counted(t)) continue;
+    const s = sums[t.tokens_source];
+    s.in += t.tokens_in;
+    s.out += t.tokens_out;
+    s.n += 1;
   }
   const out: UsageFigure[] = [];
   for (const basis of ["reported", "estimated"] as const) {
     const s = sums[basis];
     if (s.n > 0) out.push(figure(`${keyBase}:${basis}`, label, `${words(s.in)} in · ${words(s.out)} out`, basis));
   }
-  if (unknown > 0) out.push(figure(`${keyBase}:unknown`, label, UNKNOWN, "unknown"));
   return out;
 }
+
+/** Whether any of the tasks has tokens the lab gave no source or no counts for. */
+export const hasUnknownTokens = (tasks: readonly EngineFactoryTask[]): boolean => tasks.some((t) => !counted(t));
 
 const pct = (v: number | null) => (v === null ? UNKNOWN : `${Math.round(v)} %`);
 const loginWords = (d: number | null) => (d === null ? UNKNOWN : d <= 0 ? "expired" : `${d} ${d === 1 ? "day" : "days"} left`);
 
 const byLabel = <T extends { label: string }>(a: T, b: T) => a.label.localeCompare(b.label);
+
+interface Group {
+  key: string;
+  label: string;
+  tasks: EngineFactoryTask[];
+}
+
+/** The week's tasks grouped for the block: per model (with where it ran) and per provider (the local engine, the cloud models), each sorted by label. */
+function weekGroups(factory: EngineFactory, now: number): Group[] {
+  const start = weekStart(now);
+  const week = factory.tasks.filter((t) => inWeek(t, start, weekEnd(start)));
+  const perModel = new Map<string, Group>();
+  const perProvider = new Map<string, Group>();
+  for (const t of week) {
+    const mk = `tokens-model:${t.model ?? ""}:${t.model_kind}`;
+    const m = perModel.get(mk) ?? { key: mk, label: `${t.model ?? "unknown model"} · ${t.model_kind} · tokens`, tasks: [] };
+    m.tasks.push(t);
+    perModel.set(mk, m);
+    const pk = `tokens-provider:${t.model_kind}`;
+    const p = perProvider.get(pk) ?? { key: pk, label: t.model_kind === "cloud" ? "Cloud models · tokens" : "Local engine · tokens", tasks: [] };
+    p.tasks.push(t);
+    perProvider.set(pk, p);
+  }
+  return [...[...perModel.values()].sort(byLabel), ...[...perProvider.values()].sort(byLabel)];
+}
 
 /**
  * Every figure the block can show, in the order it draws them: the lab's CPU, RAM and GPU (the lab's own estimates), the cloud sign-in's days (read
@@ -78,20 +108,14 @@ export function usageFigures(engine: EngineHeaderView, factory: EngineFactory | 
     figure("cloud-login", "Cloud sign-in", loginWords(engine.login_days_left), "reported"),
   ];
   if (factory === null) return out;
-  const start = weekStart(now);
-  const week = factory.tasks.filter((t) => inWeek(t, start, weekEnd(start)));
-  const perModel = new Map<string, { label: string; tasks: EngineFactoryTask[] }>();
-  const perProvider = new Map<string, { label: string; tasks: EngineFactoryTask[] }>();
-  for (const t of week) {
-    const mk = `${t.model ?? ""}\u0000${t.model_kind}`;
-    const m = perModel.get(mk) ?? { label: `${t.model ?? "unknown model"} · ${t.model_kind} · tokens`, tasks: [] };
-    m.tasks.push(t);
-    perModel.set(mk, m);
-    const p = perProvider.get(t.model_kind) ?? { label: t.model_kind === "cloud" ? "Cloud models · tokens" : "Local engine · tokens", tasks: [] };
-    p.tasks.push(t);
-    perProvider.set(t.model_kind, p);
-  }
-  for (const [k, g] of [...perModel].map(([k, g]) => [k, g] as const).sort((a, b) => byLabel(a[1], b[1]))) out.push(...tokenFigures(g.label, g.tasks, `tokens-model:${k.replace("\u0000", ":")}`));
-  for (const [k, g] of [...perProvider].map(([k, g]) => [k, g] as const).sort((a, b) => byLabel(a[1], b[1]))) out.push(...tokenFigures(g.label, g.tasks, `tokens-provider:${k}`));
+  for (const g of weekGroups(factory, now)) out.push(...tokenFigures(g.label, g.tasks, g.key));
   return out;
+}
+
+/** The groups whose tokens have a task with no known source: drawn as the bare word unknown beside the figures, with no basis and no number. */
+export function unknownTokens(factory: EngineFactory | null, now: number): { key: string; label: string }[] {
+  if (factory === null) return [];
+  return weekGroups(factory, now)
+    .filter((g) => hasUnknownTokens(g.tasks))
+    .map((g) => ({ key: `${g.key}:unknown`, label: g.label }));
 }

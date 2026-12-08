@@ -2,7 +2,7 @@ import { durationWords, weekEnd, weekLabel, weekStart, weekTitle } from "@kinas/
 import type { EngineFactory, EngineFactoryTask } from "../api.ts";
 import { escalationWhy } from "../crew/engine.ts";
 import { completedIn, inWeek, stamp } from "../crew/engineWeek.ts";
-import { tokenFigures, type UsageFigure } from "../usage/engineUsage.ts";
+import { hasUnknownTokens, tokenFigures, type UsageFigure } from "../usage/engineUsage.ts";
 import { chosenStart } from "./factory.ts";
 
 // The Factory page on the Hermes engine (DESIGN.md 1.15, slice 10; PRD rules 7, 11, 16; build spec §24 D6; mockup factory.html): the week's numbers from
@@ -30,6 +30,8 @@ export interface ModelRowView {
   firstRun: string;
   /** Tokens by source: one figure for each, never added together. */
   tokens: UsageFigure[];
+  /** Some task of this model has tokens with no known source: the page says the word unknown beside the figures. */
+  tokensUnknown: boolean;
 }
 
 export interface EscalationView {
@@ -110,6 +112,7 @@ export function engineFactoryView(data: EngineFactory, now: number, offset: numb
       tasks: String(g.tasks.length),
       firstRun: `${g.tasks.filter((t) => t.first_run_success).length} of ${g.tasks.length}`,
       tokens: tokenFigures(g.model, g.tasks, `factory:${g.model}:${g.where}`),
+      tokensUnknown: hasUnknownTokens(g.tasks),
     }));
 
   const caption = data.as_of === null ? "reading…" : data.fresh ? `as of ${clock(data.as_of)} · from the engine's tasks` : `as of ${clock(data.as_of)} · stale`;

@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { weekEnd, weekStart } from "@kinas/factory";
 import type { EngineFactory, EngineFactoryTask, EngineHeaderView } from "../api.ts";
 import { EngineUsageView, FigureRow } from "./EngineUsage.tsx";
-import { figure, isMadeFigure, tokenFigures, usageFigures, type UsageFigure } from "./engineUsage.ts";
+import { figure, hasUnknownTokens, isMadeFigure, tokenFigures, unknownTokens, usageFigures, type UsageFigure } from "./engineUsage.ts";
 
 // Usage's engine block (PRD rule 16, AC-13; build spec §24 D6, test 32): every figure is made by ONE function and carries its basis, and the page
 // draws no figure that function did not make. A total that mixes reported and estimated tokens is two lines, never one sum.
@@ -32,8 +32,9 @@ describe("the one function that makes a figure", () => {
     expect(isMadeFigure(null)).toBe(false);
     expect(isMadeFigure({ ...f })).toBe(false);
   });
-  test("a basis that is not one of the three is refused when it is made", () => {
+  test("a basis that is not reported or estimated is refused when it is made", () => {
     expect(() => figure("k", "L", "1", "guessed" as never)).toThrow();
+    expect(() => figure("k", "L", "unknown", "unknown" as never)).toThrow();
     expect(() => figure("k", "L", "1", undefined as never)).toThrow();
   });
 });
@@ -49,13 +50,19 @@ describe("tokens, by their source (PRD rule 16)", () => {
     expect(fs[0]!.value).toBe("3k in · 400 out");
     expect(fs[0]!.basis).toBe("estimated");
   });
-  test("a task with no known source is the word unknown, with no number, and does not join the others", () => {
-    const fs = tokenFigures("m", [task({ tokens_source: "unknown", tokens_in: null, tokens_out: null }), task()], "tok");
-    expect(fs.map((f) => [f.basis, f.value])).toEqual([["estimated", "1k in · 500 out"], ["unknown", "unknown"]]);
-    expect(tokenFigures("m", [task({ tokens_source: "unknown", tokens_in: 99, tokens_out: 99 })], "tok").map((f) => f.value)).toEqual(["unknown"]);
+  test("a task with no known source makes no figure: it has no number to mark, and does not join the others", () => {
+    const tasks = [task({ tokens_source: "unknown", tokens_in: null, tokens_out: null }), task()];
+    expect(tokenFigures("m", tasks, "tok").map((f) => [f.basis, f.value])).toEqual([["estimated", "1k in · 500 out"]]);
+    expect(hasUnknownTokens(tasks)).toBe(true);
+    expect(tokenFigures("m", [task({ tokens_source: "unknown", tokens_in: 99, tokens_out: 99 })], "tok")).toEqual([]);
+    expect(hasUnknownTokens([task({ tokens_source: "unknown", tokens_in: 99, tokens_out: 99 })])).toBe(true);
+    expect(hasUnknownTokens([task(), task({ tokens_source: "reported" })])).toBe(false);
+    expect(hasUnknownTokens([])).toBe(false);
   });
   test("a source with a missing half is unknown, never a half-number", () => {
-    expect(tokenFigures("m", [task({ tokens_source: "reported", tokens_in: 5, tokens_out: null })], "tok").map((f) => [f.basis, f.value])).toEqual([["unknown", "unknown"]]);
+    const t = task({ tokens_source: "reported", tokens_in: 5, tokens_out: null });
+    expect(tokenFigures("m", [t], "tok")).toEqual([]);
+    expect(hasUnknownTokens([t])).toBe(true);
   });
   test("no tasks, no figures", () => expect(tokenFigures("m", [], "tok")).toEqual([]));
 });
@@ -105,6 +112,18 @@ describe("what the engine block can show", () => {
     const fs = view(header(), [task({ model: null })]);
     expect(fs.find((f) => f.key.startsWith("tokens-model:"))!.label).toBe("unknown model · local · tokens");
   });
+  test("the tokens whose source is unknown are listed apart, per model and per provider, and carry no number", () => {
+    const tasks = [task({ model: "m-9" }), task({ model: "m-9", tokens_source: "unknown", tokens_in: null, tokens_out: null }), task({ model: "c-2", model_kind: "cloud", tokens_source: "unknown", tokens_in: null, tokens_out: null })];
+    expect(unknownTokens(factory(tasks), NOW)).toEqual([
+      { key: "tokens-model:c-2:cloud:unknown", label: "c-2 · cloud · tokens" },
+      { key: "tokens-model:m-9:local:unknown", label: "m-9 · local · tokens" },
+      { key: "tokens-provider:cloud:unknown", label: "Cloud models · tokens" },
+      { key: "tokens-provider:local:unknown", label: "Local engine · tokens" },
+    ]);
+    expect(unknownTokens(factory([task()]), NOW)).toEqual([]);
+    expect(unknownTokens(null, NOW)).toEqual([]);
+    expect(unknownTokens(factory([task({ tokens_source: "unknown", tokens_in: null, tokens_out: null, ended_at: START - 5 })]), NOW)).toEqual([]);
+  });
   test("with no Factory reading yet there are only the lab's figures and the sign-in's", () => {
     expect(usageFigures(header(), null, NOW).map((f) => f.key)).toEqual(["lab-cpu", "lab-ram", "lab-gpu", "cloud-login"]);
   });
@@ -112,11 +131,9 @@ describe("what the engine block can show", () => {
     const tasks = [task(), task({ tokens_source: "reported" }), task({ tokens_source: "unknown", tokens_in: null, tokens_out: null }), task({ model: null, model_kind: "cloud", tokens_source: "reported" })];
     for (const h of [header(), header({ login_days_left: null, health: { ram_used_pct: null, cpu_pct: null, gpu: null, model_busy: null } }), header({ login_days_left: 0 })]) {
       for (const f of view(h, tasks)) {
-        expect(["reported", "estimated", "unknown"]).toContain(f.basis);
+        expect(["reported", "estimated"]).toContain(f.basis);
         expect(isMadeFigure(f)).toBe(true);
         expect(f.value.trim()).not.toBe("");
-        // A number is never drawn without its basis: an unknown basis has no number, only the word.
-        if (f.basis === "unknown") expect(f.value).toBe("unknown");
       }
     }
   });
@@ -132,7 +149,8 @@ describe("the block as drawn (test 32)", () => {
     expect(m).toContain('data-testid="usage-engine"');
     expect(m).toContain('data-basis="reported"');
     expect(m).toContain('data-basis="estimated"');
-    expect(m).toContain('data-basis="unknown"');
+    expect(m).not.toContain('data-basis="unknown"');
+    expect(m).toContain('data-tokens="unknown"');
   });
   test("the basis is drawn as a word beside each figure: reported, estimated, or no source", () => {
     const m = html(header(), mixed);
@@ -150,7 +168,15 @@ describe("the block as drawn (test 32)", () => {
     const m = html(header(), mixed);
     // The header (title and its as-of caption) is the one place a time appears; everything else is a figure.
     const body = m.slice(m.indexOf("</h2>") + 5).replace(/<span class="ui-caption"[\s\S]*?<\/span>/, "");
-    const outside = body.replace(/<div class="ui-metric-row"[^>]*data-basis="[a-z]+"[\s\S]*?<\/div>(?=<div class="ui-metric-row"|<\/div>)/g, "");
+    const unknownRows = [...body.matchAll(/<div class="ui-metric-row"[^>]*data-tokens="unknown"[\s\S]*?<\/div>/g)].map((x) => x[0]);
+    expect(unknownRows.length).toBeGreaterThan(0);
+    // An unknown source has no basis and no number: its value is the bare word, and the model's name is the only place a digit may be.
+    for (const row of unknownRows) {
+      expect(row).not.toContain("data-basis");
+      expect(row).toContain('<span class="ui-num">unknown</span>');
+      expect(row.replace(/<span class="ui-metric-label">[\s\S]*?<\/span>/, "").replace(/<[^>]*>/g, " ")).not.toMatch(/\d/);
+    }
+    const outside = body.replace(/<div class="ui-metric-row"[^>]*data-(?:basis|tokens)="[a-z]+"[\s\S]*?<\/div>/g, "");
     expect(outside.replace(/<[^>]*>/g, " ")).not.toMatch(/\d/);
   });
   test("a figure the function did not make is not drawn at all", () => {

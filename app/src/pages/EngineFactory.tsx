@@ -27,18 +27,22 @@ const ESCALATION_COLUMNS = [
 
 const num = (text: string) => <span className="ui-num">{text}</span>;
 
-/** A model's tokens, one line for each source with the source beside it: reported and estimated are never one sum. */
-function TokenLines({ figures }: { figures: readonly UsageFigure[] }) {
+/** A model's tokens, one line for each source with the source beside it: reported and estimated are never one sum. A source nobody gave is the bare word unknown. */
+function TokenLines({ figures, unknown }: { figures: readonly UsageFigure[]; unknown: boolean }) {
   const made = figures.filter(isMadeFigure);
-  if (made.length === 0) return <span data-testid="factory-engine-tokens">unknown</span>;
   return (
     <span className="factory-engine-tokens" data-testid="factory-engine-tokens">
       {made.map((f) => (
         <span key={f.key} className="factory-engine-token" data-basis={f.basis}>
           {f.value}
-          {f.basis !== "unknown" && <span className="ui-unit"> {f.basis}</span>}
+          <span className="ui-unit"> {f.basis}</span>
         </span>
       ))}
+      {unknown && (
+        <span className="factory-engine-token" data-tokens="unknown">
+          unknown
+        </span>
+      )}
     </span>
   );
 }
@@ -85,7 +89,7 @@ export function EngineFactoryBody({ view }: { view: EngineFactoryView }) {
             where: <Tag>{m.where}</Tag>,
             tasks: num(m.tasks),
             firstRun: num(m.firstRun),
-            tokens: <TokenLines figures={m.tokens} />,
+            tokens: <TokenLines figures={m.tokens} unknown={m.tokensUnknown} />,
           }))}
         />
       </Section>

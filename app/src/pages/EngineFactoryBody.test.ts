@@ -57,6 +57,7 @@ describe("an empty week and a quiet one", () => {
   test("no escalation says so in a line", () => expect(draw([task()])).toContain("No task went to a cloud model this week."));
   test("a task whose tokens are unknown draws the word unknown with no number", () => {
     const m = draw([task({ tokens_source: "unknown", tokens_in: null, tokens_out: null })]);
-    expect(m).toContain('data-basis="unknown">unknown</span>');
+    expect(m).toContain('data-tokens="unknown">unknown</span>');
+    expect(m).not.toContain('data-basis="unknown"');
   });
 });

@@ -1,11 +1,11 @@
-//! The Hermes engine's writes from the Mac (slices 7 and 8): a task typed by the captain, the captain's answer to a worker's
-//! question, and a project switched on or off the engine's allow-list. Each goes through the one door and nothing is kept here: the words are never stored and never logged
+//! The Hermes engine's writes from the Mac (slices 7, 8 and 9): a task typed by the captain, the captain's answer to a worker's
+//! question, a Deny with a note, an Escalate or a Retry of a held card, and a project switched on or off the engine's allow-list. Each goes through the one door and nothing is kept here: the words are never stored and never logged
 //! (only the outcome and the time), and a submit or an answer is refused at once while the engine's machine is known to be unreachable
 //! (PRD rule 18), never queued on this Mac. Every command refuses before any call unless the input is well formed and the
 //! engine in use is Hermes with an address, and a reply that is not the Hermes engine's own, or not exactly the shape the
 //! contract fixes, is the one fixed line.
 
-use super::engine::{clip_why, read_decision, reason_ok, refuse, DecideOutcome, EngineDecision};
+use super::engine::{clip_why, decision_key, read_decision, reason_ok, refuse, DecideOutcome, EngineDecision};
 use super::engine_read::{engine_of, Engine};
 use super::remote_cmds::{reach_of, status_of, MachineState};
 use super::CrewError;
@@ -373,6 +373,184 @@ pub async fn crew_answer_engine(app: AppHandle, task: String, key: String, words
     })
     .await
     .map_err(|e| CrewError::internal(format!("the answer did not finish: {e}")))?
+}
+
+// ----- Deny, Escalate and Retry (slice 9; build spec §22 D2, D5, D6) -----
+
+/// A held loop card's key on the Hermes engine: `l`, the run, `-` and the second it was held, as `^l[0-9]{1,10}-[0-9]{1,12}$`.
+/// Hermes refuses to unblock such a card, so nothing here can act on it.
+pub(crate) fn loop_key(key: &str) -> bool {
+    key.strip_prefix('l').is_some_and(|rest| answer_key(&format!("b{rest}")))
+}
+
+/// What must hold before any call to Deny: the task (a card id) and the key (a ready pull request's), then the note, then the
+/// request id, judged before the store is read at all; then the Hermes engine and its address. Returns the address and its label.
+pub(crate) fn before_the_deny(conn: &Connection, org: &str, task: &str, key: &str, words: &str, request_id: &str) -> Result<(String, String), CrewError> {
+    if !valid_card_id(task) || !decision_key(key) {
+        return Err(refuse("bad_task", "That is not a decision of the Hermes engine"));
+    }
+    if words.is_empty() {
+        return Err(refuse("bad_words", "Say what should change"));
+    }
+    if words.len() > MAX_WORDS_BYTES {
+        return Err(refuse("bad_words", format!("A note is at most {MAX_WORDS_BYTES} bytes")));
+    }
+    if words.contains('\0') {
+        return Err(refuse("bad_words", "A note can't hold a NUL character"));
+    }
+    if !valid_request_id(request_id) {
+        return Err(refuse("bad_request", "That is not a request of the Hermes engine"));
+    }
+    engine_address(conn, org)
+}
+
+/// What must hold before any call to Escalate or Retry: the task (a card id) and the key (a held block's: a loop card's is
+/// refused in its own words), then the request id, judged before the store is read at all; then the Hermes engine and its
+/// address. Returns the address and its label.
+pub(crate) fn before_a_held_card_action(conn: &Connection, org: &str, task: &str, key: &str, request_id: &str) -> Result<(String, String), CrewError> {
+    if !valid_card_id(task) {
+        return Err(refuse("bad_task", "That is not a held card of the Hermes engine"));
+    }
+    if loop_key(key) {
+        return Err(refuse("bad_task", "That card is held in a loop: nothing here can restart it"));
+    }
+    if !answer_key(key) {
+        return Err(refuse("bad_task", "That is not a held card of the Hermes engine"));
+    }
+    if !valid_request_id(request_id) {
+        return Err(refuse("bad_request", "That is not a request of the Hermes engine"));
+    }
+    engine_address(conn, org)
+}
+
+/// The door called for a request the caller has already judged: refused at once while the machine is known unreachable (rule 18),
+/// the store's guard let go before the door is called, then the reply read as Approve's is.
+fn through_the_door(
+    store: &Store,
+    check: impl FnOnce(&Connection, &str) -> Result<(String, String), CrewError>,
+    request: Request,
+    failing_since: Option<i64>,
+    now: i64,
+    call: impl FnOnce(&str, &Request) -> Result<serde_json::Value, Unreachable>,
+) -> Result<EngineDecision, CrewError> {
+    let (target, label) = {
+        let conn = store.conn();
+        let (target, label) = check(&conn, store.org_id())?;
+        refuse_if_unreachable(&conn, store.org_id(), &label, failing_since, now)?;
+        (target, label)
+    };
+    read_decision(call(&target, &request), &label)
+}
+
+/// The captain's Deny of a ready pull request: a correction with a note. Checked, refused at once while the machine is known
+/// unreachable (rule 18), then the door called with no store guard held.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn deny(
+    store: &Store,
+    task: &str,
+    key: &str,
+    words: &str,
+    request_id: &str,
+    failing_since: Option<i64>,
+    now: i64,
+    call: impl FnOnce(&str, &Request) -> Result<serde_json::Value, Unreachable>,
+) -> Result<EngineDecision, CrewError> {
+    let request = Request::decide_deny(task.to_string(), key.to_string(), words.to_string(), request_id.to_string());
+    through_the_door(store, |conn, org| before_the_deny(conn, org, task, key, words, request_id), request, failing_since, now, call)
+}
+
+/// The captain's Escalate of a held card to the cloud lane. No words.
+pub(crate) fn escalate(
+    store: &Store,
+    task: &str,
+    key: &str,
+    request_id: &str,
+    failing_since: Option<i64>,
+    now: i64,
+    call: impl FnOnce(&str, &Request) -> Result<serde_json::Value, Unreachable>,
+) -> Result<EngineDecision, CrewError> {
+    let request = Request::decide_escalate(task.to_string(), key.to_string(), request_id.to_string());
+    through_the_door(store, |conn, org| before_a_held_card_action(conn, org, task, key, request_id), request, failing_since, now, call)
+}
+
+/// The captain's Retry of a held card. No words.
+pub(crate) fn retry(
+    store: &Store,
+    task: &str,
+    key: &str,
+    request_id: &str,
+    failing_since: Option<i64>,
+    now: i64,
+    call: impl FnOnce(&str, &Request) -> Result<serde_json::Value, Unreachable>,
+) -> Result<EngineDecision, CrewError> {
+    let request = Request::decide_retry(task.to_string(), key.to_string(), request_id.to_string());
+    through_the_door(store, |conn, org| before_a_held_card_action(conn, org, task, key, request_id), request, failing_since, now, call)
+}
+
+/// What the pages are told after a Deny, an Escalate or a Retry has an outcome: as after an answer (a delivery or an old one
+/// changes the crew and reads at once, a stale item changes the crew, a refusal changes nothing), and the outcome and the time
+/// are logged, never the note.
+fn tell_after(app: &AppHandle, outcome: DecideOutcome, what: &str, started: std::time::Instant) {
+    let (tell, refresh) = after_an_answer(outcome);
+    if tell {
+        tell_the_crew(app);
+    }
+    if refresh {
+        app.state::<ReaderControl>().refresh();
+    }
+    log::info!("crew: {what} {:?} in {} ms", outcome, started.elapsed().as_millis());
+}
+
+/// The captain's Deny of a ready pull request on the Hermes engine: a correction with a note. The page makes the request id and
+/// re-sends the same one after a door failure; nothing here rewrites it or the note. The note is never stored and never logged,
+/// the store's guard is not held across the door (ADR 0005), and the Inbox item leaves within a few seconds.
+#[tauri::command]
+pub async fn crew_deny_engine(app: AppHandle, task: String, key: String, words: String, request_id: String) -> Result<EngineDecision, CrewError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let data_dir = app.state::<ReaderControl>().data_dir().to_path_buf();
+        let failing_since = app.state::<CrewLive>().remote_failing_since();
+        let started = std::time::Instant::now();
+        let store = app.state::<Store>();
+        let decision = deny(&store, &task, &key, &words, &request_id, failing_since, now_ms(), |target, req| crate::remote::call(target, &data_dir, req))?;
+        tell_after(&app, decision.outcome, "deny", started);
+        Ok(decision)
+    })
+    .await
+    .map_err(|e| CrewError::internal(format!("the deny did not finish: {e}")))?
+}
+
+/// The captain's Escalate of a held card on the Hermes engine: the cloud lane, for a project on the allow-list. The page makes the
+/// request id and re-sends the same one after a door failure.
+#[tauri::command]
+pub async fn crew_escalate_engine(app: AppHandle, task: String, key: String, request_id: String) -> Result<EngineDecision, CrewError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let data_dir = app.state::<ReaderControl>().data_dir().to_path_buf();
+        let failing_since = app.state::<CrewLive>().remote_failing_since();
+        let started = std::time::Instant::now();
+        let store = app.state::<Store>();
+        let decision = escalate(&store, &task, &key, &request_id, failing_since, now_ms(), |target, req| crate::remote::call(target, &data_dir, req))?;
+        tell_after(&app, decision.outcome, "escalate", started);
+        Ok(decision)
+    })
+    .await
+    .map_err(|e| CrewError::internal(format!("the escalation did not finish: {e}")))?
+}
+
+/// The captain's Retry of a held card on the Hermes engine. The page makes the request id and re-sends the same one after a door
+/// failure.
+#[tauri::command]
+pub async fn crew_retry_engine(app: AppHandle, task: String, key: String, request_id: String) -> Result<EngineDecision, CrewError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let data_dir = app.state::<ReaderControl>().data_dir().to_path_buf();
+        let failing_since = app.state::<CrewLive>().remote_failing_since();
+        let started = std::time::Instant::now();
+        let store = app.state::<Store>();
+        let decision = retry(&store, &task, &key, &request_id, failing_since, now_ms(), |target, req| crate::remote::call(target, &data_dir, req))?;
+        tell_after(&app, decision.outcome, "retry", started);
+        Ok(decision)
+    })
+    .await
+    .map_err(|e| CrewError::internal(format!("the retry did not finish: {e}")))?
 }
 
 fn tell_the_crew(app: &AppHandle) {
@@ -1268,6 +1446,342 @@ mod tests {
         assert_eq!(after_an_answer(DecideOutcome::Already), (true, true));
         assert_eq!(after_an_answer(DecideOutcome::NotOpen), (true, false));
         assert_eq!(after_an_answer(DecideOutcome::Refused), (false, false));
+    }
+
+    // ----- Deny, Escalate and Retry (slice 9) -----
+
+    const READY: &str = "ready-0123456789abcdef0123456789abcdef01234567";
+    const NOT_A_DECISION: &str = "That is not a decision of the Hermes engine";
+    const NOT_A_HELD_CARD: &str = "That is not a held card of the Hermes engine";
+    const LOOPED: &str = "That card is held in a loop: nothing here can restart it";
+
+    #[derive(Clone, Copy, Debug)]
+    enum Verb {
+        Deny,
+        Escalate,
+        Retry,
+    }
+    const VERBS: [Verb; 3] = [Verb::Deny, Verb::Escalate, Verb::Retry];
+
+    impl Verb {
+        /// The key this verb acts on: a ready pull request's for Deny, a held block's for the other two.
+        fn key(self) -> &'static str {
+            match self {
+                Verb::Deny => READY,
+                _ => KEY,
+            }
+        }
+        fn kind(self) -> &'static str {
+            match self {
+                Verb::Deny => "deny",
+                Verb::Escalate => "escalate",
+                Verb::Retry => "retry",
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn verb_with(store: &Store, verb: Verb, task: &str, key: &str, words: &str, id: &str, failing_since: Option<i64>, call: impl FnOnce(&str, &Request) -> Result<Value, Unreachable>) -> Result<EngineDecision, CrewError> {
+        match verb {
+            Verb::Deny => deny(store, task, key, words, id, failing_since, NOW, call),
+            Verb::Escalate => escalate(store, task, key, id, failing_since, NOW, call),
+            Verb::Retry => retry(store, task, key, id, failing_since, NOW, call),
+        }
+    }
+
+    fn try_verb(store: &Store, verb: Verb, task: &str, key: &str, words: &str, id: &str, door: &Door) -> Result<EngineDecision, CrewError> {
+        verb_with(store, verb, task, key, words, id, None, |t, r| door.call(t, r))
+    }
+
+    fn try_good(store: &Store, verb: Verb, door: &Door) -> Result<EngineDecision, CrewError> {
+        try_verb(store, verb, TASK, verb.key(), "a note", ID, door)
+    }
+
+    /// Fails if a loop key (`l`, a count, `-`, a time) is not told from a block key, or anything else is taken for one.
+    #[test]
+    fn only_l_digits_dash_digits_is_a_loop_key() {
+        for good in ["l4-1796590000", "l0-0", "l1234567890-123456789012"] {
+            assert!(loop_key(good), "{good:?}");
+            assert!(!answer_key(good), "a loop key is never a block key: {good:?}");
+        }
+        for bad in [KEY, READY, "", "l", "l4", "l4-", "l-1", "L4-1", "l4-1\n", " l4-1", "l4_1", "l4-1-2", "lx-1", "l12345678901-1", "l4-1234567890123", "l\u{661}-1"] {
+            assert!(!loop_key(bad), "{bad:?}");
+        }
+    }
+
+    /// Fails if a Deny can start a call with a task that is not a card id, a key that is not a ready pull request's (a block
+    /// key and a loop key included), a note that is empty, too long or holding a NUL, or a request id the companion would refuse;
+    /// each says so in its own words and the door is never touched.
+    #[test]
+    fn a_deny_refuses_bad_input_before_any_call() {
+        let (_d, store) = open();
+        let door = answered();
+        for bad in ["", "t_0A1B2C3D", "../x", "t_0a1b2c3", "t_0a1b2c3de", "t_0a1b2c3d\n", "live-9c2e", "t_0a1b2c3g"] {
+            let (c, m) = code(try_verb(&store, Verb::Deny, bad, READY, "note", ID, &door));
+            assert_eq!((c, m.as_str()), ("bad_task", NOT_A_DECISION), "{bad:?}");
+        }
+        for bad in [
+            KEY, "b4-1796590000", "l4-1796590000", "", "ready-", "57", "ready-0123456789abcdef0123456789abcdef0123456", "ready-0123456789abcdef0123456789abcdef012345678",
+            "ready-0123456789ABCDEF0123456789abcdef01234567", "ready-0123456789abcdef0123456789abcdef01234567\n", " ready-0123456789abcdef0123456789abcdef01234567",
+        ] {
+            let (c, m) = code(try_verb(&store, Verb::Deny, TASK, bad, "note", ID, &door));
+            assert_eq!((c, m.as_str()), ("bad_task", NOT_A_DECISION), "{bad:?}");
+        }
+        let multi_over = "é".repeat(4097); // 8194 bytes in 4097 characters
+        let over = "a".repeat(8193);
+        let (c, m) = code(try_verb(&store, Verb::Deny, TASK, READY, "", ID, &door));
+        assert_eq!((c, m.as_str()), ("bad_words", "Say what should change"));
+        for bad in [over.as_str(), multi_over.as_str()] {
+            let (c, m) = code(try_verb(&store, Verb::Deny, TASK, READY, bad, ID, &door));
+            assert_eq!((c, m.as_str()), ("bad_words", "A note is at most 8192 bytes"), "{}", bad.len());
+        }
+        for bad in ["a\0b", "\0", "ends\0"] {
+            let (c, m) = code(try_verb(&store, Verb::Deny, TASK, READY, bad, ID, &door));
+            assert_eq!((c, m.as_str()), ("bad_words", "A note can't hold a NUL character"), "{bad:?}");
+        }
+        let long_id = "a".repeat(97);
+        for bad in ["", "-a", ".a", "a b", "a/b", "a\n", "é", long_id.as_str()] {
+            let (c, m) = code(try_verb(&store, Verb::Deny, TASK, READY, "note", bad, &door));
+            assert_eq!((c, m.as_str()), ("bad_request", "That is not a request of the Hermes engine"), "{bad:?}");
+        }
+        assert_eq!(door.times(), 0, "no call was made");
+        // The limits themselves are allowed, exactly as an answer's are.
+        let ok = answered();
+        let eight_k = "a".repeat(8192);
+        let multi_ok = "é".repeat(4096);
+        for words in [eight_k.as_str(), multi_ok.as_str(), "a", " ", "line one\nline two\ttabbed\r\n", "emoji 😀"] {
+            assert!(try_verb(&store, Verb::Deny, TASK, READY, words, ID, &ok).is_ok(), "{:?}", words.len());
+        }
+        assert_eq!(ok.times(), 6);
+    }
+
+    /// Fails if Escalate or Retry can start a call with a task that is not a card id, a key that is not a held block's (a ready
+    /// key, a malformed key, a loop key), or a request id the companion would refuse; a loop key is refused in its own words
+    /// (Hermes refuses unblock on those cards), and the door is never touched.
+    #[test]
+    fn escalate_and_retry_refuse_bad_input_before_any_call() {
+        let (_d, store) = open();
+        let door = answered();
+        for verb in [Verb::Escalate, Verb::Retry] {
+            for bad in ["", "t_0A1B2C3D", "../x", "t_0a1b2c3", "t_0a1b2c3de", "t_0a1b2c3d\n", "live-9c2e", "t_0a1b2c3g"] {
+                let (c, m) = code(try_verb(&store, verb, bad, KEY, "", ID, &door));
+                assert_eq!((c, m.as_str()), ("bad_task", NOT_A_HELD_CARD), "{verb:?} {bad:?}");
+            }
+            for bad in [READY, "", "b", "b4", "b4-", "b-1", "B4-1", "b4-1\n", "b12345678901-1", "b4-1234567890123", "57", "t_0a1b2c3d"] {
+                let (c, m) = code(try_verb(&store, verb, TASK, bad, "", ID, &door));
+                assert_eq!((c, m.as_str()), ("bad_task", NOT_A_HELD_CARD), "{verb:?} {bad:?}");
+            }
+            for loop_key in ["l4-1796590000", "l0-0", "l1234567890-123456789012"] {
+                let (c, m) = code(try_verb(&store, verb, TASK, loop_key, "", ID, &door));
+                assert_eq!((c, m.as_str()), ("bad_task", LOOPED), "{verb:?} {loop_key:?}");
+            }
+            let long_id = "a".repeat(97);
+            for bad in ["", "-a", ".a", "a b", "a/b", "a\n", "é", long_id.as_str()] {
+                let (c, m) = code(try_verb(&store, verb, TASK, KEY, "", bad, &door));
+                assert_eq!((c, m.as_str()), ("bad_request", "That is not a request of the Hermes engine"), "{verb:?} {bad:?}");
+            }
+        }
+        assert_eq!(door.times(), 0, "no call was made");
+        for verb in [Verb::Escalate, Verb::Retry] {
+            let ok = answered();
+            assert!(try_verb(&store, verb, TASK, "b1234567890-123456789012", "", ID, &ok).is_ok());
+            assert!(try_verb(&store, verb, TASK, "b0-0", "", ID, &ok).is_ok());
+            assert_eq!(ok.times(), 2);
+        }
+    }
+
+    /// Fails if the checks run in another order: the input first with no store read at all, then the engine, then its address,
+    /// then whether the machine is known down. For Deny the key then the note then the request id; for the others the key then
+    /// the request id.
+    #[test]
+    fn deny_escalate_and_retry_check_the_input_then_the_engine_then_the_address() {
+        let door = answered();
+        let (_f, fm) = firstmate();
+        let (_b, bare) = bare();
+        let (_o, open) = open();
+        for verb in VERBS {
+            for store in [&fm, &bare] {
+                assert_eq!(code(try_verb(store, verb, "nope", verb.key(), "note", ID, &door)).0, "bad_task", "{verb:?}");
+                assert_eq!(code(try_verb(store, verb, TASK, "b4", "note", ID, &door)).0, "bad_task", "{verb:?}");
+                assert_eq!(code(try_verb(store, verb, TASK, verb.key(), "note", "", &door)).0, "bad_request", "{verb:?}");
+            }
+            // Task and key before the request id.
+            assert_eq!(code(try_verb(&open, verb, "nope", "x", "", "", &door)).0, "bad_task", "{verb:?}");
+            assert_eq!(code(try_verb(&open, verb, TASK, "x", "", "", &door)).0, "bad_task", "{verb:?}");
+            // The Firstmate engine is refused whatever the address, and says so in its own words.
+            let (c, m) = code(try_verb(&fm, verb, TASK, verb.key(), "note", ID, &door));
+            assert_eq!((c, m.as_str()), ("engine_not_ready", "The Hermes engine isn't the engine in use"), "{verb:?}");
+            // Hermes with no address says so and never falls back to the other machine.
+            let (c, m) = code(try_verb(&bare, verb, TASK, verb.key(), "note", ID, &door));
+            assert_eq!((c, m.as_str()), ("no_engine_address", crate::readers::crew::engine::NO_ADDRESS), "{verb:?}");
+        }
+        // Deny's note is judged after the key and before the request id.
+        assert_eq!(code(try_verb(&open, Verb::Deny, "nope", "x", "", "", &door)).0, "bad_task");
+        assert_eq!(code(try_verb(&open, Verb::Deny, TASK, READY, "", "", &door)).0, "bad_words");
+        assert_eq!(code(try_verb(&open, Verb::Deny, TASK, READY, "a\0", "-", &door)).0, "bad_words");
+        assert_eq!(code(try_verb(&open, Verb::Deny, TASK, READY, "note", "-", &door)).0, "bad_request");
+        // A machine known down is judged after the engine and the address.
+        for store in [&fm, &bare] {
+            bundle::remember(&store.conn(), store.org_id(), "lab", NOW - 1_000, Err(Unreachable::TimedOut)).unwrap();
+        }
+        for verb in VERBS {
+            assert_eq!(code(try_verb(&fm, verb, TASK, verb.key(), "note", ID, &door)).0, "engine_not_ready", "{verb:?}");
+            assert_eq!(code(try_verb(&bare, verb, TASK, verb.key(), "note", ID, &door)).0, "no_engine_address", "{verb:?}");
+        }
+        assert_eq!(door.times(), 0);
+    }
+
+    /// Fails if the target the call goes to is not the engine's own address.
+    #[test]
+    fn deny_escalate_and_retry_go_to_the_engines_address() {
+        for verb in VERBS {
+            let (_d, store) = open();
+            let door = answered();
+            try_good(&store, verb, &door).unwrap();
+            assert_eq!(door.asked.borrow()[0].0, "engine@203.0.113.25", "{verb:?}");
+        }
+    }
+
+    /// PRD rule 18: each of the three is refused at once, in the door's words, while the Mac's own record says the machine is
+    /// unreachable now, and never held on this Mac; while it is only reconnecting, running or not yet tried, the call is made.
+    #[test]
+    fn deny_escalate_and_retry_are_refused_at_once_while_the_machine_is_known_unreachable() {
+        for verb in VERBS {
+            let ask = |setup: &dyn Fn(&Connection, &str), failing_since: Option<i64>| {
+                let (_d, store) = open();
+                setup(&store.conn(), store.org_id());
+                let door = answered();
+                let r = verb_with(&store, verb, TASK, verb.key(), "private words", ID, failing_since, |t, q| door.call(t, q));
+                (r, door.times())
+            };
+            let (r, calls) = ask(&|c, org| bundle::remember(c, org, "lab", NOW - 1_000, Err(Unreachable::TimedOut)).unwrap(), None);
+            let (c, m) = code(r);
+            assert_eq!((c, m.as_str(), calls), ("unreachable", "can't reach lab: timed out", 0), "{verb:?}");
+            assert!(!m.contains("private"));
+            let long_down = |c: &Connection, org: &str| {
+                bundle::remember(c, org, "lab", NOW - 600_000, Ok(&info())).unwrap();
+                bundle::remember(c, org, "lab", NOW - 1_000, Err(Unreachable::LoginRefused)).unwrap();
+            };
+            let (r, calls) = ask(&long_down, Some(NOW - 90_000));
+            assert_eq!((code(r), calls), (("unreachable", "can't reach lab: login refused".to_string()), 0), "{verb:?}");
+            let (r, calls) = ask(&long_down, Some(NOW - 5_000));
+            assert!(r.is_ok() && calls == 1, "{verb:?}: a blip after a success is only reconnecting");
+            let (r, calls) = ask(&|c, org| bundle::remember(c, org, "lab", NOW, Ok(&info())).unwrap(), None);
+            assert!(r.is_ok() && calls == 1, "{verb:?}");
+            let (r, calls) = ask(&|_, _| {}, None);
+            assert!(r.is_ok() && calls == 1, "{verb:?}: nothing tried yet: the call is made");
+        }
+    }
+
+    /// Fails if the store's guard is still held while the door is called (ADR 0005).
+    #[test]
+    fn the_store_is_free_while_deny_escalate_and_retry_wait_for_the_door() {
+        for verb in VERBS {
+            let (_d, store) = open();
+            let store = std::sync::Arc::new(store);
+            let seen = std::cell::Cell::new(None);
+            verb_with(&store, verb, TASK, verb.key(), "note", ID, None, |_, _| {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let other = store.clone();
+                std::thread::spawn(move || {
+                    drop(other.conn());
+                    let _ = tx.send(());
+                });
+                seen.set(Some(rx.recv_timeout(std::time::Duration::from_secs(2)).is_ok()));
+                Ok(delivered(|_| {}))
+            })
+            .unwrap();
+            assert_eq!(seen.get(), Some(true), "{verb:?} holds the store while it waits for the door");
+        }
+    }
+
+    /// Fails if the exact line on the wire is not the golden one, or differs from one call to the next: the request id is the
+    /// page's and the note goes out byte for byte, after a door failure and after a delivery alike.
+    #[test]
+    fn the_wire_line_of_each_is_the_golden_one_and_the_same_every_time() {
+        let (_d, store) = open();
+        let words = "  keep my spaces — and my\nnewlines\r\n\u{a0}nbsp \t tab \"quoted\" \\ back 😀  ";
+        let line = |d: &Door| d.asked.borrow()[0].1.clone();
+        for verb in VERBS {
+            let down = Door::fails(Unreachable::TimedOut);
+            assert_eq!(code(try_verb(&store, verb, TASK, verb.key(), words, ID, &down)).0, "unreachable");
+            let up = answered();
+            try_verb(&store, verb, TASK, verb.key(), words, ID, &up).unwrap();
+            let again = Door::says(delivered(|v| { v["outcome"] = json!("already"); v["why"] = json!("That was done a moment ago."); }));
+            try_verb(&store, verb, TASK, verb.key(), words, ID, &again).unwrap();
+            assert_eq!(line(&down), line(&up), "{verb:?}");
+            assert_eq!(line(&up), line(&again), "{verb:?}");
+            let expected = match verb {
+                Verb::Deny => format!("{{\"verb\":\"decide\",\"task\":\"{TASK}\",\"key\":\"{READY}\",\"kind\":\"deny\",\"words\":{},\"request_id\":\"{ID}\",\"from\":\"mac\"}}", serde_json::to_string(words).unwrap()),
+                _ => format!("{{\"verb\":\"decide\",\"task\":\"{TASK}\",\"key\":\"{KEY}\",\"kind\":\"{}\",\"request_id\":\"{ID}\",\"from\":\"mac\"}}", verb.kind()),
+            };
+            assert_eq!(line(&up), expected, "{verb:?}");
+            let sent: Value = serde_json::from_str(&line(&up)).unwrap();
+            match verb {
+                Verb::Deny => assert_eq!(sent["words"].as_str(), Some(words), "the note survives byte for byte"),
+                _ => assert!(sent.get("words").is_none(), "{verb:?} says nothing to the worker"),
+            }
+            assert_eq!((up.times(), again.times(), down.times()), (1, 1, 1), "{verb:?}: one call each");
+            // A request id with capitals, dots, underscores and colons is the page's too, and goes out as it came.
+            for id in ["Mac-1796590000000-A.B_c:D", "A", "ABC-DEF", "9Z"] {
+                let door = answered();
+                try_verb(&store, verb, TASK, verb.key(), "note", id, &door).unwrap();
+                let sent: Value = serde_json::from_str(&line(&door)).unwrap();
+                assert_eq!(sent["request_id"].as_str(), Some(id), "{verb:?} {id}");
+            }
+        }
+    }
+
+    /// Fails if a good reply is changed on its way to the page, or a reply that is not exactly the shape is let through, for
+    /// each of the three (the battery of an answer's, with the same reader).
+    #[test]
+    fn deny_escalate_and_retry_read_the_reply_as_an_answer_does() {
+        for verb in VERBS {
+            let read = |v: Value| {
+                let (_d, store) = open();
+                verb_with(&store, verb, TASK, verb.key(), "note", ID, None, |_, _| Ok(v))
+            };
+            assert_eq!(read(delivered(|_| {})).unwrap(), EngineDecision { outcome: DecideOutcome::Delivered, reason: None, why: None });
+            assert_eq!(
+                read(delivered(|v| { v["outcome"] = json!("already"); v["why"] = json!("Done a moment ago."); })).unwrap(),
+                EngineDecision { outcome: DecideOutcome::Already, reason: None, why: Some("Done a moment ago.".into()) }
+            );
+            assert_eq!(
+                read(delivered(|v| { v["outcome"] = json!("not_open"); v["why"] = json!("That card is not held any more."); })).unwrap(),
+                EngineDecision { outcome: DecideOutcome::NotOpen, reason: None, why: Some("That card is not held any more.".into()) }
+            );
+            assert_eq!(
+                read(delivered(|v| { v["outcome"] = json!("refused"); v["reason"] = json!("not-allowed"); v["why"] = json!("That project may not use the cloud."); })).unwrap(),
+                EngineDecision { outcome: DecideOutcome::Refused, reason: Some("not-allowed".into()), why: Some("That project may not use the cloud.".into()) }
+            );
+            let long = read(delivered(|v| { v["outcome"] = json!("refused"); v["reason"] = json!("a"); v["why"] = json!("é".repeat(300)); })).unwrap();
+            assert_eq!(long.why.unwrap().chars().count(), 240);
+            for (name, v) in [
+                ("an extra field", delivered(|v| v["surprise"] = json!(1))),
+                ("a reason on delivered", delivered(|v| v["reason"] = json!("x"))),
+                ("a why on delivered", delivered(|v| v["why"] = json!("w"))),
+                ("no why on already", delivered(|v| v["outcome"] = json!("already"))),
+                ("a refusal with no reason", delivered(|v| { v["outcome"] = json!("refused"); v["why"] = json!("w"); })),
+                ("a reason with capitals", delivered(|v| { v["outcome"] = json!("refused"); v["reason"] = json!("No"); v["why"] = json!("w"); })),
+                ("another engine", delivered(|v| v["engine"] = json!("firstmate"))),
+                ("another version", delivered(|v| v["v"] = json!(2))),
+                ("an outcome outside the list", delivered(|v| v["outcome"] = json!("denied"))),
+                ("an error reply", json!({"v": 1, "error": "refused", "why": "no such verb"})),
+                ("not an object", json!([1])),
+                ("null", Value::Null),
+            ] {
+                let e = read(v).unwrap_err();
+                assert_eq!((e.code, e.message.as_str()), ("not_hermes", NOT_HERMES), "{verb:?} {name}");
+            }
+            let (_d, store) = open();
+            let (c, m) = code(try_verb(&store, verb, TASK, verb.key(), "note", ID, &Door::fails(Unreachable::CompanionRefused)));
+            assert_eq!((c, m.as_str()), ("not_hermes", NOT_HERMES), "{verb:?}: an old companion's exit 2");
+            for why in [Unreachable::TimedOut, Unreachable::NotReachable, Unreachable::HostKeyChanged, Unreachable::LoginRefused, Unreachable::CompanionMissing, Unreachable::CompanionFailed, Unreachable::ReplyTooLarge, Unreachable::BadReply] {
+                let (c, m) = code(try_verb(&store, verb, TASK, verb.key(), "private words", ID, &Door::fails(why)));
+                assert_eq!((c, m.as_str()), ("unreachable", why.words("lab").as_str()), "{verb:?}");
+                assert!(!m.contains("private"));
+            }
+        }
     }
 
     // ----- telling the pages -----

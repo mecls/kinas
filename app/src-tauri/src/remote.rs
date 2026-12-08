@@ -119,6 +119,11 @@ pub(crate) enum Request {
     /// `answer` and the words. The origin (`mac`) is a fixed word. The page's `request_id` is re-sent unchanged after a failure.
     #[serde(rename = "decide")]
     DecideAnswer(DecideAnswerBody),
+    /// The captain's Deny of a ready pull request on the Hermes engine (build spec §22 D2): the same verb with `kind` `deny` and the
+    /// note as `words`, in the same body as an answer's. The origin (`mac`) is a fixed word; the request id and the note go out
+    /// unchanged.
+    #[serde(rename = "decide")]
+    DecideDeny(DecideAnswerBody),
     /// A new task for the Hermes engine's board (PRD rule 18: never queued on this Mac). `request_id` is the page's, made once
     /// per task the captain typed and re-sent unchanged after a door failure: the companion and Hermes keep one task for it.
     SubmitTask(SubmitBody),
@@ -163,8 +168,8 @@ pub(crate) enum Request {
     },
 }
 
-/// The body of an Approve on the wire. `kind` and `from` are fixed words, not fields a caller can set: the only way to make
-/// one is `Request::decide`.
+/// The body of an Approve, an Escalate or a Retry on the wire: no words. `kind` and `from` are fixed words, not fields a caller can
+/// set: the only ways to make one are `Request::decide`, `Request::decide_escalate` and `Request::decide_retry`.
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct DecideBody {
     task: String,
@@ -174,8 +179,8 @@ pub(crate) struct DecideBody {
     from: &'static str,
 }
 
-/// The body of an answer on the wire. `kind` and `from` are fixed words, not fields a caller can set: the only way to make one
-/// is `Request::decide_answer`.
+/// The body of an answer or a Deny on the wire. `kind` and `from` are fixed words, not fields a caller can set: the only ways to
+/// make one are `Request::decide_answer` and `Request::decide_deny`.
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct DecideAnswerBody {
     task: String,
@@ -220,6 +225,22 @@ impl Request {
         Request::DecideAnswer(DecideAnswerBody { task, key, kind: "answer", words, request_id, from: "mac" })
     }
 
+    /// The captain's Deny of a ready pull request, from this Mac: a correction with a note. The note and the request id are the
+    /// page's, passed on untouched.
+    pub(crate) fn decide_deny(task: String, key: String, words: String, request_id: String) -> Request {
+        Request::DecideDeny(DecideAnswerBody { task, key, kind: "deny", words, request_id, from: "mac" })
+    }
+
+    /// The captain's Escalate of a held card to the cloud lane, from this Mac. Nothing is said to the worker: no words.
+    pub(crate) fn decide_escalate(task: String, key: String, request_id: String) -> Request {
+        Request::Decide(DecideBody { task, key, kind: "escalate", request_id, from: "mac" })
+    }
+
+    /// The captain's Retry of a held card, from this Mac. Nothing is said to the worker: no words.
+    pub(crate) fn decide_retry(task: String, key: String, request_id: String) -> Request {
+        Request::Decide(DecideBody { task, key, kind: "retry", request_id, from: "mac" })
+    }
+
     /// A project switched on or off the Hermes engine's allow-list.
     pub(crate) fn set_allowlist(project: String, on: bool) -> Request {
         Request::SetAllowlist(AllowlistBody { project, on, confirm: true })
@@ -257,7 +278,7 @@ impl Request {
             Request::Bundle { .. } => "bundle",
             Request::Reading { .. } => "reading",
             Request::WorkerLog { .. } => "worker-log",
-            Request::Decide(_) | Request::DecideAnswer(_) => "decide",
+            Request::Decide(_) | Request::DecideAnswer(_) | Request::DecideDeny(_) => "decide",
             Request::SubmitTask(_) => "submit-task",
             Request::SetAllowlist(_) => "set-allowlist",
             Request::Refresh => "refresh",
@@ -529,6 +550,51 @@ mod tests {
         // An Approve is still an Approve: `kind` approve, no words.
         let a = serde_json::to_value(Request::decide("t_0a1b2c3d".into(), "ready-x".into(), "r".into())).unwrap();
         assert_eq!((a["kind"].as_str(), a.get("words")), (Some("approve"), None));
+    }
+
+    /// Slice 9: the captain's Deny of a ready pull request is `decide` with `kind: "deny"` and the note as `words`; `kind` and
+    /// `from` are fixed words, and the note and the request id go out exactly as they came in.
+    #[test]
+    fn a_decide_deny_request_is_exactly_the_companion_s_shape() {
+        let key = format!("ready-{}", "0123456789abcdef0123456789abcdef01234567");
+        let r = Request::decide_deny("t_0a1b2c3d".into(), key.clone(), "Add a test for the \"empty\" case\nthanks".into(), "mac-1796590000000-0-0a1b".into());
+        assert_eq!(
+            serde_json::to_string(&r).unwrap(),
+            r#"{"verb":"decide","task":"t_0a1b2c3d","key":"ready-0123456789abcdef0123456789abcdef01234567","kind":"deny","words":"Add a test for the \"empty\" case\nthanks","request_id":"mac-1796590000000-0-0a1b","from":"mac"}"#
+        );
+        assert_eq!(r.name(), "decide");
+        assert_eq!(r.limit(), RPC_LIMIT);
+        let v: serde_json::Value = serde_json::to_value(&r).unwrap();
+        assert_eq!(v.as_object().unwrap().len(), 7);
+        assert_eq!((&v["kind"], &v["from"]), (&serde_json::json!("deny"), &serde_json::json!("mac")));
+        let again = Request::decide_deny("t_0a1b2c3d".into(), key, "  a \u{a0}b\r\n ".into(), "Mac-1796590000000-0-A".into());
+        let v = serde_json::to_value(&again).unwrap();
+        assert_eq!((v["words"].as_str(), v["request_id"].as_str()), (Some("  a \u{a0}b\r\n "), Some("Mac-1796590000000-0-A")));
+        // A deny is not an answer: the same fields, the other kind.
+        let a = serde_json::to_value(Request::decide_answer("t_0a1b2c3d".into(), "b4-1796590000".into(), "w".into(), "r".into())).unwrap();
+        assert_eq!(a["kind"].as_str(), Some("answer"));
+    }
+
+    /// Slice 9: Escalate and Retry of a held card are `decide` with the kind and no `words` key at all; `kind` and `from` are
+    /// fixed words, not parameters.
+    #[test]
+    fn a_decide_escalate_and_a_decide_retry_request_are_exactly_the_companion_s_shape() {
+        let e = Request::decide_escalate("t_0a1b2c3d".into(), "b4-1796590000".into(), "mac-1796590000000-0-0a1b".into());
+        assert_eq!(
+            serde_json::to_string(&e).unwrap(),
+            r#"{"verb":"decide","task":"t_0a1b2c3d","key":"b4-1796590000","kind":"escalate","request_id":"mac-1796590000000-0-0a1b","from":"mac"}"#
+        );
+        let r = Request::decide_retry("t_0a1b2c3d".into(), "b4-1796590000".into(), "mac-1796590000000-0-0a1b".into());
+        assert_eq!(
+            serde_json::to_string(&r).unwrap(),
+            r#"{"verb":"decide","task":"t_0a1b2c3d","key":"b4-1796590000","kind":"retry","request_id":"mac-1796590000000-0-0a1b","from":"mac"}"#
+        );
+        for (req, kind) in [(&e, "escalate"), (&r, "retry")] {
+            assert_eq!((req.name(), req.limit()), ("decide", RPC_LIMIT));
+            let v = serde_json::to_value(req).unwrap();
+            assert_eq!(v.as_object().unwrap().len(), 6);
+            assert_eq!((v["kind"].as_str(), v["from"].as_str(), v.get("words")), (Some(kind), Some("mac"), None));
+        }
     }
 
     /// Slice 7: a submit is asked as the companion's validator takes it: a project, the words and the request id, nothing else.

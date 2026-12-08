@@ -279,12 +279,14 @@ nothing is sent from an inbox item. A and Enter put the answer line on the clipb
 where the captain pastes it with ⌘V (as under Terminal pane) and presses Enter themselves. Every crew item takes A, R and
 D; the item answered only through a button, which had no keys, is gone.
 
-Amended 2026-12-07 (the crew becomes Hermes and Pi, slice 8): with the Hermes engine on, an item's keys follow what it
+Amended 2026-12-07 (the crew becomes Hermes and Pi, slice 8; on a ready item, a held item and Deny, slice 9 below changes it): with the Hermes engine on, an item's keys follow what it
 offers. On a worker's question, R opens the answer box (Enter sends, ⇧Enter a new line, Esc closes; Enter does nothing
 while the words are empty, too long, or hold a control character); D shows the notice "Deny arrives with corrections"
 and opens no box; A does nothing. On a ready-to-merge item A approves, and R and D do nothing. On a held item ("failed,
 needs you") A, R and D do nothing. The task detail's footer and Home's compact items take the same keys the same way.
 With the first mate as the engine nothing here changes.
+
+Amended 2026-12-08 (the crew becomes Hermes and Pi, slice 9): with the Hermes engine on, a **ready-to-merge item** takes A (approve) and **D**, which opens the note box for the correction (Enter sends, ⇧Enter a new line, Esc closes and keeps the words; Enter does nothing while the note is empty, too long, or holds a control character; ⌘Enter is not bound in the box, as for an answer); R does nothing. A **held item** whose key starts with `b` takes **R, Retry** and **E, Escalate**, both at once and with no box; E does nothing unless the item's project is on the cloud allow-list, and A and D do nothing there. A held item whose key starts with `l` takes none of A, R, D and E. On a worker's question R opens the answer box, D shows the notice "Answer in words: say what the worker should do instead" and opens no box, and E and A do nothing. E is a letter only when no box is open, never with ⌘, ⌃ or ⌥, and never on an answered item. The task detail's footer and Home's compact items take the same keys the same way. With the first mate as the engine nothing here changes, and E does nothing.
 
 ## Launch screen (the Work pane at start, and `kinas` in any terminal)
 

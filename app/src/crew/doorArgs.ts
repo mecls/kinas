@@ -11,3 +11,7 @@ export const denyEngineArgs = (task: string, key: string, words: string, request
 export const retryEngineArgs = (task: string, key: string, requestId: string) => ({ task, key, requestId });
 /** `crew_escalate_engine`: a held card sent to a cloud model. No words. */
 export const escalateEngineArgs = (task: string, key: string, requestId: string) => ({ task, key, requestId });
+/** `crew_set_default_model`: the default local model changed, with the id that makes a resend one change. */
+export const setDefaultModelArgs = (id: string, requestId: string) => ({ id, requestId });
+/** `crew_engine_factory`: the Hermes engine's tasks before `to` (the end of the week on screen). */
+export const factoryArgs = (to: number) => ({ to });

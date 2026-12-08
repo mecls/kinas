@@ -3,7 +3,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { allowlistArgs, answerEngineArgs, denyEngineArgs, escalateEngineArgs, retryEngineArgs, submitArgs } from "./crew/doorArgs.ts";
+import { allowlistArgs, answerEngineArgs, denyEngineArgs, escalateEngineArgs, factoryArgs, retryEngineArgs, setDefaultModelArgs, submitArgs } from "./crew/doorArgs.ts";
 
 export type ReadingState = "fresh" | "stale" | "dead" | "reset";
 export type Subscription = "claude-plan" | "ollama-cloud";
@@ -166,10 +166,21 @@ export interface EngineHeaderView {
   /** Days left on Hermes's 30-day cloud sign-in; null when unknown. */
   login_days_left: number | null;
   observed_at: number;
-  checks: { id: string; ok: boolean; why: string | null }[];
+  /** `version` (slice 10): the part's release, null when unknown. Optional: a reading from before slice 10 has none, and absent is unknown too. */
+  checks: { id: string; ok: boolean; why: string | null; version?: string | null }[];
   models: { id: string; kind: "local" | "cloud"; default: boolean; available: boolean }[];
   health: { ram_used_pct: number | null; cpu_pct: number | null; gpu: string | null; model_busy: boolean | null };
   allowlist: string[];
+  /** The engine's four limits (slice 10, D1); each null is unknown. Optional: a reading from before slice 10 has none. */
+  limits?: EngineLimits;
+  /** The latest change of the default local model Kinas recorded (slice 10, D5); null or absent when there is none. */
+  model_changed?: { from: string | null; to: string; at: number } | null;
+}
+export interface EngineLimits {
+  local_sessions: number | null;
+  corrections: number | null;
+  stuck_minutes: number | null;
+  longest_task_minutes: number | null;
 }
 export interface CrewPr {
   number: number;
@@ -1041,3 +1052,39 @@ export interface AllowlistChange {
   why: string | null;
 }
 export const setCrewAllowlist = (project: string, on: boolean) => invoke<AllowlistChange>("crew_set_allowlist", allowlistArgs(project, on));
+
+/**
+ * The default local model changed (`crew_set_default_model`; build spec §24 D4): the registry id, with a request id the page keeps per attempt and
+ * re-sends after a door failure, so the companion sees one change. A CrewError (`bad_model`, `bad_request`, `engine_not_ready`, `no_engine_address`,
+ * `unreachable`, `not_hermes`) means nothing was sent; a refusal arrives as an EngineDecision with its sentence in `why`.
+ */
+export const setDefaultModel = (id: string, requestId: string) => invoke<EngineDecision>("crew_set_default_model", setDefaultModelArgs(id, requestId));
+
+/**
+ * One task of the Hermes engine's Factory (build spec §24 D5; `crew_engine_factory`). The shape is in this one place: a change of the Rust side's
+ * serialisation is one edit here. null is the word unknown, never zero.
+ */
+export interface EngineFactoryTask {
+  id: string;
+  project: string;
+  first_seen_at: number;
+  ended_at: number | null;
+  outcome: "merged" | "closed" | "failed" | "open";
+  model_kind: "local" | "cloud";
+  model: string | null;
+  runs: number;
+  corrections: number;
+  first_run_success: boolean;
+  escalation: { reason: string | null; at: number } | null;
+  waiting_ms: number | null;
+  tokens_in: number | null;
+  tokens_out: number | null;
+  tokens_source: "reported" | "estimated" | "unknown";
+}
+export interface EngineFactory {
+  tasks: EngineFactoryTask[];
+  /** When the engine's reading was last good; null before the first. */
+  as_of: number | null;
+  fresh: boolean;
+}
+export const getEngineFactory = (to: number) => invoke<EngineFactory>("crew_engine_factory", factoryArgs(to));

@@ -106,16 +106,11 @@ pub(crate) fn read(conn: &Connection, org: &str, to: i64) -> rusqlite::Result<Fa
         .query_map(params![org, to, READ_CAP as i64], |r| Ok(EventOut { task: r.get(0)?, project: r.get(1)?, event: r.get(2)?, at: r.get(3)?, value: r.get(4)? }))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let spans = crate::crew::focus::spans_since(conn, org, 0)?;
-    let (as_of, fresh) = crew_freshness(conn, org);
-    Ok(FactoryData { events, spans, as_of, fresh })
-}
-
-/// When the crew reader last read successfully, and whether its last attempt was a success. One rule for every page of the Factory,
-/// the Firstmate era's and the Hermes engine's, so the two cannot drift apart.
-pub(crate) fn crew_freshness(conn: &Connection, org: &str) -> (Option<i64>, bool) {
-    conn.query_row("SELECT last_success_at, state FROM reader_status WHERE org_id = ?1 AND reader = 'crew'", params![org], |r| Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, String>(1)?)))
+    let (as_of, fresh) = conn
+        .query_row("SELECT last_success_at, state FROM reader_status WHERE org_id = ?1 AND reader = 'crew'", params![org], |r| Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, String>(1)?)))
         .map(|(at, state)| (at, state == "ok"))
-        .unwrap_or((None, false))
+        .unwrap_or((None, false));
+    Ok(FactoryData { events, spans, as_of, fresh })
 }
 
 #[tauri::command]

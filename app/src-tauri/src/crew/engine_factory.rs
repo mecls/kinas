@@ -4,7 +4,6 @@
 //! never a guess; the page counts weeks from these rows with `@kinas/factory`'s helpers, as it does for the Firstmate era.
 
 use super::engine_read::{answered, escalation_view, EscalationView};
-use super::factory::crew_freshness;
 use super::CrewError;
 use rusqlite::{params, Connection};
 use serde::Serialize;
@@ -63,6 +62,14 @@ pub struct EngineFactory {
 /// A decision's waiting, as the Factory counts it: it opened, and the captain answered or approved. The resolving word in
 /// `engine_events` is `answered` for a question and `merged` for a pull request ready to merge (the captain's approval, whether
 /// given here or on GitHub); a failure that holds a task has none, since a Retry or an Escalate leaves no event of its own.
+/// When the crew reader last read successfully, and whether its last attempt was a success: the same rule the Firstmate era's Factory read uses, kept as a twin here
+/// because that file is locked (scripts/old-crew-path.test.ts).
+fn crew_freshness(conn: &Connection, org: &str) -> (Option<i64>, bool) {
+    conn.query_row("SELECT last_success_at, state FROM reader_status WHERE org_id = ?1 AND reader = 'crew'", params![org], |r| Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, String>(1)?)))
+        .map(|(at, state)| (at, state == "ok"))
+        .unwrap_or((None, false))
+}
+
 fn resolving_word(verb: &str) -> Option<&'static str> {
     match verb {
         "question" => Some("answered"),

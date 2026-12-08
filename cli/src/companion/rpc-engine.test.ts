@@ -95,7 +95,10 @@ describe("the request", () => {
     expect(validate({ verb: "reading", cursor: { epoch: "e1", offset: -1, events: 0 } })).toHaveProperty("refused");
   });
   test("a verb of a later slice is refused, not guessed at", () => {
-    for (const verb of ["models", "set-default-model", "set-engine", "token"]) expect(validate({ verb }), verb).toEqual({ refused: "unknown verb" });
+    expect(validate({ verb: "set-default-model" })).toHaveProperty("refused");
+    expect(validate({ verb: "set-default-model" })).not.toEqual({ refused: "unknown verb" });
+    // `models` is not a verb (the reading already carries them: build spec §24 D4); set-default-model is built in Slice 10, so only its bare form is refused.
+    for (const verb of ["models", "set-engine", "token"]) expect(validate({ verb }), verb).toEqual({ refused: "unknown verb" });
   });
 });
 

@@ -274,6 +274,18 @@ describe("the companion's last two writes (Slice 8): the captain's answer, then 
     for (const id of ["", "-x", "t_0A1B2C3D", "--ids", "t_0a1b2c3d --x"]) expect(() => argvOf({ call: "reopen_review", id }), id).toThrow();
   });
 
+  test("the escalation's two writes are fixed argvs: the reason is the comment's AUTHOR, from a list of one, and the lane is only pi-cloud", () => {
+    expect(argvOf({ call: "escalate_note", id: "t_0a1b2c3d", reason: "captain" })).toEqual(["kanban", "comment", "t_0a1b2c3d", "--author", "escalate:captain", "--", "Sent to the cloud model by the captain."]);
+    expect(argvOf({ call: "assign", id: "t_0a1b2c3d", profile: "pi-cloud" })).toEqual(["kanban", "assign", "t_0a1b2c3d", "pi-cloud"]);
+    for (const id of ["", "-x", "t_0A1B2C3D", "--ids"]) {
+      expect(() => argvOf({ call: "escalate_note", id, reason: "captain" }), id).toThrow();
+      expect(() => argvOf({ call: "assign", id, profile: "pi-cloud" }), id).toThrow();
+    }
+    expect(() => argvOf({ call: "escalate_note", id: "t_0a1b2c3d", reason: "corrections-limit" } as never)).toThrow();
+    expect(() => argvOf({ call: "assign", id: "t_0a1b2c3d", profile: "pi-local" } as never)).toThrow();
+    expect(() => argvOf({ call: "assign", id: "t_0a1b2c3d", profile: "none" } as never)).toThrow();
+  });
+
   test("unblock is one fixed argv with a card id, and only that", () => {
     expect(argvOf({ call: "unblock", id: "t_0a1b2c3d" })).toEqual(["kanban", "unblock", "t_0a1b2c3d"]);
     for (const id of ["", "-x", "t_0A1B2C3D", "--ids"]) expect(() => argvOf({ call: "unblock", id }), id).toThrow();

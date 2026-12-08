@@ -514,6 +514,48 @@ describe("the decide verb: Deny and Retry (Slice 9)", () => {
     }
   });
 
+  /** A Hermes companion with a card held for a failure, on a project, and a Kanban that keeps its status, its lane and its comments' authors. */
+  function withHeld(w: ReturnType<typeof world>, tenant: string | null) {
+    const doc = JSON.parse(readFileSync(join(import.meta.dir, "..", "..", "..", "fixtures", "engine", "kanban", "show.blocked.synthetic.json"), "utf8"));
+    doc.events.find((e: { kind: string }) => e.kind === "blocked").payload.kind = "capability";
+    const state = { status: "blocked", assignee: "pi-local", notes: [] as string[], order: [] as string[] };
+    const merge = {
+      kanban: {
+        async run(c: { call: string; reason?: string; profile?: string }) {
+          if (c.call === "show") return { ok: true as const, json: { ...doc, task: { ...doc.task, status: state.status, assignee: state.assignee, tenant } } };
+          state.order.push(c.call);
+          if (c.call === "escalate_note") state.notes.push(`escalate:${c.reason}`);
+          if (c.call === "assign") state.assignee = c.profile!;
+          if (c.call === "unblock") state.status = "ready";
+          return { ok: true as const, text: "ok" };
+        },
+      },
+      github: { paths: { state: w.paths.state }, uid: process.getuid!(), now: () => 0, fetch: async () => ({ status: 599, text: async () => "" }) },
+      log: () => {}, sleep: async () => {},
+    };
+    return { w: { ...w, merge } as typeof w, state };
+  }
+
+  test("a Hermes companion escalates a held card of an allow-listed project: reason, lane, then ready, exit 0; with no allow-list file it refuses, exit 0, and writes nothing", async () => {
+    const listed = withHeld(world({ hermes: true }), "scratch-repo");
+    mkdirSync(listed.w.paths.runnerDir, { recursive: true });
+    writeFileSync(allowlistFile(listed.w.paths), JSON.stringify({ v: 1, projects: ["scratch-repo"] }));
+    expect(await ask(listed.w, retry({ kind: "escalate", request_id: "mac-esc-0001", task: CARD }))).toEqual({ exit: 0, reply: { v: 1, engine: "hermes", outcome: "delivered" } });
+    expect(listed.state).toEqual({ status: "ready", assignee: "pi-cloud", notes: ["escalate:captain"], order: ["escalate_note", "assign", "unblock"] });
+
+    const none = withHeld(world({ hermes: true }), "scratch-repo");
+    const out = await ask(none.w, retry({ kind: "escalate", request_id: "mac-esc-0002", task: CARD }));
+    expect(out).toMatchObject({ exit: 0, reply: { v: 1, engine: "hermes", outcome: "refused", reason: "off-list" } });
+    expect(none.state.order).toEqual([]);
+  });
+
+  test("an escalate is exactly a retry's shape: a block's key, no words", () => {
+    const escalate = (over: Record<string, unknown> = {}) => retry({ kind: "escalate", request_id: "mac-esc-0001", ...over });
+    expect(validate(escalate())).toEqual({ verb: "decide", task: CARD, key: "b1-1796588258", kind: "escalate", request_id: "mac-esc-0001", from: "mac" });
+    for (const bad of [escalate({ words: "go" }), escalate({ extra: 1 }), escalate({ from: "phone" }), escalate({ key: READY }), escalate({ key: "l1-1796588258" }), escalate({ key: "" }), escalate({ request_id: "" })])
+      expect(validate(bad), JSON.stringify(bad).slice(0, 70)).toHaveProperty("refused");
+  });
+
   test("an approve is still accepted beside them, and takes no words", () => {
     expect(validate({ verb: "decide", task: CARD, key: READY, kind: "approve", request_id: "mac-1", from: "mac" })).toMatchObject({ kind: "approve" });
     expect(validate({ verb: "decide", task: CARD, key: READY, kind: "approve", words: "x", request_id: "mac-1", from: "mac" })).toHaveProperty("refused");

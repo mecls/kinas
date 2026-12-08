@@ -26,7 +26,10 @@ export type KanbanCall =
  | { call: "comment"; id: string; words: string }
  | { call: "unblock"; id: string }
  /** Slice 9: the captain's Deny, after her note: `review` goes back to `ready` for the runner (Hermes restores the assignee and keeps its counters). Prints text. */
- | { call: "reopen_review"; id: string };
+ | { call: "reopen_review"; id: string }
+ /** Slice 9: the captain's Escalate records its reason as a comment whose AUTHOR is `escalate:<reason>` (a structured field the reading and the runner read, never the text), then `assign` moves the card to the cloud lane while it is still blocked. */
+ | { call: "escalate_note"; id: string; reason: "captain" }
+ | { call: "assign"; id: string; profile: "pi-cloud" };
 
 /** Free text for an argument: 1 to `max` characters, no control character, no NUL. */
 function plain(text: string, max: number): string {
@@ -76,6 +79,13 @@ export function argvOf(c: KanbanCall): string[] {
     case "reopen_review":
       if (!validCardId(c.id)) throw new Error("not a card id");
       return ["kanban", "reopen-review", c.id];
+    case "escalate_note":
+      // The author carries the reason, from a closed list of one; the body is one fixed sentence.
+      if (!validCardId(c.id) || c.reason !== "captain") throw new Error("not a card or a reason");
+      return ["kanban", "comment", c.id, "--author", `escalate:${c.reason}`, "--", "Sent to the cloud model by the captain."];
+    case "assign":
+      if (!validCardId(c.id) || c.profile !== "pi-cloud") throw new Error("not a card or a lane");
+      return ["kanban", "assign", c.id, c.profile];
     case "block":
       if (!validCardId(c.id) || c.kind !== "capability") throw new Error("not a card or a kind");
       return ["kanban", "block", c.id, "--kind", c.kind, "--", plain(c.reason, 300)];
@@ -111,7 +121,7 @@ export function kanbanRunner(d: KanbanDeps, home: string): Kanban {
       if (r.timedOut) return { ok: false, why: "timed-out" };
       if (r.code === null && r.error) return { ok: false, why: "not-installed" };
       if (r.code !== 0) return { ok: false, why: "failed" };
-      if (call.call === "version" || call.call === "complete" || call.call === "block" || call.call === "comment" || call.call === "unblock" || call.call === "reopen_review") return { ok: true, text: r.stdout };
+      if (call.call === "version" || call.call === "complete" || call.call === "block" || call.call === "comment" || call.call === "unblock" || call.call === "reopen_review" || call.call === "escalate_note" || call.call === "assign") return { ok: true, text: r.stdout };
       try {
         return { ok: true, json: JSON.parse(r.stdout) };
       } catch {

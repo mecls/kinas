@@ -27,7 +27,7 @@ export type Request =
   | { verb: "decide"; task: string; key: string; kind: "answer"; words: string; request_id: string; from: "mac" }
   // Slice 9: the captain's Deny with the note the worker is sent back with (key `ready-<sha>`), and Retry of a held card (key `b<run>-<seconds>`).
   | { verb: "decide"; task: string; key: string; kind: "deny"; words: string; request_id: string; from: "mac" }
-  | { verb: "decide"; task: string; key: string; kind: "retry"; request_id: string; from: "mac" }
+  | { verb: "decide"; task: string; key: string; kind: "retry" | "escalate"; request_id: string; from: "mac" }
   // Slice 7 (PRD rules 6, 15; build spec §10): the captain's task, and the cloud allow-list. The phone's submission comes through the cloud store, never this door.
   | { verb: "submit-task"; project: string; words: string; request_id: string }
   | { verb: "set-allowlist"; project: string; on: boolean; confirm: true }
@@ -135,7 +135,7 @@ export function validate(input: unknown): Validated {
       return { verb: "worker-log", task: input.task, after: input.after };
     }
     case "decide": {
-      if (input.kind !== "approve" && input.kind !== "answer" && input.kind !== "deny" && input.kind !== "retry") return { refused: "kind is not one this companion delivers" };
+      if (input.kind !== "approve" && input.kind !== "answer" && input.kind !== "deny" && input.kind !== "retry" && input.kind !== "escalate") return { refused: "kind is not one this companion delivers" };
       const withWords = input.kind === "answer" || input.kind === "deny";
       const extra = onlyKeys(input, withWords ? ["verb", "task", "key", "kind", "words", "request_id", "from"] : ["verb", "task", "key", "kind", "request_id", "from"]);
       if (extra) return { refused: extra };
@@ -149,9 +149,9 @@ export function validate(input: unknown): Validated {
         if (!validWords(input.words)) return { refused: "words are empty, hold a control character, or are over 8,192 bytes" };
         return { verb: "decide", task: input.task, key: input.key, kind: "deny", words: input.words, request_id: input.request_id, from: "mac" };
       }
-      if (input.kind === "retry") {
+      if (input.kind === "retry" || input.kind === "escalate") {
         if (!BLOCK_KEY_SHAPE.test(input.key)) return { refused: "key is not a block's key" };
-        return { verb: "decide", task: input.task, key: input.key, kind: "retry", request_id: input.request_id, from: "mac" };
+        return { verb: "decide", task: input.task, key: input.key, kind: input.kind, request_id: input.request_id, from: "mac" };
       }
       if (input.kind === "answer") {
         if (!validWords(input.words)) return { refused: "words are empty, hold a control character, or are over 8,192 bytes" };

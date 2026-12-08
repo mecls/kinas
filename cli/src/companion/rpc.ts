@@ -11,7 +11,7 @@
 import { readFile } from "node:fs/promises";
 import { focusWorkspace, launchFirstMate, openWorkspace, viewNow } from "./actions.ts";
 import { answersForBundle, deliver } from "./answer.ts";
-import { setAllowlist } from "./allowlist.ts";
+import { readAllowlist, setAllowlist } from "./allowlist.ts";
 import { decide, type DecideRequest } from "./decide.ts";
 import { detectEngine } from "./engine.ts";
 import { chunkSince } from "./factory.ts";
@@ -192,6 +192,7 @@ function decideRequestOf(r: Extract<Request, { verb: "decide" }>): DecideRequest
   if (r.kind === "answer") return { ...common, kind: "answer", words: r.words, from: r.from };
   if (r.kind === "deny") return { ...common, kind: "deny", words: r.words, from: r.from };
   if (r.kind === "retry") return { ...common, kind: "retry", from: r.from };
+  if (r.kind === "escalate") return { ...common, kind: "escalate", from: r.from };
   return { ...common, kind: "approve", from: r.from };
 }
 
@@ -200,7 +201,7 @@ async function decideNow(deps: RpcDeps, request: Extract<Request, { verb: "decid
   if (engine !== "hermes") return { reply: { v: RPC_VERSION, error: "refused", why: `this machine is not the Hermes engine (${engine})` }, exit: 2 };
   if (deps.merge === undefined) return { reply: { v: RPC_VERSION, error: "decide-unavailable" }, exit: 1 };
   try {
-    const reply = await decide({ paths: deps.paths, merge: deps.merge, clock: deps.now, log: deps.log }, decideRequestOf(request));
+    const reply = await decide({ paths: deps.paths, merge: deps.merge, clock: deps.now, log: deps.log, allowlist: () => readAllowlist(deps.paths) }, decideRequestOf(request));
     return { reply: { v: RPC_VERSION, engine: "hermes", ...reply }, exit: 0 };
   } catch {
     deps.log("companion: decide failed");

@@ -9,6 +9,7 @@ import { closeSync, mkdirSync, openSync, readFileSync, rmSync, writeSync, consta
 import { join } from "node:path";
 import { validCardId } from "@kinas/engine-contract";
 import { requestId } from "./answer.ts";
+import type { AllowlistRead } from "./allowlist.ts";
 import { latestBlock, normalizeShow } from "./kanban.ts";
 import { reviewOf } from "./reading.ts";
 import { mergeReady, type MergeDeps, type MergeReason } from "./merge.ts";
@@ -47,16 +48,24 @@ export interface RetryRequest extends DecideCommon {
   kind: "retry";
   from: "mac";
 }
-export type DecideRequest = ApproveRequest | AnswerRequest | DenyRequest | RetryRequest;
+/** Escalate a held card to the cloud lane: the key is the block, `b<run>-<seconds>`. Mac only; only for a project on the allow-list. */
+export interface EscalateRequest extends DecideCommon {
+  key: string;
+  kind: "escalate";
+  from: "mac";
+}
+export type DecideRequest = ApproveRequest | AnswerRequest | DenyRequest | RetryRequest | EscalateRequest;
 
 export type DecideOutcome = "delivered" | "already" | "not_open" | "refused";
-export type DecideReply = { outcome: "delivered" } | { outcome: "already"; why: string } | { outcome: "not_open"; why: string } | { outcome: "refused"; reason: MergeReason | "busy" | "bad-request" | "not-a-question" | "not-held" | "kanban-failed"; why: string };
+export type DecideReply = { outcome: "delivered" } | { outcome: "already"; why: string } | { outcome: "not_open"; why: string } | { outcome: "refused"; reason: MergeReason | "busy" | "bad-request" | "not-a-question" | "not-held" | "off-list" | "already-cloud" | "kanban-failed"; why: string };
 
 export interface DecideDeps {
   paths: Pick<Paths, "state">;
   merge: MergeDeps;
   clock: () => number;
   log: (line: string) => void;
+  /** The cloud allow-list, read when an Escalate needs it (PRD rule 6). Without it nothing is escalated: a project is never guessed to be allowed. */
+  allowlist?: () => AllowlistRead;
 }
 
 /** A lock older than this belonged to an approve that died; one approve takes seconds. */
@@ -105,6 +114,7 @@ export async function decide(d: DecideDeps, r: DecideRequest): Promise<DecideRep
   if (r.kind === "answer") return answerQuestion(d, r);
   if (r.kind === "deny") return denyReady(d, r);
   if (r.kind === "retry") return retryHeld(d, r);
+  if (r.kind === "escalate") return escalateHeld(d, r);
   if (!validCardId(r.task) || !requestId(r.requestId)) return { outcome: "refused", reason: "bad-request", why: "That request cannot be read." };
   const dir = folder(d.paths);
   if (remembered(dir, r.requestId)) return { outcome: "already", why: "That was done already." };
@@ -233,6 +243,10 @@ const DONE = {
   goneDeny: "That decision is no longer open.",
   goneRetry: "That held task is no longer held.",
   question: "That needs an answer, not a retry.",
+  questionEsc: "That needs an answer, not the cloud.",
+  escalated: "That was sent to the cloud already.",
+  offList: "That project isn't on the cloud allow-list, so it can't go to a cloud model.",
+  cloud: "That task is on the cloud model already.",
   busyDeny: "A decision for this task is already being written.",
 } as const;
 
@@ -315,6 +329,73 @@ async function retryHeld(d: DecideDeps, r: RetryRequest): Promise<DecideReply> {
     try {
       writeWhole(markFile(dir, r.task, "retried"), `${JSON.stringify({ v: 1, key: r.key, requestId: r.requestId })}\n`, 0o600);
       keep(dir, r.requestId, { task: r.task, key: r.key, kind: "retry", outcome: "delivered", at: d.clock() });
+    } catch {
+      d.log("decide: an outcome could not be kept; a repeat of the same request will find the card moved on");
+    }
+    return { outcome: "delivered" };
+  } finally {
+    lock.release();
+  }
+}
+
+/**
+ * `Escalate` (PRD rules 6 and 7): a card held for a failure goes to the cloud lane, once, for a project on the allow-list. The order is the one that leaves no moment
+ * in which the local lane could claim the card (verified on Hermes 0.23.6): the reason as a comment authored `escalate:captain`, then `assign pi-cloud` while the card is
+ * still blocked, then `unblock`. A write that stopped half way is resumed by the same request, never repeated.
+ */
+async function escalateHeld(d: DecideDeps, r: EscalateRequest): Promise<DecideReply> {
+  if (!validCardId(r.task) || !requestId(r.requestId)) return { outcome: "refused", reason: "bad-request", why: WHY.badRequest };
+  const dir = folder(d.paths);
+  const earlier = readRecord(dir, r.requestId);
+  if (earlier !== null && earlier.outcome !== undefined) return { outcome: "already", why: DONE.escalated };
+  if (earlier !== null && (earlier.task !== r.task || earlier.key !== r.key)) return { outcome: "refused", reason: "bad-request", why: WHY.badRequest };
+  if (!QUESTION_KEY.test(r.key)) return { outcome: "not_open", why: DONE.goneRetry };
+
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const lock = takeLock(dir, r.task, d.clock());
+  if (lock === null) return { outcome: "refused", reason: "busy", why: DONE.busyDeny };
+  try {
+    const shown = await d.merge.kanban.run({ call: "show", id: r.task });
+    const detail = shown.ok && "json" in shown ? normalizeShow(shown.json) : null;
+    if (detail === null || "refused" in detail || detail.card.id !== r.task) return { outcome: "refused", reason: "kanban-failed", why: WHY.kanban };
+    const stage = earlier?.stage;
+    const block = latestBlock(detail);
+    if (block === null || block.key !== r.key) {
+      if (stage === "assigned" || markedKey(dir, r.task, "escalated") === r.key) {
+        keep(dir, r.requestId, { task: r.task, key: r.key, kind: "escalate", outcome: "already", at: d.clock() });
+        return { outcome: "already", why: DONE.escalated };
+      }
+      return { outcome: "not_open", why: DONE.goneRetry };
+    }
+    if (block.kind === "needs_input") return { outcome: "refused", reason: "not-held", why: DONE.questionEsc };
+    const list = d.allowlist?.();
+    const project = detail.card.tenant;
+    if (list === undefined || list.state !== "ok" || project === null || !list.projects.includes(project)) return { outcome: "refused", reason: "off-list", why: DONE.offList };
+    if (detail.card.assignee === "pi-cloud" && stage === undefined) return { outcome: "refused", reason: "already-cloud", why: DONE.cloud };
+
+    if (stage === undefined) {
+      const noted = await d.merge.kanban.run({ call: "escalate_note", id: r.task, reason: "captain" });
+      if (!noted.ok) return { outcome: "refused", reason: "kanban-failed", why: WHY.kanban };
+      try {
+        keep(dir, r.requestId, { task: r.task, key: r.key, kind: "escalate", stage: "commented", at: d.clock() });
+      } catch {
+        d.log("decide: a half-written escalation could not be recorded; a retry may comment twice");
+      }
+    }
+    if (stage !== "assigned") {
+      const moved = await d.merge.kanban.run({ call: "assign", id: r.task, profile: "pi-cloud" });
+      if (!moved.ok) return { outcome: "refused", reason: "kanban-failed", why: WHY.kanban };
+      try {
+        keep(dir, r.requestId, { task: r.task, key: r.key, kind: "escalate", stage: "assigned", at: d.clock() });
+      } catch {
+        d.log("decide: a half-written escalation could not be recorded; a retry may assign twice");
+      }
+    }
+    const freed = await d.merge.kanban.run({ call: "unblock", id: r.task });
+    if (!freed.ok) return { outcome: "refused", reason: "kanban-failed", why: WHY.kanban };
+    try {
+      writeWhole(markFile(dir, r.task, "escalated"), `${JSON.stringify({ v: 1, key: r.key, requestId: r.requestId })}\n`, 0o600);
+      keep(dir, r.requestId, { task: r.task, key: r.key, kind: "escalate", outcome: "delivered", at: d.clock() });
     } catch {
       d.log("decide: an outcome could not be kept; a repeat of the same request will find the card moved on");
     }

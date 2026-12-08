@@ -5,6 +5,7 @@
 import { validCardId, validProject } from "@kinas/engine-contract";
 import { answerWords, decisionKey, requestId } from "./answer.ts";
 import { INSTALL_ITEMS, type InstallItem } from "./setup.ts";
+import { MODEL_ID } from "./model-default.ts";
 import { validWords } from "./submit.ts";
 import { validTaskId } from "./worker.ts";
 
@@ -31,6 +32,7 @@ export type Request =
   // Slice 7 (PRD rules 6, 15; build spec §10): the captain's task, and the cloud allow-list. The phone's submission comes through the cloud store, never this door.
   | { verb: "submit-task"; project: string; words: string; request_id: string }
   | { verb: "set-allowlist"; project: string; on: boolean; confirm: true }
+  | { verb: "set-default-model"; id: string; confirm: true; request_id: string }
   | { verb: "refresh" }
   | { verb: "view" }
   | { verb: "launch-first-mate" }
@@ -174,6 +176,14 @@ export function validate(input: unknown): Validated {
       if (typeof input.on !== "boolean") return { refused: "on is true or false" };
       if (input.confirm !== true) return { refused: "confirm must be true" };
       return { verb: "set-allowlist", project: input.project, on: input.on, confirm: true };
+    }
+    case "set-default-model": {
+      const extra = onlyKeys(input, ["verb", "id", "confirm", "request_id"]);
+      if (extra) return { refused: extra };
+      if (typeof input.id !== "string" || !MODEL_ID.test(input.id)) return { refused: "id is not a model id" };
+      if (input.confirm !== true) return { refused: "confirm must be true" };
+      if (!requestId(input.request_id)) return { refused: "request_id is not a request id" };
+      return { verb: "set-default-model", id: input.id, confirm: true, request_id: input.request_id };
     }
     case "focus-report": {
       const extra = onlyKeys(input, ["verb", "spans"]);

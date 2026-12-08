@@ -44,7 +44,7 @@ function withMeta(meta: unknown) {
 const deps = (over: Partial<EngineReadDeps> = {}): EngineReadDeps => ({
   kanban: fakeKanban(), now: () => NOW, companion: { version: "0.1.0", since: NOW - 3_600_000, heartbeat_at: NOW },
   runner: () => null, modelBusy: () => false, health: () => ({ ram_used_pct: 41, cpu_pct: 12, gpu: "Example GPU", model_busy: false }),
-  engine: { version: "0.23.6", pinned: true, status: "up", login_days_left: 20, checks: [] }, models: [], allowlist: ["scratch-repo", "kinas"],
+  engine: { version: "0.23.6", pinned: true, status: "up", login_days_left: 20, checks: [], limits: { local_sessions: 1, corrections: 2, stuck_minutes: 10, longest_task_minutes: 360 } }, models: [], allowlist: ["scratch-repo", "kinas"],
   recentTaskSeconds: [], scrub, cursor: null, ...over,
 });
 

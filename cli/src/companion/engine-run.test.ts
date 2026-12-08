@@ -10,6 +10,7 @@ import { engineFileCloud } from "./engine-cloud.ts";
 import { fakeProc } from "./fake-proc.ts";
 import { companionPaths } from "./paths.ts";
 import { NOW as S_NOW, UID, record, tree, idleTree } from "./runner-link.test-support.ts";
+import { LOGIN_EVERY_MS, registryFile } from "./engine-lab.ts";
 
 const FIX = join(import.meta.dir, "..", "..", "..", "fixtures", "engine", "kanban");
 const fx = (f: string) => JSON.parse(readFileSync(join(FIX, f), "utf8"));
@@ -427,7 +428,7 @@ describe("the cloud allow-list in the reading, and a card off it (Slice 7; PRD r
     const w = world(k);
     try {
       put(w, LIST("kinas"));
-      const state = { cache: new Map(), cpu: null, blockTried: new Map(), blockSaid: new Set() } as never;
+      const state = freshEngineState();
       const at = (t: number) => ({ ...w.deps, clock: () => t });
       expect(await readEngineOnce(at(NOW), NOW, state)).toMatchObject({ ok: true });
       await readEngineOnce(at(NOW + 15_000), NOW, state);
@@ -517,7 +518,7 @@ describe("the engine's companion and the cloud store (Slice 8; cloud option A)",
       const deps = { ...w.deps, cloud: { cloud: engineFileCloud(file), label: "lab" } };
       mkdirSync(w.paths.runnerDir, { recursive: true });
       writeFileSync(join(w.paths.runnerDir, "allowlist.json"), '{"v":1,"projects":["kinas"]}');
-      const state = { cache: new Map(), cpu: null, blockTried: new Map(), blockSaid: new Set(), tend: freshTend() } as never;
+      const state = freshEngineState();
       await readEngineOnce(deps, NOW, state);
       const [beat, reading] = ops(file);
       expect(beat!.op).toBe("heartbeat");
@@ -553,6 +554,126 @@ describe("the engine's companion and the cloud store (Slice 8; cloud option A)",
       await readEngineOnce({ ...w.deps, cloud: { cloud: engineFileCloud(file), label: "lab" } }, NOW, null);
       const text = readFileSync(file, "utf8");
       for (const bad of ["/work/example", "wt/x", "https://", "worktree", "ghp_"]) expect(text, bad).not.toContain(bad);
+    } finally {
+      w.done();
+    }
+  });
+});
+
+describe("the lab's own facts in the reading (Slice 10, D2): the sign-in, the models, the limits, the card and the checks", () => {
+  const DAY = 86_400_000;
+  const registry = (over: Record<string, unknown> = {}) => ({
+    v: 1, at: NOW - 5_000, default: "local-default", default_source: "registry",
+    models: [{ id: "local-default", kind: "local", available: true }, { id: "local-second", kind: "local", available: true }],
+    pi_version: "0.85.1", model_server: { name: "Example model server", version: "2.3.0", up: true }, limits: { runtime_cap_s: 21_600 }, ...over,
+  });
+  const put = (paths: { runnerDir: string }, reg: unknown) => (mkdirSync(paths.runnerDir, { recursive: true }), writeFileSync(registryFile(paths), JSON.stringify(reg)));
+  const loginKanban = (login: unknown, calls: { n: number }): Kanban => {
+    const base = kanban();
+    return { async run(call) { if (call.call === "login") { calls.n++; return login === null ? { ok: false, why: "failed" } : { ok: true, json: login }; } return base.run(call); } };
+  };
+  const checkOf = (r: { engine: { checks: { id: string }[] } }, id: string) => r.engine.checks.find((c) => c.id === id) as { id: string; ok: boolean; why: string | null; version: string | null };
+
+  test("a healthy lab: the days left, the card, the runner's models with its default, the limits, and a passing check for every part", async () => {
+    const calls = { n: 0 };
+    const w = world(loginKanban({ logged_in: true, grant_expires_at: new Date(NOW + 22 * DAY).toISOString(), relogin_required: false, has_refresh_token: true }, calls));
+    try {
+      put(w.paths, registry());
+      w.deps.gpu = async () => "Example GPU · 72 % · 4 of 6 GB";
+      await readEngineOnce(w.deps, NOW, null);
+      const r = stored(w.paths);
+      expect(parseReading(JSON.stringify(r))).not.toHaveProperty("refused");
+      expect(r.engine.login_days_left).toBe(22);
+      expect(r.engine.limits).toEqual({ local_sessions: 1, corrections: 2, stuck_minutes: 10, longest_task_minutes: 360 });
+      expect(r.health.gpu).toBe("Example GPU · 72 % · 4 of 6 GB");
+      expect(r.models).toEqual([{ id: "local-default", kind: "local", default: true, available: true }, { id: "local-second", kind: "local", default: false, available: true }]);
+      for (const id of ["hermes", "runner", "worker-harness", "model-server", "gpu", "cloud-login"]) expect(checkOf(r, id), id).toMatchObject({ ok: true, why: null });
+      expect(checkOf(r, "hermes").version).toBe(HERMES_PIN);
+      expect(checkOf(r, "worker-harness").version).toBe("0.85.1");
+      expect(checkOf(r, "model-server").version).toBe("2.3.0");
+    } finally {
+      w.done();
+    }
+  });
+
+  test("a lab that says nothing: unknown days, no models, unknown card and cap, and a failed check that says why for each part, so nothing is blank (rule 3)", async () => {
+    const calls = { n: 0 };
+    const w = world(loginKanban(null, calls));
+    try {
+      await readEngineOnce(w.deps, NOW, null);
+      const r = stored(w.paths);
+      expect(parseReading(JSON.stringify(r))).not.toHaveProperty("refused");
+      expect(r.engine.login_days_left).toBe("unknown");
+      expect(r.engine.limits.longest_task_minutes).toBe("unknown");
+      expect(r.health.gpu).toBe("unknown");
+      expect(r.models).toEqual([]);
+      for (const id of ["runner", "worker-harness", "model-server", "gpu", "cloud-login"]) expect(checkOf(r, id), id).toMatchObject({ ok: false });
+      expect(checkOf(r, "gpu").why).toBe("the graphics card could not be read");
+      expect(checkOf(r, "cloud-login").why).toBe("the cloud sign-in could not be read");
+    } finally {
+      w.done();
+    }
+  });
+
+  test("five days left fails the sign-in check with the days in its words (the Home alert's source), and does not make the engine degraded", async () => {
+    const w = world(loginKanban({ logged_in: true, grant_expires_at: new Date(NOW + 5 * DAY).toISOString() }, { n: 0 }));
+    try {
+      put(w.paths, registry());
+      await readEngineOnce(w.deps, NOW, null);
+      const r = stored(w.paths);
+      expect(r.engine.login_days_left).toBe(5);
+      expect(checkOf(r, "cloud-login")).toMatchObject({ ok: false, why: "the cloud sign-in ends in 5 days" });
+      expect(r.engine.status).toBe("up");
+    } finally {
+      w.done();
+    }
+  });
+
+  test("Hermes's helper is asked once in ten minutes, not every reading; a reading after the window asks again, and a clock that went back asks again", async () => {
+    const calls = { n: 0 };
+    const w = world(loginKanban({ logged_in: true, grant_expires_at: new Date(NOW + 20 * DAY).toISOString() }, calls));
+    try {
+      const st = freshEngineState();
+      let now = NOW;
+      const deps = { ...w.deps, clock: () => now };
+      await readEngineOnce(deps, NOW, st);
+      now = NOW + 15_000;
+      await readEngineOnce(deps, NOW, st);
+      now = NOW + LOGIN_EVERY_MS - 1;
+      await readEngineOnce(deps, NOW, st);
+      expect(calls.n).toBe(1);
+      now = NOW + LOGIN_EVERY_MS;
+      await readEngineOnce(deps, NOW, st);
+      expect(calls.n).toBe(2);
+      now = NOW - 1;
+      await readEngineOnce(deps, NOW, st);
+      expect(calls.n).toBe(3);
+    } finally {
+      w.done();
+    }
+  });
+
+  test("a stale registry lists its models as not available, and the runner's check says for how long", async () => {
+    const w = world(loginKanban(null, { n: 0 }));
+    try {
+      put(w.paths, registry({ at: NOW - 6 * 60_000 }));
+      await readEngineOnce(w.deps, NOW, null);
+      const r = stored(w.paths);
+      expect(r.models.map((m: { available: boolean }) => m.available)).toEqual([false, false]);
+      expect(checkOf(r, "runner")).toMatchObject({ ok: false, why: "the runner has not reported for 6 min" });
+    } finally {
+      w.done();
+    }
+  });
+
+  test("the log and the reading carry no path and no sign-in field beyond the days", async () => {
+    const w = world(loginKanban({ logged_in: true, grant_expires_at: new Date(NOW + 20 * DAY).toISOString(), has_refresh_token: true, relogin_required: false }, { n: 0 }));
+    try {
+      put(w.paths, registry());
+      await readEngineOnce(w.deps, NOW, null);
+      const text = readFileSync(w.paths.engineReading, "utf8");
+      for (const bad of ["refresh", "grant_expires", "portal", w.dir]) expect(text, bad).not.toContain(bad);
+      expect(w.logs.join("\n")).not.toContain(w.dir);
     } finally {
       w.done();
     }

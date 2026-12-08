@@ -6,6 +6,7 @@
 // a field Hermes adds is ignored. What they return has no workspace path, no host and no lock: those never leave this file.
 // `kanban.test.ts` holds the guard that no other source starts Hermes.
 
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { run } from "@kinas/context";
 import { validCardId, validProject } from "@kinas/engine-contract";
 
@@ -16,6 +17,8 @@ export type KanbanCall =
   | { call: "stats" }
   | { call: "diagnostics" }
   | { call: "version" }
+  /** Slice 10: when the cloud sign-in ends. Hermes's own refresh-free status helper, run in Hermes's interpreter, printing four fields and never a token (build spec §24). */
+  | { call: "login" }
  /** The companion's one write: the captain's Approve ends the card after the merge. Prints text, not JSON; the exit code is the truth. */
  | { call: "complete"; id: string; summary: string }
  /** Slice 7: the captain's task for the planner, one card on one project. Hermes dedupes on `key`, and prints the card as JSON (the same card for a repeated key). */
@@ -43,6 +46,13 @@ function words(text: string, maxBytes: number): string {
   return text;
 }
 
+/**
+ * The fixed script of the `login` call. `get_nous_auth_status_local` NEVER refreshes a token (Hermes's own docstring: "no refresh POST / single-use token
+ * spent"); the usual `get_auth_status` does, and a refresh run beside the gateway could end the captain's 30-day sign-in. Only these four fields are printed.
+ */
+export const LOGIN_SCRIPT =
+  'import json;from hermes_cli.auth_nous import get_nous_auth_status_local as g;s=g();print(json.dumps({k:s.get(k) for k in ("logged_in","grant_expires_at","relogin_required","has_refresh_token")}))';
+
 /** The argument list of one call, after `hermes`. Pure; the only place one is built. A bad id throws before anything runs. */
 export function argvOf(c: KanbanCall): string[] {
   switch (c.call) {
@@ -54,6 +64,8 @@ export function argvOf(c: KanbanCall): string[] {
       return ["kanban", "diagnostics", "--json"];
     case "version":
       return ["--version"];
+    case "login":
+      return ["-I", "-c", LOGIN_SCRIPT];
     case "show":
     case "runs":
       if (!validCardId(c.id)) throw new Error("not a card id");
@@ -107,6 +119,19 @@ export interface KanbanDeps {
   hermesHome: string;
   /** The PATH children run with. */
   path: string;
+  /** Hermes's own interpreter, for the `login` call only; without one that call is "not-installed". `launcherPython` finds it from the launcher. */
+  python?: string;
+}
+
+/** The interpreter named on the first line of the launcher (a virtualenv's entry point says `#!<venv>/bin/python`), when that is an absolute path to a file that exists. */
+export function launcherPython(bin: string): string | undefined {
+  try {
+    const head = readFileSync(realpathSync(bin)).subarray(0, 300).toString("utf8").split("\n")[0] ?? "";
+    const m = /^#!\s*(\/[^\s]+)\s*$/.exec(head);
+    return m && existsSync(m[1]!) ? m[1] : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** The environment Hermes runs with here: four names, nothing inherited (no provider key, no Herdr identity). */
@@ -117,7 +142,10 @@ export function kanbanEnv(d: KanbanDeps, home: string): Record<string, string> {
 export function kanbanRunner(d: KanbanDeps, home: string): Kanban {
   return {
     async run(call) {
-      const r = await run([d.bin, ...argvOf(call)], { cwd: d.hermesHome, env: kanbanEnv(d, home), timeoutMs: LIMIT_MS });
+      const argv = argvOf(call);
+      const exe = call.call === "login" ? d.python : d.bin;
+      if (exe === undefined) return { ok: false, why: "not-installed" };
+      const r = await run([exe, ...argv], { cwd: d.hermesHome, env: kanbanEnv(d, home), timeoutMs: LIMIT_MS });
       if (r.timedOut) return { ok: false, why: "timed-out" };
       if (r.code === null && r.error) return { ok: false, why: "not-installed" };
       if (r.code !== 0) return { ok: false, why: "failed" };

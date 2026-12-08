@@ -11,6 +11,7 @@ import type { Paths } from "./paths.ts";
 import { buildReading } from "./reading.ts";
 import { freshAdvisory, tendAdvisories, type AdvisoryState } from "./advisory.ts";
 import { readAllowlist } from "./allowlist.ts";
+import { LOGIN_EVERY_MS, limitsOf, loginCheck, loginDays, modelsOf, normalizeLogin, readRegistry, runnerChecks, type LoginReading } from "./engine-lab.ts";
 import { freshTend, type TendState } from "./cloud.ts";
 import type { DecideDeps } from "./decide.ts";
 import { enginePhoneLoop } from "./engine-phone.ts";
@@ -75,6 +76,8 @@ export interface EngineLoopDeps {
   submit?: SubmitDeps;
   /** Hermes's advisory review of a ready report (build spec §22 D7): off unless the companion's settings turn it on, since each is a turn on Hermes's own model. */
   advisory?: boolean;
+  /** The graphics card as one line, or null (`readGpu`); without it the card is `unknown`. */
+  gpu?: () => Promise<string | null>;
 }
 
 export interface EngineLoopState {
@@ -87,8 +90,10 @@ export interface EngineLoopState {
   /** When the store was last told of the reading and of a beat. */
   tend: TendState;
   advisory: AdvisoryState;
+  /** The cloud sign-in as last read, and when: Hermes's helper is asked every LOGIN_EVERY_MS, not every reading. */
+  login: { at: number; value: LoginReading } | null;
 }
-export const freshEngineState = (): EngineLoopState => ({ cache: new Map(), cpu: null, blockTried: new Map(), blockSaid: new Set(), tend: freshTend(), advisory: freshAdvisory() });
+export const freshEngineState = (): EngineLoopState => ({ cache: new Map(), cpu: null, blockTried: new Map(), blockSaid: new Set(), tend: freshTend(), advisory: freshAdvisory(), login: null });
 
 /** This machine's disk as a percentage used (the phone's summary has one); 0 when it cannot be read, as the Firstmate summary does. */
 function diskPct(home: string): number {
@@ -154,9 +159,18 @@ function sandboxCheck(d: EngineLoopDeps, now: number, reading: CrewReading): Cre
     const held = readRunnerStatus(d.paths, lane)?.task ?? null;
     const run = held === null ? undefined : reading.workers.find((w) => w.task === held && w.ended_at === null);
     const r = runnerCheck({ paths: d.paths, uid, home, now, lane, runStartedAt: run?.started_at ?? null });
-    if (!r.ok) return { id: "sandbox", ok: false, why: `${lane === "pi-local" ? "" : `${lane}: `}${r.why}`.slice(0, 200) };
+    if (!r.ok) return { id: "sandbox", ok: false, why: `${lane === "pi-local" ? "" : `${lane}: `}${r.why}`.slice(0, 200), version: null };
   }
-  return { id: "sandbox", ok: true, why: null };
+  return { id: "sandbox", ok: true, why: null, version: null };
+}
+
+/** The cloud sign-in: asked at most every LOGIN_EVERY_MS (a failed read is kept for as long, so a missing helper is not run every reading). */
+async function loginNow(d: EngineLoopDeps, st: EngineLoopState, now: number): Promise<LoginReading> {
+  if (st.login !== null && now - st.login.at < LOGIN_EVERY_MS && now >= st.login.at) return st.login.value;
+  const r = await d.kanban.run({ call: "login" });
+  const value: LoginReading = r.ok && "json" in r ? normalizeLogin(r.json, now) : { state: "unreadable" };
+  st.login = { at: now, value };
+  return value;
 }
 
 export async function readEngineOnce(d: EngineLoopDeps, since: number, state: EngineLoopState | null): Promise<{ ok: true } | { ok: false; why: string }> {
@@ -166,18 +180,27 @@ export async function readEngineOnce(d: EngineLoopDeps, since: number, state: En
   const version = v.ok && "text" in v ? pinnedVersion(v.text) : null;
   const pinned = version === HERMES_PIN;
   const modelBusy = readModelBusy(d.paths, "pi-local", now);
-  const { health, sample } = healthNow(st.cpu, modelBusy);
+  const { health: base, sample } = healthNow(st.cpu, modelBusy);
   st.cpu = sample;
-  const checks = [{ id: "hermes", ok: pinned, why: pinned ? null : version === null ? "the release could not be read" : `release ${version} is not the pinned ${HERMES_PIN}` }];
+  const gpu = d.gpu === undefined ? null : await d.gpu();
+  const health = { ...base, gpu: gpu ?? "unknown" };
+  const login = await loginNow(d, st, now);
+  const registry = readRegistry(d.paths, now);
+  const checks = [
+    { id: "hermes", ok: pinned, why: pinned ? null : version === null ? "the release could not be read" : `release ${version} is not the pinned ${HERMES_PIN}`, version },
+    ...runnerChecks(registry, now),
+    { id: "gpu", ok: gpu !== null, why: gpu !== null ? null : "the graphics card could not be read", version: null },
+    loginCheck(login),
+  ];
   const list = readAllowlist(d.paths);
   const projects = list.state === "ok" ? list.projects : [];
   const built = await buildReading({
     kanban: d.kanban, now: d.clock, companion: { version: d.version, since, heartbeat_at: now }, runner: (lane) => readRunnerStatus(d.paths, lane), modelBusy: () => modelBusy,
-    health: () => health, engine: { version: version ?? "unknown", pinned, status: pinned ? "up" : "degraded", login_days_left: "unknown", checks },
-    models: [], allowlist: projects, recentTaskSeconds: readRecentTaskSeconds(d.paths, "pi-local"), scrub, cursor: null, cache: st.cache,
+    health: () => health, engine: { version: version ?? "unknown", pinned, status: pinned ? "up" : "degraded", login_days_left: loginDays(login), checks, limits: limitsOf(registry) },
+    models: modelsOf(registry), allowlist: projects, recentTaskSeconds: readRecentTaskSeconds(d.paths, "pi-local"), scrub, cursor: null, cache: st.cache,
   });
   if (built.ok) {
-    const extra = [sandboxCheck(d, now, built.reading), ...(list.state === "damaged" ? [{ id: "allowlist", ok: false, why: `${list.why}: nothing is held or sent until it is put right`.slice(0, 200) }] : [])];
+    const extra = [sandboxCheck(d, now, built.reading), ...(list.state === "damaged" ? [{ id: "allowlist", ok: false, why: `${list.why}: nothing is held or sent until it is put right`.slice(0, 200), version: null }] : [])];
     const engine = { ...built.reading.engine, checks: [...built.reading.engine.checks, ...extra] };
     const whole = { ...built.reading, engine };
     writeWhole(d.paths, whole);
@@ -197,7 +220,7 @@ export async function readEngineOnce(d: EngineLoopDeps, since: number, state: En
     writeWhole(d.paths, {
       ...good,
       companion: { ...good.companion, heartbeat_at: now },
-      engine: { ...good.engine, status: "degraded", checks: [...good.engine.checks.filter((c) => c.id !== "kanban"), { id: "kanban", ok: false, why: built.why.slice(0, 200) }] },
+      engine: { ...good.engine, status: "degraded", checks: [...good.engine.checks.filter((c) => c.id !== "kanban"), { id: "kanban", ok: false, why: built.why.slice(0, 200), version: null }] },
     });
   }
   return { ok: false, why: built.why };

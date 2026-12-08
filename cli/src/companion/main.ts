@@ -15,7 +15,8 @@ import { companionPath, companionPaths, nodeDir, type Paths } from "./paths.ts";
 import { MAX_REQUEST_BYTES, rpc, versionIn } from "./rpc.ts";
 import { detectEngine } from "./engine.ts";
 import { engineLoop } from "./engine-run.ts";
-import { kanbanRunner } from "./kanban.ts";
+import { launcherPython, kanbanRunner } from "./kanban.ts";
+import { readGpu } from "./engine-lab.ts";
 import { lastReading, loop, readOnce, type Deps } from "./run.ts";
 import type { SetupDeps } from "./setup.ts";
 import { advisoryOn } from "./companion-settings.ts";
@@ -199,7 +200,8 @@ export async function companion(args: string[]): Promise<number> {
       const merge = mergeDeps(paths, log);
       const submit = submitDeps(paths, log);
       return engineLoop({
-        paths, version: COMPANION_VERSION, clock: Date.now, log, kanban: kanbanRunner({ bin: paths.hermes, hermesHome: paths.hermesHome, path: companionPath(home, executable) }, home),
+        paths, version: COMPANION_VERSION, clock: Date.now, log, gpu: () => readGpu(),
+        kanban: kanbanRunner({ bin: paths.hermes, hermesHome: paths.hermesHome, path: companionPath(home, executable), python: launcherPython(paths.hermes) }, home),
         ...(advisoryOn(paths) ? { advisory: true } : {}),
         ...(store === null ? {} : { cloud: { cloud: store.cloud, label: store.label } }),
         ...(store === null || merge === undefined || submit === undefined ? {} : { decide: { paths, merge, clock: Date.now, log }, submit }),

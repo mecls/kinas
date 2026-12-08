@@ -20,6 +20,7 @@ import type { Cloud } from "./cloud.ts";
 import type { Firstmate } from "./firstmate.ts";
 import type { Herdr } from "./herdr.ts";
 import { install } from "./install.ts";
+import { setDefaultModel } from "./model-default.ts";
 import type { MergeDeps } from "./merge.ts";
 import { submitTask, type SubmitDeps } from "./submit.ts";
 import { pairStart, phonesOf } from "./pair.ts";
@@ -117,6 +118,8 @@ async function answer(request: Request, deps: RpcDeps): Promise<RpcResult> {
       return submitNow(deps, request);
     case "set-allowlist":
       return allowlistNow(deps, request);
+    case "set-default-model":
+      return defaultModelNow(deps, request);
     case "refresh":
       try {
         await deps.readNow();
@@ -215,6 +218,18 @@ const ALLOWLIST_WHY = {
   "allowlist-full": "The allow-list is full.",
   "allowlist-unwritable": "The allow-list file can't be written on the engine's machine.",
 } as const;
+
+/** The captain's choice of the default local model (PRD rule 13, AC-11). A refusal is an answer with its sentence, exit 0, like `decide`'s. */
+function defaultModelNow(deps: RpcDeps, request: Extract<Request, { verb: "set-default-model" }>): RpcResult {
+  const engine = detectEngine(deps.paths);
+  if (engine !== "hermes") return { reply: { v: RPC_VERSION, error: "refused", why: `this machine is not the Hermes engine (${engine})` }, exit: 2 };
+  try {
+    return { reply: { v: RPC_VERSION, engine: "hermes", ...setDefaultModel({ paths: deps.paths, clock: deps.now }, { id: request.id, requestId: request.request_id }) }, exit: 0 };
+  } catch {
+    deps.log("companion: default model failed");
+    return { reply: { v: RPC_VERSION, error: "default-model-failed" }, exit: 1 };
+  }
+}
 
 /** The captain's task (PRD rules 6, 15, 18). Every outcome, a refusal included, is an answer with exit 0, and none carries the words. */
 async function submitNow(deps: RpcDeps, request: Extract<Request, { verb: "submit-task" }>): Promise<RpcResult> {

@@ -1109,10 +1109,19 @@ export interface CutoverResult {
   reason?: string;
   why?: string;
 }
+/** Where the move to Hermes stands (build spec §26, two-stage): not started, on trial (the Mac shows only the new engine; the old crew runs on, untouched) or final. */
+export type CutoverStage = "firstmate" | "trial" | "cut-over";
+/** Can a stage's step be taken now: ok, or the refusal's word and its one sentence. */
+export interface CutoverVerdict {
+  ok: boolean;
+  reason?: string;
+  why?: string;
+}
 /** Settings → The engine → Cut-over (build spec §26 D3; `crew_cutover_status`). Every figure is the Mac's; null or absent is the word unknown, never zero. */
 export interface CutoverView {
   engine: "firstmate" | "hermes";
-  steps: { backup: CutoverStep | null; first_task: CutoverStep | null; reboot_check: CutoverStep | null };
+  stage: CutoverStage;
+  steps: { backup: CutoverStep | null; trial: CutoverStep | null; first_task: CutoverStep | null; reboot_check: CutoverStep | null; cut_over: CutoverStep | null };
   backup_ref: string | null;
   cut_over_at: number | null;
   old_open: { count: number; names: string[] };
@@ -1120,7 +1129,10 @@ export interface CutoverView {
   candidates: { task_id: string; title: string; pr_url: string | null }[];
   backup_drift: { table: string; backup_rows: number; live_rows: number }[];
   preflight: { before: { table: string; rows: number }[]; after: { table: string; rows: number }[] } | null;
-  can_switch: { ok: boolean; reason?: string; why?: string };
+  /** Can the trial start (a verified backup and a saved engine address). */
+  can_switch: CutoverVerdict;
+  /** Can the cut-over be made final (the first real task, the restart check and a fresh reading that says the engine is up). */
+  can_finish: CutoverVerdict;
   can_switch_back: boolean;
   restart_check_note: string;
 }
@@ -1131,5 +1143,7 @@ export const backupStore = () => invoke<CutoverResult>("crew_backup_store", cuto
 export const recordFirstTask = (taskId: string) => invoke<CutoverResult>("crew_record_first_task", recordFirstTaskArgs(taskId));
 /** Record that the engine came back by itself after a restart; the Mac refuses it unless its last reading is fresh and up. */
 export const recordRebootCheck = () => invoke<CutoverResult>("crew_record_reboot_check", cutoverStepArgs());
-/** The switch, to Hermes or back to the first mate (build spec §26 D2). A refusal is a CutoverResult with its sentence; nothing is deleted either way. */
+/** Make the cut-over final (`crew_finish_cutover`; build spec §26, rule 14): the Mac refuses it without the first real task, the restart check and a fresh reading that says the engine is up. */
+export const finishCutover = () => invoke<CutoverResult>("crew_finish_cutover", cutoverStepArgs());
+/** The switch: to Hermes starts the trial, back to the first mate ends it, at either stage (build spec §26 D2). A refusal is a CutoverResult with its sentence; nothing is deleted either way. */
 export const setEngine = (to: "hermes" | "firstmate") => invoke<CutoverResult>("crew_set_engine", setEngineArgs(to));

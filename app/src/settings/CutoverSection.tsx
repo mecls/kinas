@@ -1,24 +1,29 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEventHandler, type Ref } from "react";
-import { backupStore, getCutoverStatus, recordFirstTask, recordRebootCheck, setEngine, type CutoverView } from "../api.ts";
+import { backupStore, finishCutover, getCutoverStatus, recordFirstTask, recordRebootCheck, setEngine, type CutoverView } from "../api.ts";
 import {
   archiveLine,
   candidateRows,
   changesTheEngine,
   conditionRows,
-  confirmSentences,
   dialogCall,
+  dialogSentences,
+  finishState,
+  GROUP_TITLES,
   makeActions,
   makeConfirm,
   makePress,
+  openers,
   NO_CANDIDATE,
   NOTE_BACKUP_SCOPE,
   NOTE_STAYS_INSTALLED,
+  NOTE_TRIAL,
   preflightRows,
-  REBOOT_CONFIRM,
-  SWITCH_BACK_CONFIRM,
-  switchState,
+  stageOf,
+  stageWord,
+  trialState,
   visibleNotice,
   type CutoverApi,
+  type ConditionGroup,
   type DialogKind,
   type Outcome,
 } from "../crew/cutover.ts";
@@ -45,7 +50,7 @@ const dateWords = (ms: number) => new Date(ms).toLocaleString("en-GB", { day: "n
 export interface SectionApi extends CutoverApi {
   getCutoverStatus: () => Promise<CutoverView>;
 }
-const REAL: SectionApi = { getCutoverStatus, backupStore, recordFirstTask, recordRebootCheck, setEngine };
+const REAL: SectionApi = { getCutoverStatus, backupStore, recordFirstTask, recordRebootCheck, setEngine, finishCutover };
 
 export type { DialogKind };
 
@@ -60,7 +65,8 @@ export function CutoverCard({
   onChoosing,
   onRecord,
   onReboot,
-  onSwitch,
+  onTrial,
+  onFinish,
   onSwitchBack,
 }: {
   view: CutoverView;
@@ -72,27 +78,91 @@ export function CutoverCard({
   onChoosing: (open: boolean) => void;
   onRecord: (taskId: string) => void;
   onReboot: () => void;
-  onSwitch: () => void;
+  onTrial: () => void;
+  onFinish: () => void;
   onSwitchBack: () => void;
 }) {
-  const switched = view.engine === "hermes";
-  const state = switchState(view);
+  const stage = stageOf(view);
+  const trialBtn = trialState(view);
+  const finishBtn = finishState(view);
   const rows = conditionRows(view, when);
   const candidates = candidateRows(view);
   const pre = preflightRows(view);
+  const archive = archiveLine(view);
   const press: Record<string, { testid: string; run: () => void }> = {
     backup: { testid: "cutover-backup-button", run: onBackup },
     "first-task": { testid: "cutover-first-task-button", run: () => onChoosing(!choosing) },
     reboot: { testid: "cutover-reboot-button", run: onReboot },
   };
+  const group = (g: ConditionGroup) => (
+    <div className="cutover-group" data-group={g}>
+      <h3 className="cutover-group-title">{GROUP_TITLES[g]}</h3>
+      <ol className="cutover-steps" data-testid={`cutover-steps-${g}`}>
+        {rows
+          .filter((r) => r.group === g)
+          .map((r) => (
+            <li key={r.id} className="cutover-step" data-testid={r.testid} data-done={r.done ? "true" : "false"}>
+              <div className="cutover-step-line">
+                {r.done ? <Dot color="--ok" /> : <Dot color="--ink-3" kind="ring" />}
+                <span className="cutover-step-label">{r.label}</span>
+                {r.when && <span className="ui-ink2">· {r.when}</span>}
+                {r.action && (
+                  <Button
+                    data-testid={press[r.id]!.testid}
+                    disabled={busy || !r.enabled}
+                    title={!r.enabled && r.note ? r.note : undefined}
+                    aria-expanded={r.id === "first-task" ? choosing : undefined}
+                    onClick={press[r.id]!.run}
+                  >
+                    {r.action}
+                  </Button>
+                )}
+              </div>
+              {r.names.length > 0 && <p className="settings-help cutover-names">{r.names.join(", ")}</p>}
+              {r.note && <p className="settings-help cutover-note">{r.note}</p>}
+              {r.id === "first-task" && choosing && r.enabled && (
+                <div className="cutover-chooser" data-testid="cutover-first-task-chooser">
+                  {candidates.length === 0 ? (
+                    <p className="settings-help" data-testid="cutover-first-task-none">
+                      {NO_CANDIDATE}
+                    </p>
+                  ) : (
+                    <ul className="cutover-choices">
+                      {candidates.map((c) => (
+                        <li key={c.id} className="cutover-choice" data-id={c.id}>
+                          <span>{c.title}</span>
+                          <span className="ui-ink2">{c.pr}</span>
+                          <Button kind="text" data-testid="cutover-first-task-choice" data-id={c.id} disabled={busy} aria-label={`Record ${c.title} as the first real task`} onClick={() => onRecord(c.id)}>
+                            Record
+                          </Button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+            </li>
+          ))}
+      </ol>
+    </div>
+  );
   return (
     <Block id="cutover">
-      <Card className="settings-section" data-section="cutover" data-testid="cutover-card" data-engine={view.engine}>
+      <Card className="settings-section" data-section="cutover" data-testid="cutover-card" data-stage={stage}>
         <Row id="cutover.switch" wide>
-          {switched ? (
+          <p className="settings-help cutover-stage" data-testid="cutover-stage">
+            {stageWord(view)}
+          </p>
+          {stage !== "cut-over" && (
+            <>
+              {group("trial")}
+              {group("final")}
+            </>
+          )}
+          {archive && (
             <div className="cutover-after">
               <p className="settings-help cutover-archive" data-testid="cutover-archive-line">
-                {archiveLine(view)}
+                {archive}
               </p>
               {pre.length > 0 && (
                 <details className="cutover-counts" data-testid="cutover-preflight-disclosure">
@@ -107,67 +177,46 @@ export function CutoverCard({
                   />
                 </details>
               )}
-              <div className="cutover-actions">
-                <Button data-testid="cutover-switch-back" disabled={busy || !view.can_switch_back} onClick={onSwitchBack}>
-                  Switch back to the first mate
-                </Button>
-              </div>
             </div>
-          ) : (
-            <>
-              <ol className="cutover-steps" data-testid="cutover-steps">
-                {rows.map((r) => (
-                  <li key={r.id} className="cutover-step" data-testid={r.testid} data-done={r.done ? "true" : "false"}>
-                    <div className="cutover-step-line">
-                      {r.done ? <Dot color="--ok" /> : <Dot color="--ink-3" kind="ring" />}
-                      <span className="cutover-step-label">{r.label}</span>
-                      {r.when && <span className="ui-ink2">· {r.when}</span>}
-                      {r.action && (
-                        <Button data-testid={press[r.id]!.testid} disabled={busy} aria-expanded={r.id === "first-task" ? choosing : undefined} onClick={press[r.id]!.run}>
-                          {r.action}
-                        </Button>
-                      )}
-                    </div>
-                    {r.names.length > 0 && <p className="settings-help cutover-names">{r.names.join(", ")}</p>}
-                    {r.note && <p className="settings-help cutover-note">{r.note}</p>}
-                    {r.id === "first-task" && choosing && !r.done && (
-                      <div className="cutover-chooser" data-testid="cutover-first-task-chooser">
-                        {candidates.length === 0 ? (
-                          <p className="settings-help" data-testid="cutover-first-task-none">
-                            {NO_CANDIDATE}
-                          </p>
-                        ) : (
-                          <ul className="cutover-choices">
-                            {candidates.map((c) => (
-                              <li key={c.id} className="cutover-choice" data-id={c.id}>
-                                <span>{c.title}</span>
-                                <span className="ui-ink2">{c.pr}</span>
-                                <Button kind="text" data-testid="cutover-first-task-choice" data-id={c.id} disabled={busy} aria-label={`Record ${c.title} as the first real task`} onClick={() => onRecord(c.id)}>
-                                  Record
-                                </Button>
-                              </li>
-                            ))}
-                          </ul>
-                        )}
-                      </div>
-                    )}
-                  </li>
-                ))}
-              </ol>
-              <div className="cutover-actions">
-                <Button kind="primary" data-testid="cutover-switch" disabled={busy || !state.enabled} title={state.reason ?? undefined} onClick={onSwitch}>
-                  Switch to Hermes
+          )}
+          <div className="cutover-actions">
+            {stage === "firstmate" && (
+              <>
+                <Button kind="primary" data-testid="cutover-trial" disabled={busy || !trialBtn.enabled} title={trialBtn.reason ?? undefined} onClick={onTrial}>
+                  Start the trial
                 </Button>
-                {state.reason && (
+                {trialBtn.reason && (
                   <span className="settings-help cutover-reason" data-testid="cutover-switch-reason">
-                    {state.reason}
+                    {trialBtn.reason}
                   </span>
                 )}
-              </div>
+              </>
+            )}
+            {stage === "trial" && (
+              <>
+                <Button kind="primary" data-testid="cutover-finish" disabled={busy || !finishBtn.enabled} title={finishBtn.reason ?? undefined} onClick={onFinish}>
+                  Make the cut-over final
+                </Button>
+                {finishBtn.reason && (
+                  <span className="settings-help cutover-reason" data-testid="cutover-finish-reason">
+                    {finishBtn.reason}
+                  </span>
+                )}
+              </>
+            )}
+            {stage !== "firstmate" && (
+              <Button data-testid="cutover-switch-back" disabled={busy || !view.can_switch_back} onClick={onSwitchBack}>
+                Switch back to the first mate
+              </Button>
+            )}
+          </div>
+          {stage === "firstmate" && (
+            <>
               <p className="settings-help">{NOTE_STAYS_INSTALLED}</p>
               <p className="settings-help">{NOTE_BACKUP_SCOPE}</p>
             </>
           )}
+          {stage === "trial" && <p className="settings-help">{NOTE_TRIAL}</p>}
           {notice && (
             <p className="problem" data-testid="cutover-refusal" role="alert">
               {notice}
@@ -179,16 +228,8 @@ export function CutoverCard({
   );
 }
 
-const TITLE: Record<DialogKind, string> = { switch: "Switch to Hermes?", reboot: "Record the restart check?", "switch-back": "Switch back to the first mate?" };
-const YES: Record<DialogKind, [string, string]> = { switch: ["Switch", "Switching…"], reboot: ["Record", "Recording…"], "switch-back": ["Switch back", "Switching…"] };
-
-/** What each dialog says, in its paragraphs: the open-items sentence is its own, so a test and the e2e find it. */
-const sentencesOf = (kind: DialogKind, view: CutoverView): { main: string; open: string | null } => {
-  if (kind === "reboot") return { main: REBOOT_CONFIRM, open: null };
-  if (kind === "switch-back") return { main: SWITCH_BACK_CONFIRM, open: null };
-  const [main, open] = confirmSentences(view);
-  return { main, open };
-};
+const TITLE: Record<DialogKind, string> = { trial: "Start the trial?", finish: "Make the cut-over final?", reboot: "Record the restart check?", "switch-back": "Switch back to the first mate?" };
+const YES: Record<DialogKind, [string, string]> = { trial: ["Start trial", "Starting…"], finish: ["Make final", "Finishing…"], reboot: ["Record", "Recording…"], "switch-back": ["Switch back", "Switching…"] };
 
 /** The dialog as drawn: the Sheet's card over the scrim (the model change's), with the sentence that names the consequence. */
 export function CutoverDialogView({
@@ -210,7 +251,7 @@ export function CutoverDialogView({
   dialogRef?: Ref<HTMLDivElement>;
   onKeyDown?: KeyboardEventHandler<HTMLDivElement>;
 }) {
-  const { main, open } = sentencesOf(kind, view);
+  const { main, open } = dialogSentences(kind, view);
   return (
     <div className="overlay" data-testid="cutover-overlay" onMouseDown={onCancel}>
       <div
@@ -355,8 +396,8 @@ export function CutoverSection({ active, onChanged, api = REAL }: { active: bool
   }, [active, load]);
 
   // A dialog belongs to the state it asked about: if the engine changes under it, it closes.
-  const engine = view?.engine ?? null;
-  useEffect(() => setAsking(null), [engine]);
+  const stage = view ? stageOf(view) : null;
+  useEffect(() => setAsking(null), [stage]);
 
   const close = () => {
     setAsking(null);
@@ -403,9 +444,7 @@ export function CutoverSection({ active, onChanged, api = REAL }: { active: bool
           setChoosing(open);
         }}
         onRecord={(id) => press(() => actions.current.firstTask(id))}
-        onReboot={onAsk("reboot")}
-        onSwitch={onAsk("switch")}
-        onSwitchBack={onAsk("switch-back")}
+        {...openers(onAsk)}
       />
       {asking !== null && (
         <CutoverDialog

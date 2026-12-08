@@ -131,7 +131,7 @@ export const SETTINGS: readonly SettingEntry[] = [
     id: "cutover.switch",
     section: "cutover",
     label: "Switch to Hermes",
-    description: "The one-time move from the first mate to the Hermes engine: four conditions, a verified backup, and the way back. Nothing is deleted.",
+    description: "The move from the first mate to the Hermes engine in two stages: a trial you can undo, then the cut-over. A verified backup first; nothing is deleted.",
   },
   { id: "projects.root", section: "projects", label: "Projects folder", description: "Where kinas open and the palette look for files. The CLI reads it too." },
   { id: "folders.list", section: "folders", label: "Client folders", description: "Their colours, which are in the sidebar, which are internal, and adding one." },

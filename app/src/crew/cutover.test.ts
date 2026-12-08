@@ -5,34 +5,41 @@ import {
   candidateRows,
   changesTheEngine,
   conditionRows,
-  confirmSentences,
   cutoverFailure,
   dialogCall,
+  dialogSentences,
+  finishState,
+  GROUP_TITLES,
   makeActions,
   makeConfirm,
   makePress,
+  openers,
   NOTE_BACKUP_SCOPE,
   NOTE_STAYS_INSTALLED,
+  NOTE_TRIAL,
   outcomeOf,
   preflightRows,
   REBOOT_CONFIRM,
+  stageWord,
   SWITCH_BACK_CONFIRM,
-  switchState,
+  trialState,
   visibleNotice,
   type CutoverApi,
   type Outcome,
 } from "./cutover.ts";
 
-// Settings → Cut-over, the words and the decisions (DESIGN.md 1.15, slice 11; build spec §26 D3). Pure: the card only draws them. Every number is the
-// Mac's own; a figure it could not give is the word unknown, never zero; a refusal is its own sentence, never a code.
+// Settings → Cut-over, the words and the decisions (DESIGN.md 1.15, slice 11; build spec §26, two stages: the trial, then the cut-over). Pure: the card
+// only draws them. Every number is the Mac's own; a figure it could not give is the word unknown, never zero; a refusal is its own sentence, never a code.
 
 const at = (h: number, m: number) => Date.UTC(2026, 11, 9, h, m);
 const time = (ms: number) => new Date(ms).toISOString().slice(11, 16);
 const done = (h: number, m: number, ref: string | null = null) => ({ at: at(h, m), ref, detail: null });
+const NONE = { backup: null, trial: null, first_task: null, reboot_check: null, cut_over: null };
 
 const view = (over: Partial<CutoverView> = {}): CutoverView => ({
   engine: "firstmate",
-  steps: { backup: null, first_task: null, reboot_check: null },
+  stage: "firstmate",
+  steps: { ...NONE },
   backup_ref: null,
   cut_over_at: null,
   old_open: { count: 0, names: [] },
@@ -41,58 +48,112 @@ const view = (over: Partial<CutoverView> = {}): CutoverView => ({
   backup_drift: [],
   preflight: null,
   can_switch: { ok: false, reason: "no-backup", why: "Take and verify the backup first." },
+  can_finish: { ok: false, reason: "no-first-task", why: "The first real task is not recorded yet." },
   can_switch_back: false,
   restart_check_note: "Restart the engine on the lab, then press this once Kinas shows it back.",
   ...over,
 });
-const allDone = (over: Partial<CutoverView> = {}) =>
-  view({
-    steps: { backup: done(8, 40, "/b/2026-12-09-engine-cutover"), first_task: done(9, 0, "https://github.com/example-owner/example-repo/pull/131"), reboot_check: done(9, 2) },
-    backup_ref: "/b/2026-12-09-engine-cutover",
-    can_switch: { ok: true },
+/** Everything the trial needs: a backup and an address. */
+const startable = (over: Partial<CutoverView> = {}) => view({ steps: { ...NONE, backup: done(8, 40, "/b/2026-12-09-engine-cutover") }, backup_ref: "/b/2026-12-09-engine-cutover", can_switch: { ok: true }, ...over });
+/** On trial, with nothing of the second group yet. */
+const trial = (over: Partial<CutoverView> = {}) =>
+  startable({ engine: "hermes", stage: "trial", steps: { ...NONE, backup: done(8, 40, "/b/2026-12-09-engine-cutover"), trial: done(8, 50) }, can_switch_back: true, ...over });
+/** On trial, with the first task and the restart check, ready to be made final. */
+const finishable = (over: Partial<CutoverView> = {}) =>
+  trial({
+    steps: { backup: done(8, 40, "/b/2026-12-09-engine-cutover"), trial: done(8, 50), first_task: done(9, 0, "https://github.com/example-owner/example-repo/pull/131"), reboot_check: done(9, 2), cut_over: null },
+    can_finish: { ok: true },
     ...over,
   });
+const final = (over: Partial<CutoverView> = {}) =>
+  finishable({ stage: "cut-over", cut_over_at: at(10, 0), steps: { ...finishable().steps, cut_over: done(10, 0) }, ...over });
 
-describe("the four conditions", () => {
-  test("nothing done: four rows, none done, the first three with their button, the fourth with none", () => {
-    const rows = conditionRows(view(), time);
-    expect(rows.map((r) => r.id)).toEqual(["backup", "first-task", "reboot", "open-items"]);
-    expect(rows.map((r) => r.done)).toEqual([false, false, false, true]);
-    expect(rows.map((r) => r.action)).toEqual(["Take and verify the backup", "Record the first task…", "Record the restart check", null]);
-    expect(rows.map((r) => r.testid)).toEqual(["cutover-step-backup", "cutover-step-first-task", "cutover-step-reboot", "cutover-open-items"]);
-    expect(rows[0]!.label).toBe("Backup of the Mac's store taken and verified (counts equal)");
-    expect(rows[1]!.label).toBe("The first real task finished through Hermes and Pi, and you approved it");
-    expect(rows[2]!.label).toBe("Again after a lab restart");
-    expect(rows[0]!.when).toBeNull();
+const byId = (v: CutoverView, id: string) => conditionRows(v, time).find((r) => r.id === id)!;
+
+describe("the stage", () => {
+  test("its three words", () => {
+    expect(stageWord(view())).toBe("Not started");
+    expect(stageWord(trial())).toBe("On trial");
+    expect(stageWord(final())).toBe("Cut over");
   });
-  test("done steps say when, and the first task its pull request; a done step has no button", () => {
-    const rows = conditionRows(allDone(), time);
-    expect(rows.map((r) => r.done)).toEqual([true, true, true, true]);
-    expect(rows.map((r) => r.action)).toEqual([null, null, null, null]);
-    expect(rows[0]!.when).toBe("08:40");
-    expect(rows[1]!.when).toBe("PR #131 · 09:00");
-    expect(rows[2]!.when).toBe("09:02");
+  test("a stage the Mac did not give is the first, never a pretended one", () => expect(stageWord(view({ stage: undefined as never }))).toBe("Not started"));
+});
+
+describe("the conditions, in two groups", () => {
+  test("six rows, in order, the first three to start the trial and the rest to make it final", () => {
+    const rows = conditionRows(view(), time);
+    expect(rows.map((r) => r.id)).toEqual(["backup", "address", "open-items", "first-task", "reboot", "reachable"]);
+    expect(rows.map((r) => r.group)).toEqual(["trial", "trial", "trial", "final", "final", "final"]);
+    expect(rows.map((r) => r.testid)).toEqual(["cutover-step-backup", "cutover-step-address", "cutover-open-items", "cutover-step-first-task", "cutover-step-reboot", "cutover-step-reachable"]);
+    expect(GROUP_TITLES).toEqual({ trial: "To start the trial", final: "To make it final" });
+  });
+  test("labels", () => {
+    expect(byId(view(), "backup").label).toBe("Backup of the Mac's store taken and verified (counts equal)");
+    expect(byId(view(), "address").label).toBe("The engine's address is saved");
+    expect(byId(view(), "first-task").label).toBe("The first real task finished through Hermes and Pi, and you approved it");
+    expect(byId(view(), "reboot").label).toBe("Again after a lab restart");
+    expect(byId(view(), "reachable").label).toBe("The engine answers");
+  });
+  test("not started with nothing: only the backup has a button that works; the other two are off until the trial", () => {
+    const rows = conditionRows(view(), time);
+    expect(rows.map((r) => r.done)).toEqual([false, true, true, false, false, false]);
+    expect(rows.map((r) => r.action)).toEqual(["Take and verify the backup", null, null, "Record the first task…", "Record the restart check", null]);
+    expect(rows.map((r) => r.enabled)).toEqual([true, false, false, false, false, false]);
+    expect(byId(view(), "first-task").note).toBe("Start the trial first.");
+    expect(byId(view(), "reboot").note).toBe("Start the trial first.");
+  });
+  test("during the trial the first task and the restart check can be recorded", () => {
+    const rows = conditionRows(trial(), time);
+    expect(byId(trial(), "first-task")).toMatchObject({ action: "Record the first task…", enabled: true, note: null });
+    expect(byId(trial(), "reboot")).toMatchObject({ action: "Record the restart check", enabled: true, note: "Restart the engine on the lab, then press this once Kinas shows it back." });
+    expect(rows.find((r) => r.id === "backup")!.done).toBe(true);
+  });
+  test("after the cut-over no step offers a button", () => expect(conditionRows(final(), time).map((r) => r.action)).toEqual([null, null, null, null, null, null]));
+  test("done steps say when, and the first task its pull request", () => {
+    const rows = conditionRows(finishable(), time);
+    expect(rows.map((r) => r.done)).toEqual([true, true, true, true, true, true]);
+    expect(rows.map((r) => r.action)).toEqual([null, null, null, null, null, null]);
+    expect(byId(finishable(), "backup").when).toBe("08:40");
+    expect(byId(finishable(), "first-task").when).toBe("PR #131 · 09:00");
+    expect(byId(finishable(), "reboot").when).toBe("09:02");
   });
   test("a pull request address that is not a pull request's is shown as it is, and a missing one is only the time", () => {
-    expect(conditionRows(view({ steps: { backup: null, first_task: done(9, 0, "example-pr"), reboot_check: null } }), time)[1]!.when).toBe("example-pr · 09:00");
-    expect(conditionRows(view({ steps: { backup: null, first_task: done(9, 0, null), reboot_check: null } }), time)[1]!.when).toBe("09:00");
+    expect(byId(trial({ steps: { ...NONE, first_task: done(9, 0, "example-pr") } }), "first-task").when).toBe("example-pr · 09:00");
+    expect(byId(trial({ steps: { ...NONE, first_task: done(9, 0, null) } }), "first-task").when).toBe("09:00");
   });
-  test("the restart check's note shows only while it is not done", () => {
-    expect(conditionRows(view(), time)[2]!.note).toBe("Restart the engine on the lab, then press this once Kinas shows it back.");
-    expect(conditionRows(allDone(), time)[2]!.note).toBeNull();
-    expect(conditionRows(view({ restart_check_note: "  " }), time)[2]!.note).toBeNull();
+  test("the restart check's note shows only while it is not done, during the trial", () => {
+    expect(byId(finishable(), "reboot").note).toBeNull();
+    expect(byId(trial({ restart_check_note: "  " }), "reboot").note).toBeNull();
   });
+  test("the engine's address: saved unless the trial's refusal says it is not, and then in the Mac's own sentence", () => {
+    expect(byId(startable(), "address")).toMatchObject({ done: true, note: null });
+    const missing = view({ can_switch: { ok: false, reason: "no-address", why: "No engine address is saved yet." } });
+    expect(byId(missing, "address")).toMatchObject({ done: false, note: "No engine address is saved yet." });
+    expect(byId(view({ can_switch: { ok: false, reason: "no-address" } }), "address").note).toBe("Save the engine's address first.");
+    expect(byId(view({ can_switch: { ok: false, reason: "no-backup", why: "x" } }), "address").done).toBe(true);
+  });
+  test("on trial or after, the address is saved whatever the refusal says", () => expect(byId(trial({ can_switch: { ok: false, reason: "no-address" } }), "address").done).toBe(true));
+  test("the engine answers: only on trial while the Mac's reading is fresh and up; its refusal is the note", () => {
+    expect(byId(view(), "reachable")).toMatchObject({ done: false, note: null });
+    expect(byId(trial(), "reachable").done).toBe(true);
+    const down = trial({ can_finish: { ok: false, reason: "engine-unreachable", why: "The engine's last reading is older than two minutes." } });
+    expect(byId(down, "reachable")).toMatchObject({ done: false, note: "The engine's last reading is older than two minutes." });
+    expect(byId(trial({ can_finish: { ok: false, reason: "engine-unreachable" } }), "reachable").note).toBe("The engine's last reading is not fresh.");
+    expect(byId(final(), "reachable").done).toBe(true);
+  });
+  test("another refusal of the finish is not about the engine's answering", () => expect(byId(trial({ can_finish: { ok: false, reason: "no-first-task", why: "no task" } }), "reachable")).toMatchObject({ done: true, note: null }));
   test("the old crew's open items: the count and the names, never blocking (its dot is the ring only while some are open)", () => {
     const rows = conditionRows(view({ old_open: { count: 3, names: ["old-a", "old-b", "old-c"] } }), time);
-    expect(rows[3]!.label).toBe("The old crew's open items: 3");
-    expect(rows[3]!.names).toEqual(["old-a", "old-b", "old-c"]);
-    expect(rows[3]!.done).toBe(false);
-    expect(conditionRows(view(), time)[3]!.label).toBe("The old crew's open items: 0");
+    const r = rows.find((x) => x.id === "open-items")!;
+    expect(r.label).toBe("The old crew's open items: 3");
+    expect(r.names).toEqual(["old-a", "old-b", "old-c"]);
+    expect(r.done).toBe(false);
+    expect(byId(view(), "open-items").label).toBe("The old crew's open items: 0");
   });
   test("an open-items count the Mac did not give is the word unknown, not zero", () => {
     const broken = view({ old_open: { count: undefined as unknown as number, names: [] } });
-    expect(conditionRows(broken, time)[3]!.label).toBe("The old crew's open items: unknown");
-    expect(conditionRows(broken, time)[3]!.done).toBe(false);
+    expect(byId(broken, "open-items").label).toBe("The old crew's open items: unknown");
+    expect(byId(broken, "open-items").done).toBe(false);
   });
   test("since the backup the old crew added N rows: said, with its reassurance, only for growth", () => {
     const drift = [
@@ -100,109 +161,108 @@ describe("the four conditions", () => {
       { table: "crew_decisions", backup_rows: 31, live_rows: 31 },
       { table: "factory_events", backup_rows: 900, live_rows: 902 },
     ];
-    const rows = conditionRows(allDone({ backup_drift: drift }), time);
-    expect(rows[0]!.note).toBe("Since the backup the old crew added 5 rows (this is normal until the switch).");
-    expect(conditionRows(allDone({ backup_drift: [] }), time)[0]!.note).toBeNull();
-    expect(conditionRows(allDone({ backup_drift: [{ table: "t", backup_rows: 4, live_rows: 4 }] }), time)[0]!.note).toBeNull();
-    expect(conditionRows(allDone({ backup_drift: [{ table: "t", backup_rows: 1, live_rows: 2 }] }), time)[0]!.note).toContain("added 1 row ");
+    expect(byId(startable({ backup_drift: drift }), "backup").note).toBe("Since the backup the old crew added 5 rows (this is normal until the switch).");
+    expect(byId(startable({ backup_drift: [] }), "backup").note).toBeNull();
+    expect(byId(startable({ backup_drift: [{ table: "t", backup_rows: 4, live_rows: 4 }] }), "backup").note).toBeNull();
+    expect(byId(startable({ backup_drift: [{ table: "t", backup_rows: 1, live_rows: 2 }] }), "backup").note).toContain("added 1 row ");
   });
-  test("with no backup there is no drift line even if the Mac sent some", () => {
-    expect(conditionRows(view({ backup_drift: [{ table: "t", backup_rows: 1, live_rows: 9 }] }), time)[0]!.note).toBeNull();
-  });
+  test("with no backup there is no drift line even if the Mac sent some", () => expect(byId(view({ backup_drift: [{ table: "t", backup_rows: 1, live_rows: 9 }] }), "backup").note).toBeNull());
 });
 
-describe("the switch button", () => {
-  test("disabled with the refusal's own sentence while a condition is open", () => {
-    expect(switchState(view())).toEqual({ enabled: false, reason: "Take and verify the backup first." });
-  });
-  test("enabled, with no reason, when the Mac says it can", () => {
-    expect(switchState(allDone())).toEqual({ enabled: true, reason: null });
-  });
+describe("the two primary buttons", () => {
+  test("Start the trial: off with the refusal's own sentence while a condition is open", () => expect(trialState(view())).toEqual({ enabled: false, reason: "Take and verify the backup first." }));
+  test("Start the trial: on, with no reason, when the Mac says it can", () => expect(trialState(startable())).toEqual({ enabled: true, reason: null }));
   test("a refusal with no sentence still says something in plain words, never a code", () => {
-    const s = switchState(view({ can_switch: { ok: false, reason: "no-first-task" } }));
-    expect(s.enabled).toBe(false);
-    expect(s.reason).toBe("A condition above is not met yet.");
-    expect(s.reason).not.toContain("no-first-task");
+    const s = trialState(view({ can_switch: { ok: false, reason: "no-backup" } }));
+    expect(s).toEqual({ enabled: false, reason: "A condition above is not met yet." });
+    expect(s.reason).not.toContain("no-backup");
   });
   test("an answer that carries no verdict at all keeps it off", () => {
-    expect(switchState(view({ can_switch: undefined as never })).enabled).toBe(false);
+    expect(trialState(view({ can_switch: undefined as never })).enabled).toBe(false);
+    expect(finishState(view({ can_finish: undefined as never })).enabled).toBe(false);
   });
+  test("Make final: off with its own sentence, on when the Mac says so", () => {
+    expect(finishState(trial({ can_finish: { ok: false, reason: "no-reboot-check", why: "The restart check is not recorded yet." } }))).toEqual({ enabled: false, reason: "The restart check is not recorded yet." });
+    expect(finishState(finishable())).toEqual({ enabled: true, reason: null });
+  });
+  test("the two verdicts are read apart: a finish that can does not enable the trial", () => {
+    expect(trialState(view({ can_finish: { ok: true } })).enabled).toBe(false);
+    expect(finishState(view({ can_switch: { ok: true } })).enabled).toBe(false);
+  });
+  test("a refusal with no sentence for the finish is the same plain words", () => expect(finishState(trial({ can_finish: { ok: false, reason: "no-first-task" } })).reason).toBe("A condition above is not met yet."));
 });
 
-describe("the switch's confirmation", () => {
-  test("names the consequences, the backup and the way back", () => {
-    const [main, open] = confirmSentences(allDone());
-    expect(main).toBe("The crew, Home and the Factory will show only the new engine. The old crew's 214 tasks are hidden, not deleted, and counted in Settings. Backup: /b/2026-12-09-engine-cutover. You can switch back.");
+describe("the dialogs' sentences", () => {
+  test("the trial names the consequences, that the old crew runs on, the backup and the way back", () => {
+    const { main, open } = dialogSentences("trial", startable());
+    expect(main).toBe(
+      "The crew, Home and the Factory will show only the new engine. The old crew's 214 tasks are hidden here, not deleted, and counted in Settings. The old crew keeps running on the lab, untouched. Backup: /b/2026-12-09-engine-cutover. You can switch back at any time.",
+    );
     expect(open).toBeNull();
   });
-  test("with old tasks still open it names them and the count, and says hidden, not closed", () => {
-    const [, open] = confirmSentences(allDone({ old_open: { count: 3, names: ["old-a", "old-b", "old-c"] } }));
-    expect(open).toBe("3 old tasks are still open; they will be hidden, not closed: old-a, old-b, old-c.");
+  test("with old tasks still open it names them and the count, says on the lab, hidden here, not closed", () => {
+    expect(dialogSentences("trial", startable({ old_open: { count: 3, names: ["old-a", "old-b", "old-c"] } })).open).toBe("3 old tasks are still open on the lab; they will be hidden here, not closed: old-a, old-b, old-c.");
   });
-  test("one open task is said in the singular", () => {
-    expect(confirmSentences(allDone({ old_open: { count: 1, names: ["old-a"] } }))[1]).toBe("1 old task is still open; it will be hidden, not closed: old-a.");
-  });
-  test("a count above the names the Mac gave still says the count, and the names it has", () => {
-    expect(confirmSentences(allDone({ old_open: { count: 5, names: ["old-a", "old-b"] } }))[1]).toBe("5 old tasks are still open; they will be hidden, not closed: old-a, old-b.");
-  });
+  test("one open task is said in the singular", () => expect(dialogSentences("trial", startable({ old_open: { count: 1, names: ["old-a"] } })).open).toBe("1 old task is still open on the lab; it will be hidden here, not closed: old-a."));
+  test("a count above the names the Mac gave still says the count, and the names it has", () => expect(dialogSentences("trial", startable({ old_open: { count: 5, names: ["old-a", "old-b"] } })).open).toBe("5 old tasks are still open on the lab; they will be hidden here, not closed: old-a, old-b."));
   test("a backup the Mac did not name is the word unknown, and a task count it did not give too", () => {
-    const [main] = confirmSentences(allDone({ backup_ref: null, steps: { backup: done(8, 40, null), first_task: null, reboot_check: null }, archive: { tasks: undefined as unknown as number, decisions: 1, factory_weeks: 1 } }));
+    const { main } = dialogSentences("trial", startable({ backup_ref: null, steps: { ...NONE, backup: done(8, 40, null) }, archive: { tasks: undefined as unknown as number, decisions: 1, factory_weeks: 1 } }));
     expect(main).toContain("The old crew's unknown tasks are hidden");
     expect(main).toContain("Backup: unknown.");
+  });
+  test("the finish says what it records and that the way back stays", () => {
+    expect(dialogSentences("finish", trial())).toEqual({
+      main: "This records the cut-over as final: the first real task and the restart check are done, and the engine answers. The old crew stays installed, and you can still switch back to it.",
+      open: null,
+    });
   });
   test("the restart check and the way back have their own fixed sentences", () => {
     expect(REBOOT_CONFIRM).toBe("You saw the engine come back by itself and an in-flight task shown interrupted.");
     expect(SWITCH_BACK_CONFIRM).toBe("The old crew's tasks show again; the new engine's tasks are hidden, not deleted.");
+    expect(dialogSentences("reboot", view())).toEqual({ main: REBOOT_CONFIRM, open: null });
+    expect(dialogSentences("switch-back", trial())).toEqual({ main: SWITCH_BACK_CONFIRM, open: null });
   });
-  test("the two notes under the button", () => {
+  test("the notes", () => {
     expect(NOTE_STAYS_INSTALLED).toBe("The old crew stays installed and can be switched back to until its code is removed.");
     expect(NOTE_BACKUP_SCOPE).toBe("Backing up here covers the Mac's store only; the old crew's own state on the lab is not touched.");
+    expect(NOTE_TRIAL).toBe("On trial, the Mac shows only the new engine. The old crew still runs on the lab, untouched.");
   });
 });
 
-describe("after the switch", () => {
-  const switched = (over: Partial<CutoverView> = {}) =>
-    allDone({
-      engine: "hermes",
-      cut_over_at: at(10, 0),
-      can_switch_back: true,
-      preflight: { before: [{ table: "crew_tasks", rows: 214 }, { table: "crew_decisions", rows: 31 }], after: [{ table: "crew_tasks", rows: 214 }, { table: "crew_decisions", rows: 31 }] },
-      ...over,
-    });
-  test("the archive line, word for word, with the Mac's numbers", () => {
-    expect(archiveLine(switched())).toBe("Archived: 214 tasks, 31 decisions, 9 Factory weeks (the old era; nothing is deleted). Backup at /b/2026-12-09-engine-cutover, verified (counts equal).");
+describe("the archive line and its table", () => {
+  test("on trial: hidden, not archived, and the backup is named without claiming more", () => {
+    expect(archiveLine(trial())).toBe("Hidden while on trial: 214 tasks, 31 decisions, 9 Factory weeks of the old era (nothing is deleted). Backup at /b/2026-12-09-engine-cutover.");
   });
-  test("a figure the Mac did not give is unknown, not zero", () => {
-    const line = archiveLine(switched({ archive: { tasks: null as unknown as number, decisions: 31, factory_weeks: undefined as unknown as number }, backup_ref: null, steps: { backup: null, first_task: null, reboot_check: null } }));
-    expect(line).toBe("Archived: unknown tasks, 31 decisions, unknown Factory weeks (the old era; nothing is deleted). Backup at unknown, verified (counts equal).");
+  test("after the cut-over: the exact line, with the Mac's numbers", () => {
+    expect(archiveLine(final())).toBe("Archived: 214 tasks, 31 decisions, 9 Factory weeks (the old era; nothing is deleted). Backup at /b/2026-12-09-engine-cutover, verified (counts equal).");
   });
-  test("a number that is not a number (NaN) is unknown too", () => {
-    expect(archiveLine(switched({ archive: { tasks: Number.NaN, decisions: 1, factory_weeks: 1 } }))).toContain("Archived: unknown tasks, 1 decisions");
+  test("before the trial there is no line", () => expect(archiveLine(startable())).toBeNull());
+  test("a figure the Mac did not give is unknown, not zero, at either stage", () => {
+    const gone = { archive: { tasks: null as unknown as number, decisions: 31, factory_weeks: undefined as unknown as number }, backup_ref: null, steps: { ...finishable().steps, backup: null } };
+    expect(archiveLine(final(gone))).toBe("Archived: unknown tasks, 31 decisions, unknown Factory weeks (the old era; nothing is deleted). Backup at unknown, verified (counts equal).");
+    expect(archiveLine(trial(gone))).toBe("Hidden while on trial: unknown tasks, 31 decisions, unknown Factory weeks of the old era (nothing is deleted). Backup at unknown.");
   });
-  test("a real zero is a zero", () => {
-    expect(archiveLine(switched({ archive: { tasks: 0, decisions: 0, factory_weeks: 0 } }))).toContain("Archived: 0 tasks, 0 decisions, 0 Factory weeks");
-  });
-  test("the backup's folder comes from the step when the row has none", () => {
-    expect(archiveLine(switched({ backup_ref: null, steps: { backup: done(8, 40, "/b/step-ref"), first_task: null, reboot_check: null } }))).toContain("Backup at /b/step-ref,");
-  });
+  test("a number that is not a number (NaN) is unknown too", () => expect(archiveLine(final({ archive: { tasks: Number.NaN, decisions: 1, factory_weeks: 1 } }))).toContain("Archived: unknown tasks, 1 decisions"));
+  test("a real zero is a zero", () => expect(archiveLine(final({ archive: { tasks: 0, decisions: 0, factory_weeks: 0 } }))).toContain("Archived: 0 tasks, 0 decisions, 0 Factory weeks"));
+  test("the backup's folder comes from the step when the row has none", () => expect(archiveLine(final({ backup_ref: null, steps: { ...finishable().steps, backup: done(8, 40, "/b/step-ref") } }))).toContain("Backup at /b/step-ref,"));
+  const pre = { before: [{ table: "crew_tasks", rows: 214 }, { table: "crew_decisions", rows: 31 }], after: [{ table: "crew_tasks", rows: 214 }, { table: "crew_decisions", rows: 31 }] };
   test("the pre-flight table: each table's count before and after, and whether they are equal", () => {
-    expect(preflightRows(switched())).toEqual([
+    expect(preflightRows(trial({ preflight: pre }))).toEqual([
       { table: "crew_tasks", before: "214", after: "214", equal: true },
       { table: "crew_decisions", before: "31", after: "31", equal: true },
     ]);
   });
   test("a table that moved is marked unequal, and one missing on a side is unknown there", () => {
-    const rows = preflightRows(switched({ preflight: { before: [{ table: "a", rows: 2 }, { table: "b", rows: 5 }], after: [{ table: "a", rows: 3 }, { table: "c", rows: 1 }] } }));
-    expect(rows).toEqual([
+    expect(preflightRows(trial({ preflight: { before: [{ table: "a", rows: 2 }, { table: "b", rows: 5 }], after: [{ table: "a", rows: 3 }, { table: "c", rows: 1 }] } }))).toEqual([
       { table: "a", before: "2", after: "3", equal: false },
       { table: "b", before: "5", after: "unknown", equal: false },
       { table: "c", before: "unknown", after: "1", equal: false },
     ]);
   });
   test("a table with no count on either side is unknown on both and not equal", () => {
-    expect(preflightRows(switched({ preflight: { before: [{ table: "a", rows: undefined as unknown as number }], after: [{ table: "a", rows: undefined as unknown as number }] } }))).toEqual([{ table: "a", before: "unknown", after: "unknown", equal: false }]);
+    expect(preflightRows(trial({ preflight: { before: [{ table: "a", rows: undefined as unknown as number }], after: [{ table: "a", rows: undefined as unknown as number }] } }))).toEqual([{ table: "a", before: "unknown", after: "unknown", equal: false }]);
   });
-  test("no pre-flight recorded: no rows", () => expect(preflightRows(switched({ preflight: null }))).toEqual([]));
+  test("no pre-flight recorded: no rows", () => expect(preflightRows(trial({ preflight: null }))).toEqual([]));
 });
 
 describe("the first-task chooser", () => {
@@ -245,6 +305,7 @@ describe("the actions call the Mac's commands", () => {
       recordFirstTask: async (id) => (calls.push(`first:${id}`), result),
       recordRebootCheck: async () => (calls.push("reboot"), result),
       setEngine: async (to) => (calls.push(`engine:${to}`), result),
+      finishCutover: async () => (calls.push("finish"), result),
     };
     return { calls, actions: makeActions(api) };
   };
@@ -259,7 +320,8 @@ describe("the actions call the Mac's commands", () => {
     await actions.reboot();
     await actions.switchTo("hermes");
     await actions.switchTo("firstmate");
-    expect(calls).toEqual(["backup", "reboot", "engine:hermes", "engine:firstmate"]);
+    await actions.finish();
+    expect(calls).toEqual(["backup", "reboot", "engine:hermes", "engine:firstmate", "finish"]);
   });
   test("a refusal comes back as its sentence, not thrown", async () => {
     const { actions } = fake({ outcome: "refused", reason: "counts-moved", why: "A count moved during the switch, so nothing was changed." });
@@ -271,6 +333,7 @@ describe("the actions call the Mac's commands", () => {
       recordFirstTask: async () => ({ outcome: "done" }),
       recordRebootCheck: async () => ({ outcome: "done" }),
       setEngine: async () => ({ outcome: "done" }),
+      finishCutover: async () => ({ outcome: "done" }),
     });
     expect(await actions.backup()).toEqual({ ok: false, text: "The backup folder could not be made." });
   });
@@ -284,25 +347,34 @@ describe("which command a dialog sends, and what follows", () => {
       recordFirstTask: async (id) => (calls.push(`first:${id}`), { outcome: "done" }),
       recordRebootCheck: async () => (calls.push("reboot"), { outcome: "done" }),
       setEngine: async (to) => (calls.push(`engine:${to}`), { outcome: "done" }),
+      finishCutover: async () => (calls.push("finish"), { outcome: "done" }),
     };
     return { calls, actions: makeActions(api) };
   };
-  test("the switch goes to Hermes, the way back to the first mate, the restart check records", async () => {
+  test("the trial goes to Hermes, the way back to the first mate, the restart check records, the finish finishes", async () => {
     const { calls, actions } = spy();
-    await dialogCall(actions, "switch")();
+    await dialogCall(actions, "trial")();
     await dialogCall(actions, "switch-back")();
     await dialogCall(actions, "reboot")();
-    expect(calls).toEqual(["engine:hermes", "engine:firstmate", "reboot"]);
+    await dialogCall(actions, "finish")();
+    expect(calls).toEqual(["engine:hermes", "engine:firstmate", "reboot", "finish"]);
   });
-  test("the pages read the engine again after a switch either way, not after the restart check", () => {
-    expect(changesTheEngine("switch")).toBe(true);
+  test("the pages read the engine again after a switch either way, not after the restart check or the finish", () => {
+    expect(changesTheEngine("trial")).toBe(true);
     expect(changesTheEngine("switch-back")).toBe(true);
     expect(changesTheEngine("reboot")).toBe(false);
+    expect(changesTheEngine("finish")).toBe(false);
   });
   test("a press's refusal shows under the card only while no dialog is open", () => {
     expect(visibleNotice(null, "no")).toBe("no");
-    expect(visibleNotice("switch", "no")).toBeNull();
+    expect(visibleNotice("trial", "no")).toBeNull();
     expect(visibleNotice(null, null)).toBeNull();
+  });
+});
+
+describe("which dialog each button opens", () => {
+  test("the restart check, the trial, making it final and the way back each open their own", () => {
+    expect(openers((k) => k)).toEqual({ onReboot: "reboot", onTrial: "trial", onFinish: "finish", onSwitchBack: "switch-back" });
   });
 });
 

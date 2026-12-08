@@ -1,4 +1,4 @@
-import type { CutoverResult, CutoverView } from "../api.ts";
+import type { CutoverResult, CutoverStage, CutoverVerdict, CutoverView } from "../api.ts";
 
 // Settings → Cut-over (DESIGN.md 1.15, slice 11; build spec §26 D3): the four conditions, the switch's refusal and confirmation, the archive line and
 // its table, and what each command's answer does. Pure, so cutover.test.ts holds the words and the card only draws them. Every number is the Mac's
@@ -14,6 +14,8 @@ export const NOTE_STAYS_INSTALLED = "The old crew stays installed and can be swi
 export const NOTE_BACKUP_SCOPE = "Backing up here covers the Mac's store only; the old crew's own state on the lab is not touched.";
 export const REBOOT_CONFIRM = "You saw the engine come back by itself and an in-flight task shown interrupted.";
 export const SWITCH_BACK_CONFIRM = "The old crew's tasks show again; the new engine's tasks are hidden, not deleted.";
+export const NOTE_TRIAL = "On trial, the Mac shows only the new engine. The old crew still runs on the lab, untouched.";
+export const FINISH_CONFIRM = "This records the cut-over as final: the first real task and the restart check are done, and the engine answers. The old crew stays installed, and you can still switch back to it.";
 export const NO_CANDIDATE = "No finished task qualifies yet";
 /** What the card says when the Mac refuses with no sentence, or the condition is open and the refusal carried none: plain words, never a code. */
 const REFUSED_PLAIN = "The Mac refused, and changed nothing.";
@@ -26,10 +28,14 @@ const prLabel = (ref: string): string => {
   return m ? `PR #${m[1]}` : oneLine(ref);
 };
 
-export type ConditionId = "backup" | "first-task" | "reboot" | "open-items";
+export type ConditionId = "backup" | "address" | "open-items" | "first-task" | "reboot" | "reachable";
+export type ConditionGroup = "trial" | "final";
+export const GROUP_TITLES: Record<ConditionGroup, string> = { trial: "To start the trial", final: "To make it final" };
 export interface ConditionRow {
   id: ConditionId;
   testid: string;
+  /** Which of the two lists it is in: what the trial needs, or what making it final needs. */
+  group: ConditionGroup;
   label: string;
   /** Solid `--ok` dot when true, a ring when not. */
   done: boolean;
@@ -39,11 +45,25 @@ export interface ConditionRow {
   note: string | null;
   /** The old crew's open items, by name. */
   names: string[];
-  /** The button's words, only while the step is not done. */
+  /** The button's words, only while the step is not done (and the stage has one for it). */
   action: string | null;
+  /** The button can be pressed now: the first task and the restart check only during the trial. */
+  enabled: boolean;
 }
 
-/** Rows the old crew added to the old tables since the backup: growth only (a shrunk table is the switch's own refusal, in its own sentence). */
+export const STAGES = ["firstmate", "trial", "cut-over"] as const;
+/** The stage the Mac gave; one it did not give is the first, so the card never claims more than was said. */
+export const stageOf = (view: CutoverView): CutoverStage => (STAGES.includes(view.stage) ? view.stage : "firstmate");
+const STAGE_WORDS: Record<CutoverStage, string> = { firstmate: "Not started", trial: "On trial", "cut-over": "Cut over" };
+export const stageWord = (view: CutoverView): string => STAGE_WORDS[stageOf(view)];
+
+/** The words the Mac's refusal of the trial carries when no engine address is saved. */
+const NO_ADDRESS = new Set(["no-address", "no-engine-address", "no_engine_address"]);
+/** The word of the finish's refusal when the engine's last reading is not fresh and up. */
+const UNREACHABLE_WORD = "engine-unreachable";
+const START_FIRST = "Start the trial first.";
+
+/** Rows the old crew added to the old tables since the backup: growth only (a shrunk table is the trial's own refusal, in its own sentence). */
 function driftRows(view: CutoverView): number {
   let added = 0;
   for (const d of view.backup_drift ?? []) {
@@ -54,84 +74,137 @@ function driftRows(view: CutoverView): number {
   return added;
 }
 
-/** The four conditions, in the order the mockup draws them. `when` formats a time the way the page says times. */
+/** The conditions of both lists, in the order the card draws them. `when` formats a time the way the page says times. */
 export function conditionRows(view: CutoverView, when: (ms: number) => string): ConditionRow[] {
-  const steps = view.steps;
-  const backup = steps.backup;
-  const first = steps.first_task;
-  const reboot = steps.reboot_check;
+  const stage = stageOf(view);
+  const steps = view.steps ?? ({} as CutoverView["steps"]);
+  const backup = steps.backup ?? null;
+  const first = steps.first_task ?? null;
+  const reboot = steps.reboot_check ?? null;
   const added = backup ? driftRows(view) : 0;
   const open = count(view.old_open?.count);
+  const trialRefusal = view.can_switch;
+  const addressSaved = stage !== "firstmate" || trialRefusal?.ok === true || !NO_ADDRESS.has(trialRefusal?.reason ?? "");
+  const addressWhy = typeof trialRefusal?.why === "string" ? oneLine(trialRefusal.why) : "";
+  const finishRefusal = view.can_finish;
+  const reachable = stage === "cut-over" || (stage === "trial" && finishRefusal?.reason !== UNREACHABLE_WORD);
+  const reachableWhy = typeof finishRefusal?.why === "string" ? oneLine(finishRefusal.why) : "";
+  const onTrial = stage === "trial";
   const restartNote = reboot ? "" : oneLine(view.restart_check_note ?? "");
+  const stepButton = (isDone: boolean, label: string) => (isDone || stage === "cut-over" ? null : label);
   return [
     {
       id: "backup",
       testid: "cutover-step-backup",
+      group: "trial",
       label: "Backup of the Mac's store taken and verified (counts equal)",
       done: backup !== null,
       when: backup ? when(backup.at) : null,
       note: added > 0 ? `Since the backup the old crew added ${added} ${added === 1 ? "row" : "rows"} (this is normal until the switch).` : null,
       names: [],
       action: backup ? null : "Take and verify the backup",
+      enabled: backup === null,
     },
     {
-      id: "first-task",
-      testid: "cutover-step-first-task",
-      label: "The first real task finished through Hermes and Pi, and you approved it",
-      done: first !== null,
-      when: first ? [first.ref ? prLabel(first.ref) : null, when(first.at)].filter((x) => x !== null).join(" · ") : null,
-      note: null,
+      id: "address",
+      testid: "cutover-step-address",
+      group: "trial",
+      label: "The engine's address is saved",
+      done: addressSaved,
+      when: null,
+      note: addressSaved ? null : addressWhy !== "" ? addressWhy : "Save the engine's address first.",
       names: [],
-      action: first ? null : "Record the first task…",
-    },
-    {
-      id: "reboot",
-      testid: "cutover-step-reboot",
-      label: "Again after a lab restart",
-      done: reboot !== null,
-      when: reboot ? when(reboot.at) : null,
-      note: restartNote !== "" ? restartNote : null,
-      names: [],
-      action: reboot ? null : "Record the restart check",
+      action: null,
+      enabled: false,
     },
     {
       id: "open-items",
       testid: "cutover-open-items",
+      group: "trial",
       label: `The old crew's open items: ${figure(open)}`,
       done: open === 0,
       when: null,
       note: null,
       names: [...(view.old_open?.names ?? [])],
       action: null,
+      enabled: false,
+    },
+    {
+      id: "first-task",
+      testid: "cutover-step-first-task",
+      group: "final",
+      label: "The first real task finished through Hermes and Pi, and you approved it",
+      done: first !== null,
+      when: first ? [first.ref ? prLabel(first.ref) : null, when(first.at)].filter((x) => x !== null).join(" · ") : null,
+      note: first || onTrial || stage === "cut-over" ? null : START_FIRST,
+      names: [],
+      action: stepButton(first !== null, "Record the first task…"),
+      enabled: onTrial && first === null,
+    },
+    {
+      id: "reboot",
+      testid: "cutover-step-reboot",
+      group: "final",
+      label: "Again after a lab restart",
+      done: reboot !== null,
+      when: reboot ? when(reboot.at) : null,
+      note: reboot || stage === "cut-over" ? null : !onTrial ? START_FIRST : restartNote !== "" ? restartNote : null,
+      names: [],
+      action: stepButton(reboot !== null, "Record the restart check"),
+      enabled: onTrial && reboot === null,
+    },
+    {
+      id: "reachable",
+      testid: "cutover-step-reachable",
+      group: "final",
+      label: "The engine answers",
+      done: reachable,
+      when: null,
+      note: onTrial && !reachable ? (reachableWhy !== "" ? reachableWhy : "The engine's last reading is not fresh.") : null,
+      names: [],
+      action: null,
+      enabled: false,
     },
   ];
 }
 
-/** The primary button: off, with the refusal's own sentence as its reason, until the Mac says it can. An answer with no verdict keeps it off. */
-export function switchState(view: CutoverView): { enabled: boolean; reason: string | null } {
-  const v = view.can_switch;
+/** A primary button: off, with the refusal's own sentence as its reason, until the Mac says it can. An answer with no verdict keeps it off. */
+function verdictState(v: CutoverVerdict | undefined): { enabled: boolean; reason: string | null } {
   if (v?.ok === true) return { enabled: true, reason: null };
   const why = typeof v?.why === "string" ? oneLine(v.why) : "";
   return { enabled: false, reason: why !== "" ? why : OPEN_PLAIN };
 }
+/** Start the trial. */
+export const trialState = (view: CutoverView) => verdictState(view.can_switch);
+/** Make the cut-over final. */
+export const finishState = (view: CutoverView) => verdictState(view.can_finish);
 
 /** The backup's folder: the row's, else the step's; the word unknown when neither names one. */
 const backupRef = (view: CutoverView): string => view.backup_ref ?? view.steps?.backup?.ref ?? UNKNOWN;
 
-/** The switch's confirmation (PRD §3.6): the consequence and the way back, then, when the old crew has open items, which and how many. */
-export function confirmSentences(view: CutoverView): [string, string | null] {
-  const main = `The crew, Home and the Factory will show only the new engine. The old crew's ${figure(view.archive?.tasks)} tasks are hidden, not deleted, and counted in Settings. Backup: ${backupRef(view)}. You can switch back.`;
+/** What each dialog says: the consequence, and for the trial, when the old crew has open items, which and how many (hidden here, not closed). */
+export function dialogSentences(kind: DialogKind, view: CutoverView): { main: string; open: string | null } {
+  if (kind === "reboot") return { main: REBOOT_CONFIRM, open: null };
+  if (kind === "switch-back") return { main: SWITCH_BACK_CONFIRM, open: null };
+  if (kind === "finish") return { main: FINISH_CONFIRM, open: null };
+  const main = `The crew, Home and the Factory will show only the new engine. The old crew's ${figure(view.archive?.tasks)} tasks are hidden here, not deleted, and counted in Settings. The old crew keeps running on the lab, untouched. Backup: ${backupRef(view)}. You can switch back at any time.`;
   const open = count(view.old_open?.count);
-  if (open === null || open <= 0) return [main, null];
+  if (open === null || open <= 0) return { main, open: null };
   const names = (view.old_open.names ?? []).join(", ");
   const tail = names !== "" ? `: ${names}` : "";
-  return [main, open === 1 ? `1 old task is still open; it will be hidden, not closed${tail}.` : `${open} old tasks are still open; they will be hidden, not closed${tail}.`];
+  return {
+    main,
+    open: open === 1 ? `1 old task is still open on the lab; it will be hidden here, not closed${tail}.` : `${open} old tasks are still open on the lab; they will be hidden here, not closed${tail}.`,
+  };
 }
 
-/** The line the card keeps after the switch. */
-export function archiveLine(view: CutoverView): string {
+/** The line the card keeps from the trial on: hidden while on trial, archived after the cut-over, nothing before. */
+export function archiveLine(view: CutoverView): string | null {
   const a = view.archive;
-  return `Archived: ${figure(a?.tasks)} tasks, ${figure(a?.decisions)} decisions, ${figure(a?.factory_weeks)} Factory weeks (the old era; nothing is deleted). Backup at ${backupRef(view)}, verified (counts equal).`;
+  const stage = stageOf(view);
+  if (stage === "trial") return `Hidden while on trial: ${figure(a?.tasks)} tasks, ${figure(a?.decisions)} decisions, ${figure(a?.factory_weeks)} Factory weeks of the old era (nothing is deleted). Backup at ${backupRef(view)}.`;
+  if (stage === "cut-over") return `Archived: ${figure(a?.tasks)} tasks, ${figure(a?.decisions)} decisions, ${figure(a?.factory_weeks)} Factory weeks (the old era; nothing is deleted). Backup at ${backupRef(view)}, verified (counts equal).`;
+  return null;
 }
 
 export interface PreflightRow {
@@ -192,6 +265,7 @@ export interface CutoverApi {
   recordFirstTask: (taskId: string) => Promise<CutoverResult>;
   recordRebootCheck: () => Promise<CutoverResult>;
   setEngine: (to: "hermes" | "firstmate") => Promise<CutoverResult>;
+  finishCutover: () => Promise<CutoverResult>;
 }
 
 /** Each step as a call that never throws: a refusal or a failure comes back as the sentence the card shows. */
@@ -208,19 +282,26 @@ export function makeActions(api: CutoverApi) {
     firstTask: (taskId: string) => run(() => api.recordFirstTask(taskId)),
     reboot: () => run(() => api.recordRebootCheck()),
     switchTo: (to: "hermes" | "firstmate") => run(() => api.setEngine(to)),
+    finish: () => run(() => api.finishCutover()),
   };
 }
 
-export type DialogKind = "switch" | "reboot" | "switch-back";
+export type DialogKind = "trial" | "finish" | "reboot" | "switch-back";
+
+/** Which dialog each of the card's four buttons opens. `open` is the section's: it takes the kind and gives the handler. */
+export function openers<T>(open: (kind: DialogKind) => T): { onReboot: T; onTrial: T; onFinish: T; onSwitchBack: T } {
+  return { onReboot: open("reboot"), onTrial: open("trial"), onFinish: open("finish"), onSwitchBack: open("switch-back") };
+}
 
 /** The command a dialog's confirming button sends: the restart check records, the switch goes to Hermes, the way back goes to the first mate. */
 export function dialogCall(actions: ReturnType<typeof makeActions>, kind: DialogKind): () => Promise<Outcome> {
   if (kind === "reboot") return () => actions.reboot();
-  return () => actions.switchTo(kind === "switch" ? "hermes" : "firstmate");
+  if (kind === "finish") return () => actions.finish();
+  return () => actions.switchTo(kind === "trial" ? "hermes" : "firstmate");
 }
 
-/** Whether the pages must read the engine again after a dialog's command: a switch either way, not the restart check. */
-export const changesTheEngine = (kind: DialogKind): boolean => kind !== "reboot";
+/** Whether the pages must read the engine again after a dialog's command: a switch either way (the trial, the way back), not the restart check and not making it final. */
+export const changesTheEngine = (kind: DialogKind): boolean => kind === "trial" || kind === "switch-back";
 
 /** The refusal of the last press outside a dialog: shown under the card only while no dialog is open (a dialog says its own). */
 export const visibleNotice = (asking: DialogKind | null, notice: string | null): string | null => (asking === null ? notice : null);

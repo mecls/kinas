@@ -524,3 +524,17 @@
   cursor: pointer;
   color: var(--ink-2);
 }
+.cutover-stage {
+  margin: 0 0 var(--space-3);
+  color: var(--ink);
+}
+.cutover-group {
+  margin-bottom: var(--space-3);
+}
+.cutover-group-title {
+  margin: 0 0 var(--space-2);
+  color: var(--ink-2);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+  font-weight: 500;
+}

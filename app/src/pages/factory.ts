@@ -3,7 +3,7 @@ import { cycleDetail, durationWords, figureWords, mergedDetail, shareWords, toke
 // The Factory page's model (DESIGN.md 1.14, slice 12; PRD rules 18–21): what the page says for a week, counted by
 // `packages/factory` from the events and the focus spans the Mac keeps. Pure: the page only draws it.
 
-/** What `factory_data` (crew/factory.rs) hands the webview. */
+/** What `crew_factory_data` (crew/engine_cutover.rs, the guarded twin of `factory_data` in crew/factory.rs) hands the webview. */
 export interface FactoryData {
   events: FactoryEvent[];
   spans: [number, number][];

@@ -361,8 +361,11 @@ export interface CrewTaskDetail {
 }
 export const getCrew = () => invoke<CrewSnapshot>("crew_snapshot");
 
-/** The Factory page's source (crew/factory.rs `factory_data`, slice 12): every recorded event before `to` and the focus spans. */
-export const getFactory = (to: number) => invoke<import("./pages/factory.ts").FactoryData>("factory_data", { to });
+/**
+ * The Factory page's source (slice 12): every recorded event before `to` and the focus spans. It calls `crew_factory_data`, the guarded twin that holds no
+ * Firstmate-era event while the Hermes engine is the engine (slice 11); the older `factory_data` stays registered, unguarded, and this page never uses it.
+ */
+export const getFactory = (to: number) => invoke<import("./pages/factory.ts").FactoryData>("crew_factory_data", { to });
 /** One task for the panel; null when the mirror never held it. */
 export const getCrewTask = (id: string) => invoke<CrewTaskDetail | null>("crew_task", { id });
 /** The two pages that clear finished work once they have shown it (done work clears). */
@@ -1092,7 +1095,7 @@ export interface EngineFactory {
 }
 export const getEngineFactory = (to: number) => invoke<EngineFactory>("crew_engine_factory", factoryArgs(to));
 
-/** One step of the cut-over, as the Mac recorded it (build spec §26 D1): when, what it refers to (a backup's folder, a pull request) and a line of detail. */
+/** One step of the cut-over, as the Mac recorded it (build spec §26 D1): when, what it refers to (a backup's folder, a pull request) and `detail`, a JSON string or null that the page parses defensively (crew/cutover.ts) and never shows as it is. */
 export interface CutoverStep {
   at: number;
   ref: string | null;
@@ -1103,7 +1106,7 @@ export interface CutoverRefusal {
   reason: string;
   why: string;
 }
-/** What a cut-over command answered: done, already done, or refused with its sentence. A CrewError (a rejected promise) means nothing was changed. */
+/** What a cut-over command answered: done, already done, or refused with its sentence (absent otherwise). A CrewError (a rejected promise, such as `bad_task` for a malformed task id) means nothing was changed. */
 export interface CutoverResult {
   outcome: "done" | "already" | "refused";
   reason?: string;
@@ -1111,7 +1114,7 @@ export interface CutoverResult {
 }
 /** Where the move to Hermes stands (build spec §26, two-stage): not started, on trial (the Mac shows only the new engine; the old crew runs on, untouched) or final. */
 export type CutoverStage = "firstmate" | "trial" | "cut-over";
-/** Can a stage's step be taken now: ok, or the refusal's word and its one sentence. */
+/** Can a stage's step be taken now: ok, or the refusal's word and its one sentence. The Mac leaves `reason` and `why` out when there is none (absent, never null). `reason` is `already` while Hermes is the engine, which is not a refusal. */
 export interface CutoverVerdict {
   ok: boolean;
   reason?: string;

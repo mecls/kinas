@@ -1,6 +1,11 @@
 import { describe, expect, test } from "bun:test";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { CutoverResult, CutoverView } from "../api.ts";
 import {
+  addressSaved,
+  APPROVAL_NOTES,
+  approvalNote,
   archiveLine,
   candidateRows,
   changesTheEngine,
@@ -15,8 +20,10 @@ import {
   makePress,
   openers,
   NOTE_BACKUP_SCOPE,
+  NO_ADDRESS_WORDS,
   NOTE_STAYS_INSTALLED,
   NOTE_TRIAL,
+  UNREACHABLE_WORD,
   outcomeOf,
   preflightRows,
   REBOOT_CONFIRM,
@@ -457,5 +464,106 @@ describe("a press outside a dialog", () => {
     expect(second).toBe(0);
     release({ ok: true, kind: "done" });
     await first;
+  });
+});
+
+describe("the Mac's words the card relies on, pinned (engine_cutover.rs)", () => {
+  test("the words that mean no engine address is saved, and the one for a reading that is not fresh", () => {
+    expect([...NO_ADDRESS_WORDS]).toEqual(["engine-unreachable", "no-engine-address", "no-address"]);
+    expect(UNREACHABLE_WORD).toBe("engine-unreachable");
+  });
+  test("the trial's verdict says no address with each of its words, and a different word is not that", () => {
+    for (const reason of NO_ADDRESS_WORDS) expect(addressSaved(view({ can_switch: { ok: false, reason, why: "x" } }))).toBe(false);
+    for (const reason of ["no-backup", "backup-shrunk", "counts-moved", "already", undefined]) expect(addressSaved(view({ can_switch: { ok: false, reason, why: "x" } }))).toBe(true);
+    expect(addressSaved(view({ can_switch: { ok: true } }))).toBe(true);
+  });
+  test("past the first stage the address is saved, whatever can_switch says (`already` while on Hermes is not a refusal)", () => {
+    expect(addressSaved(trial({ can_switch: { ok: false, reason: "already", why: "The Hermes engine is already the engine in use." } }))).toBe(true);
+    const rows = conditionRows(trial({ can_switch: { ok: false, reason: "already", why: "The Hermes engine is already the engine in use." } }), time);
+    expect(rows.find((r) => r.id === "address")).toMatchObject({ done: true, note: null });
+    expect(JSON.stringify(rows)).not.toContain("already the engine in use");
+  });
+  test("the trial's button is not drawn while on Hermes, so `already` is never a visible reason", () => expect(trialState(trial({ can_switch: { ok: false, reason: "already" } })).reason).toBe("A condition above is not met yet."));
+  test("each reason word of the refusals is shown by its sentence, never by the word", () => {
+    for (const reason of ["backup-exists", "backup-failed", "backup-unverified", "no-first-task", "no-restart-seen", "no-reboot-check", "backup-shrunk", "counts-moved", "not-merged", "no-approval", "no-pr", "task-unknown", "no-local-passing-run", "engine-unreachable"]) {
+      const o = outcomeOf({ outcome: "refused", reason, why: `Sentence for ${reason.length} letters.` });
+      expect(o).toEqual({ ok: false, text: `Sentence for ${reason.length} letters.` });
+      expect(outcomeOf({ outcome: "refused", reason })).toEqual({ ok: false, text: "The Mac refused, and changed nothing." });
+    }
+  });
+  test("a result with reason and why absent (undefined, as the Mac leaves them) is a plain success or a plain refusal", () => {
+    expect(outcomeOf({ outcome: "done" })).toEqual({ ok: true, kind: "done" });
+    expect(outcomeOf({ outcome: "refused", why: null as unknown as string })).toEqual({ ok: false, text: "The Mac refused, and changed nothing." });
+  });
+  test("a verdict with reason and why null (not absent) still draws its fixed sentence, not null", () => expect(trialState(view({ can_switch: { ok: false, reason: null as unknown as string, why: null as unknown as string } })).reason).toBe("A condition above is not met yet."));
+});
+
+describe("the restart check's note", () => {
+  test("empty from the Mac (the reading itself proves the restart) is no line at all", () => {
+    expect(byId(trial({ restart_check_note: "" }), "reboot").note).toBeNull();
+    expect(byId(trial({ restart_check_note: undefined as unknown as string }), "reboot").note).toBeNull();
+  });
+  test("a sentence from the Mac is shown while the step is not done", () => expect(byId(trial({ restart_check_note: "Only your word proves it." }), "reboot").note).toBe("Only your word proves it."));
+});
+
+describe("how the first task was approved", () => {
+  const withDetail = (detail: string | null | undefined) => trial({ steps: { ...NONE, first_task: { at: at(9, 0), ref: "https://github.com/example-owner/example-repo/pull/131", detail: detail as string | null } } });
+  test("each basis the Mac records has its quiet line under the step", () => {
+    expect(byId(withDetail(JSON.stringify({ approval: "answer-recorded", run: 2 })), "first-task").note).toBe("Approved by you in Kinas");
+    expect(byId(withDetail(JSON.stringify({ approval: "decision-closed-and-merged", tie: "latest-local-run" })), "first-task").note).toBe("Merged after your approval (checked from the engine's own record)");
+    expect([...Object.keys(APPROVAL_NOTES)]).toEqual(["answer-recorded", "decision-closed-and-merged"]);
+  });
+  test("a detail that is not JSON, not an object, absent, or names a basis not known says nothing, and its text is never shown", () => {
+    for (const d of ["{not json", "[1,2]", '"text"', "null", null, undefined, JSON.stringify({ approval: "something-new" }), JSON.stringify({ approval: 7 }), JSON.stringify({ approval: "__proto__" }), JSON.stringify({ approval: "toString" })]) {
+      const row = byId(withDetail(d), "first-task");
+      expect(row.note).toBeNull();
+      expect(JSON.stringify(row)).not.toContain("not json");
+    }
+  });
+  test("a step with no detail at all, and no step, say nothing", () => {
+    expect(approvalNote(null)).toBeNull();
+    expect(approvalNote(undefined)).toBeNull();
+    expect(approvalNote({ detail: null })).toBeNull();
+  });
+  test("the note is for a done first task only; before it the note is the trial's own", () => expect(byId(view(), "first-task").note).toBe("Start the trial first."));
+});
+
+describe("a malformed request is a rejected promise, and the card shows a generic line", () => {
+  test("a bad_ code never shows the code or the Mac's words", () => {
+    expect(cutoverFailure({ code: "bad_task", message: "task id 'x y' is not a task id" })).toBe("Kinas could not use that request, so it changed nothing.");
+    expect(cutoverFailure({ code: "bad_request", message: "x" })).toBe("Kinas could not use that request, so it changed nothing.");
+  });
+  test("recording a first task whose call is rejected comes back as that line, not thrown", async () => {
+    const actions = makeActions({
+      backupStore: async () => ({ outcome: "done" }),
+      recordFirstTask: async () => Promise.reject({ code: "bad_task", message: "bad task id" }),
+      recordRebootCheck: async () => ({ outcome: "done" }),
+      setEngine: async () => ({ outcome: "done" }),
+      finishCutover: async () => ({ outcome: "done" }),
+    });
+    expect(await actions.firstTask("not a task")).toEqual({ ok: false, text: "Kinas could not use that request, so it changed nothing." });
+  });
+  test("a rejection that is not an object at all is still one line", async () => {
+    const actions = makeActions({
+      backupStore: async () => Promise.reject(undefined),
+      recordFirstTask: async () => Promise.reject(null),
+      recordRebootCheck: async () => Promise.reject(42),
+      setEngine: async () => Promise.reject(new Error("The store is busy.")),
+      finishCutover: async () => ({ outcome: "done" }),
+    });
+    expect(await actions.backup()).toEqual({ ok: false, text: "Could not reach the Mac's store. Nothing was changed." });
+    expect(await actions.firstTask("t")).toEqual({ ok: false, text: "Could not reach the Mac's store. Nothing was changed." });
+    expect(await actions.reboot()).toEqual({ ok: false, text: "Could not reach the Mac's store. Nothing was changed." });
+    expect(await actions.switchTo("hermes")).toEqual({ ok: false, text: "The store is busy." });
+  });
+});
+
+describe("the Factory page reads the guarded twin", () => {
+  const root = join(import.meta.dir, "..");
+  const api = readFileSync(join(root, "api.ts"), "utf8");
+  const files = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(join(dir, e.name)) : /\.(ts|tsx)$/.test(e.name) && !/\.test\.tsx?$/.test(e.name) ? [join(dir, e.name)] : []));
+  test("getFactory calls crew_factory_data", () => expect(api).toMatch(/getFactory = \(to: number\) => invoke<[^>]*>[^(]*\("crew_factory_data", \{ to \}\)/));
+  test("no source file of the app invokes the unguarded factory_data", () => {
+    for (const f of files(root)) expect(readFileSync(f, "utf8"), f).not.toMatch(/invoke[^;\n]*\(\s*"factory_data"/);
   });
 });

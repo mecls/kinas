@@ -193,6 +193,22 @@ describe("on trial: ready to be made final", () => {
   });
 });
 
+describe("the first task's approval, said quietly", () => {
+  test("under the done step, in the Mac's words for how it is known, and never the raw detail", () => {
+    const detail = JSON.stringify({ approval: "answer-recorded", run: 2, tie: "tested-sha" });
+    const m = card(finishable({ steps: { ...finishable().steps, first_task: { at: at(9, 0), ref: "https://github.com/example-owner/example-repo/pull/131", detail } } }));
+    expect(m).toContain("Approved by you in Kinas");
+    expect(m).not.toContain("answer-recorded");
+    expect(m).not.toContain("tested-sha");
+    expect(m).not.toContain("&quot;");
+  });
+  test("a detail the page cannot read draws no line and no JSON", () => {
+    const m = card(finishable({ steps: { ...finishable().steps, first_task: { at: at(9, 0), ref: null, detail: "{broken" } } }));
+    expect(m).not.toContain("broken");
+    expect(m).not.toContain("Approved by you");
+  });
+});
+
 describe("the first-task chooser", () => {
   const two = { candidates: [{ task_id: "t-1", title: "Fix the example", pr_url: "https://github.com/example-owner/example-repo/pull/12" }, { task_id: "t-2", title: "Other change", pr_url: null }] };
   test("with candidates: one choice each with its id, its title and its pull request", () => {

@@ -57,10 +57,48 @@ export const stageOf = (view: CutoverView): CutoverStage => (STAGES.includes(vie
 const STAGE_WORDS: Record<CutoverStage, string> = { firstmate: "Not started", trial: "On trial", "cut-over": "Cut over" };
 export const stageWord = (view: CutoverView): string => STAGE_WORDS[stageOf(view)];
 
-/** The words the Mac's refusal of the trial carries when no engine address is saved. */
-const NO_ADDRESS = new Set(["no-address", "no-engine-address", "no_engine_address"]);
-/** The word of the finish's refusal when the engine's last reading is not fresh and up. */
-const UNREACHABLE_WORD = "engine-unreachable";
+/**
+ * The reason words of the trial's refusal (`can_switch`) that mean no engine address is saved. The Mac's core words it `engine-unreachable` with the
+ * sentence "No engine address is saved yet." (engine_cutover.rs); the trial needs only an address, so for that verdict no other meaning is possible.
+ * The other two are the words the CrewErrors use. Pinned by a test: a change on the Mac's side fails there, not on the screen.
+ */
+export const NO_ADDRESS_WORDS: readonly string[] = ["engine-unreachable", "no-engine-address", "no-address"];
+/** The word of the finish's refusal (`can_finish`) when the engine's last reading is not fresh and up (engine_cutover.rs). */
+export const UNREACHABLE_WORD = "engine-unreachable";
+/** The one reason `can_switch` carries while Hermes is already the engine: it is not a refusal, and nothing draws it as one. */
+export const ALREADY_WORD = "already";
+
+/** Is the engine's address saved, from the trial's verdict: only a refusal with one of the address words says it is not, and only before the trial. */
+export function addressSaved(view: CutoverView): boolean {
+  if (stageOf(view) !== "firstmate") return true;
+  const v = view.can_switch;
+  return v?.ok === true || !NO_ADDRESS_WORDS.includes(v?.reason ?? "");
+}
+
+/** How the captain's approval of the first task is known, as the Mac records it in the step's detail; each said quietly under the step. */
+export const APPROVAL_NOTES: Readonly<Record<string, string>> = {
+  "answer-recorded": "Approved by you in Kinas",
+  "decision-closed-and-merged": "Merged after your approval (checked from the engine's own record)",
+};
+
+/** A step's `detail` is a JSON string or null: parsed defensively, to an object or nothing. It is never shown as it is. */
+export function detailOf(step: { detail?: string | null } | null | undefined): Record<string, unknown> | null {
+  const raw = step?.detail;
+  if (typeof raw !== "string") return null;
+  try {
+    const v: unknown = JSON.parse(raw);
+    return v !== null && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The quiet line for how the first task was approved; a basis this page does not know says nothing. */
+export function approvalNote(step: { detail?: string | null } | null | undefined): string | null {
+  const a = detailOf(step)?.approval;
+  return typeof a === "string" && Object.hasOwn(APPROVAL_NOTES, a) ? APPROVAL_NOTES[a]! : null;
+}
+
 const START_FIRST = "Start the trial first.";
 
 /** Rows the old crew added to the old tables since the backup: growth only (a shrunk table is the trial's own refusal, in its own sentence). */
@@ -84,7 +122,7 @@ export function conditionRows(view: CutoverView, when: (ms: number) => string): 
   const added = backup ? driftRows(view) : 0;
   const open = count(view.old_open?.count);
   const trialRefusal = view.can_switch;
-  const addressSaved = stage !== "firstmate" || trialRefusal?.ok === true || !NO_ADDRESS.has(trialRefusal?.reason ?? "");
+  const saved = addressSaved(view);
   const addressWhy = typeof trialRefusal?.why === "string" ? oneLine(trialRefusal.why) : "";
   const finishRefusal = view.can_finish;
   const reachable = stage === "cut-over" || (stage === "trial" && finishRefusal?.reason !== UNREACHABLE_WORD);
@@ -110,9 +148,9 @@ export function conditionRows(view: CutoverView, when: (ms: number) => string): 
       testid: "cutover-step-address",
       group: "trial",
       label: "The engine's address is saved",
-      done: addressSaved,
+      done: saved,
       when: null,
-      note: addressSaved ? null : addressWhy !== "" ? addressWhy : "Save the engine's address first.",
+      note: saved ? null : addressWhy !== "" ? addressWhy : "Save the engine's address first.",
       names: [],
       action: null,
       enabled: false,
@@ -136,7 +174,7 @@ export function conditionRows(view: CutoverView, when: (ms: number) => string): 
       label: "The first real task finished through Hermes and Pi, and you approved it",
       done: first !== null,
       when: first ? [first.ref ? prLabel(first.ref) : null, when(first.at)].filter((x) => x !== null).join(" · ") : null,
-      note: first || onTrial || stage === "cut-over" ? null : START_FIRST,
+      note: first ? approvalNote(first) : onTrial || stage === "cut-over" ? null : START_FIRST,
       names: [],
       action: stepButton(first !== null, "Record the first task…"),
       enabled: onTrial && first === null,
@@ -252,8 +290,15 @@ export function outcomeOf(r: CutoverResult): Outcome {
   return { ok: false, text: why !== "" ? why : REFUSED_PLAIN };
 }
 
-/** What a rejected call says: the Mac's own sentence, or one fixed line. Nothing was changed. */
+const BAD_REQUEST = "Kinas could not use that request, so it changed nothing.";
+
+/**
+ * What a rejected call says: a CrewError's own sentence, or one fixed line. A request the Mac found malformed (a `bad_` code, such as a task id it does not
+ * know the shape of) is a generic line, never the code or the Mac's internal words. Nothing was changed either way.
+ */
 export function cutoverFailure(e: unknown): string {
+  const code = e && typeof e === "object" && "code" in e && typeof (e as { code: unknown }).code === "string" ? (e as { code: string }).code : "";
+  if (code.startsWith("bad_")) return BAD_REQUEST;
   const said = typeof e === "string" ? e : e && typeof e === "object" && "message" in e && typeof (e as { message: unknown }).message === "string" ? (e as { message: string }).message : "";
   const line = oneLine(said);
   return line !== "" ? line : UNREACHABLE;

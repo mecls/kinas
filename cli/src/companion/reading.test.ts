@@ -170,6 +170,48 @@ describe("the reading is built from Kanban's own JSON, and validated by the cont
     expect(r.reading.tasks.find((x) => x.id === "t_b2000002")!.word).toBe("needs-you");
   });
 
+  // Build spec §22 D5, PRD rule 7 (test 17): a card sent to the cloud says why, from a structured field: the AUTHOR of a comment, `escalate:<reason>`. The text of
+  // a comment is never read, and a reason outside the contract's list, or none at all, is shown as unknown.
+  describe("an escalated card says its reason (rule 7)", () => {
+    const escalated = (comments: { author: string; body: string }[], over: { assignee?: string } = {}) => {
+      const show = withMeta(goodMeta);
+      show.task.assignee = over.assignee ?? "pi-cloud";
+      show.comments = comments.map((c, i) => ({ ...c, created_at: 1_796_588_000 + i }));
+      return buildReading(deps({ kanban: fakeKanban({ list: listWith({ t_b2000002: { tenant: "scratch-repo", assignee: over.assignee ?? "pi-cloud" } }), show: { t_b2000002: show } }) }));
+    };
+    const taskOf = async (r: ReturnType<typeof escalated>) => {
+      const out = await r;
+      if (!out.ok) throw new Error(out.why);
+      return out.reading.tasks.find((t) => t.id === "t_b2000002")!;
+    };
+
+    test.each(["corrections-limit", "too-large", "captain"])("a comment authored escalate:%s gives that reason", async (reason) => {
+      const t = await taskOf(escalated([{ author: `escalate:${reason}`, body: "Sent to the cloud." }]));
+      expect(t.escalation).toMatchObject({ reason });
+      expect(t.lane).toBe("pi-cloud");
+    });
+
+    test("the newest escalation comment wins", async () => {
+      const t = await taskOf(escalated([{ author: "escalate:corrections-limit", body: "a" }, { author: "escalate:captain", body: "b" }]));
+      expect(t.escalation).toMatchObject({ reason: "captain" });
+    });
+
+    test("no such comment, an author outside the list, or the reason only in a comment's words: unknown, and still counted as an escalation", async () => {
+      for (const comments of [
+        [], [{ author: "escalate:because", body: "x" }], [{ author: "escalate:", body: "x" }], [{ author: "Escalate:captain", body: "x" }], [{ author: "escalate:captain ", body: "x" }],
+        [{ author: "captain", body: "escalate:captain" }], [{ author: "pi-runner", body: "escalate:corrections-limit: tests failed twice" }],
+      ]) {
+        const t = await taskOf(escalated(comments));
+        expect(t.escalation, JSON.stringify(comments)).toMatchObject({ reason: "unknown" });
+      }
+    });
+
+    test("a card that never ran locally, or is not on the cloud lane, is not an escalation, whatever its comments say", async () => {
+      const local = await taskOf(escalated([{ author: "escalate:captain", body: "x" }], { assignee: "pi-local" }));
+      expect(local.escalation).toBeNull();
+    });
+  });
+
   test("a title with a path or a branch is scrubbed before it is a title", async () => {
     const list = fx("list.synthetic.json");
     list[2].title = "Fix /home/example-user/app/src/pay.ts on branch fm/pay-fix";

@@ -4,7 +4,7 @@
 // nowhere else. What cannot be told is the word `unknown`.
 
 import {
-  parseReading, parseRunnerMetadata, type CrewReading, type DecisionOut, type EngineCheck, type EngineInfo, type EventOut, type EventWord, type Known, type Lane, type ModelOut,
+  ESCALATION_REASONS, parseReading, parseRunnerMetadata, type CrewReading, type DecisionOut, type EngineCheck, type EngineInfo, type EscalationReason, type EventOut, type EventWord, type Known, type Lane, type ModelOut,
   type RunnerMetadata, type RunnerStatus, type TaskOut, type WorkerOut,
 } from "@kinas/engine-contract";
 import { latestBlock, latestLoop, normalizeCard, normalizeShow, type Block, type Kanban, type KanbanCard, type KanbanDetail, type KanbanRun } from "./kanban.ts";
@@ -64,6 +64,20 @@ export function reviewOf(d: KanbanDetail): { run: KanbanRun; meta: RunnerMetadat
 
 function metaOf(d: KanbanDetail): RunnerMetadata | null {
   return reviewOf(d)?.meta ?? null;
+}
+
+/**
+ * Why a card went to the cloud (PRD rule 7, build spec §22 D5): the AUTHOR of the newest comment named `escalate:<reason>`, with a reason from the contract's closed
+ * list. The author is a structured field the runner and this companion write; the text of a comment is never read for it. No such comment, or a reason outside the
+ * list, is `unknown`: it is still an escalation, shown and counted as one.
+ */
+function escalationReasonOf(d: KanbanDetail): EscalationReason | "unknown" {
+  for (const c of [...d.comments].reverse()) {
+    const m = /^escalate:([a-z-]+)$/.exec(c.author);
+    if (m === null) continue;
+    return (ESCALATION_REASONS as readonly string[]).includes(m[1]!) ? (m[1] as EscalationReason) : "unknown";
+  }
+  return "unknown";
 }
 
 const cap = (s: string, n: number) => (s.length > n ? s.slice(0, n) : s);
@@ -132,7 +146,7 @@ export async function buildReading(d: EngineReadDeps): Promise<BuildResult> {
       security: meta ? { state: meta.security.state, findings: meta.security.findings } : { state: "unknown", findings: "unknown" },
       advisory: "none", advisory_note: null,
       corrections: detail.runs.filter((r) => parseRunnerMetadata(r.metadata) && (parseRunnerMetadata(r.metadata) as RunnerMetadata).trigger === "correction").length,
-      escalation: escalated ? { reason: "unknown", at: runStart ?? now } : null,
+      escalation: escalated ? { reason: escalationReasonOf(detail), at: runStart ?? now } : null,
       tokens: meta ? { in: meta.tokens.in ?? "unknown", out: meta.tokens.out ?? "unknown", source: meta.tokens.source } : { in: "unknown", out: "unknown", source: "unknown" },
     });
 

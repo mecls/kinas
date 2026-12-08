@@ -3,7 +3,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { allowlistArgs, answerEngineArgs, denyEngineArgs, escalateEngineArgs, factoryArgs, retryEngineArgs, setDefaultModelArgs, submitArgs } from "./crew/doorArgs.ts";
+import { allowlistArgs, answerEngineArgs, cutoverStepArgs, denyEngineArgs, escalateEngineArgs, factoryArgs, recordFirstTaskArgs, retryEngineArgs, setDefaultModelArgs, setEngineArgs, submitArgs } from "./crew/doorArgs.ts";
 
 export type ReadingState = "fresh" | "stale" | "dead" | "reset";
 export type Subscription = "claude-plan" | "ollama-cloud";
@@ -1091,3 +1091,45 @@ export interface EngineFactory {
   fresh: boolean;
 }
 export const getEngineFactory = (to: number) => invoke<EngineFactory>("crew_engine_factory", factoryArgs(to));
+
+/** One step of the cut-over, as the Mac recorded it (build spec §26 D1): when, what it refers to (a backup's folder, a pull request) and a line of detail. */
+export interface CutoverStep {
+  at: number;
+  ref: string | null;
+  detail: string | null;
+}
+/** A refusal in the Mac's words: `reason` is a word for the code, `why` the one plain sentence the page shows. */
+export interface CutoverRefusal {
+  reason: string;
+  why: string;
+}
+/** What a cut-over command answered: done, already done, or refused with its sentence. A CrewError (a rejected promise) means nothing was changed. */
+export interface CutoverResult {
+  outcome: "done" | "already" | "refused";
+  reason?: string;
+  why?: string;
+}
+/** Settings → The engine → Cut-over (build spec §26 D3; `crew_cutover_status`). Every figure is the Mac's; null or absent is the word unknown, never zero. */
+export interface CutoverView {
+  engine: "firstmate" | "hermes";
+  steps: { backup: CutoverStep | null; first_task: CutoverStep | null; reboot_check: CutoverStep | null };
+  backup_ref: string | null;
+  cut_over_at: number | null;
+  old_open: { count: number; names: string[] };
+  archive: { tasks: number; decisions: number; factory_weeks: number };
+  candidates: { task_id: string; title: string; pr_url: string | null }[];
+  backup_drift: { table: string; backup_rows: number; live_rows: number }[];
+  preflight: { before: { table: string; rows: number }[]; after: { table: string; rows: number }[] } | null;
+  can_switch: { ok: boolean; reason?: string; why?: string };
+  can_switch_back: boolean;
+  restart_check_note: string;
+}
+export const getCutoverStatus = () => invoke<CutoverView>("crew_cutover_status");
+/** Take the Mac's store backup and verify it (build spec §26 D2). A refusal is a CutoverResult; the copy is never deleted. */
+export const backupStore = () => invoke<CutoverResult>("crew_backup_store", cutoverStepArgs());
+/** Record the first real task, by the id the chooser offered; the Mac checks it again and refuses a bare assertion. */
+export const recordFirstTask = (taskId: string) => invoke<CutoverResult>("crew_record_first_task", recordFirstTaskArgs(taskId));
+/** Record that the engine came back by itself after a restart; the Mac refuses it unless its last reading is fresh and up. */
+export const recordRebootCheck = () => invoke<CutoverResult>("crew_record_reboot_check", cutoverStepArgs());
+/** The switch, to Hermes or back to the first mate (build spec §26 D2). A refusal is a CutoverResult with its sentence; nothing is deleted either way. */
+export const setEngine = (to: "hermes" | "firstmate") => invoke<CutoverResult>("crew_set_engine", setEngineArgs(to));

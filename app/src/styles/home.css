@@ -56,3 +56,35 @@
 .home-quiet-folder[aria-current="true"] {
   color: var(--accent);
 }
+
+/* 1.15, the Hermes engine (slice 10): one line of its health above the hero, its stale note, and its alerts. Tokens only. */
+.home-engine {
+  display: grid;
+  gap: var(--space-1h);
+  margin-bottom: var(--space-4);
+}
+.home-engine-line {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+}
+.home-engine-head {
+  color: var(--ink);
+  font-weight: 500;
+}
+.home-engine-line[data-status="down"] .home-engine-part[data-part="hermes"] {
+  color: var(--danger);
+}
+.home-engine-line[data-status="degraded"] .home-engine-part[data-part="hermes"] {
+  color: var(--warn);
+}
+.home-engine-part[data-stale="true"] {
+  color: var(--stale);
+}
+.home-alerts {
+  display: grid;
+  gap: var(--space-1);
+  margin-bottom: var(--space-4);
+}
+

@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { CrewTask, EngineHeaderView, EngineTaskView } from "../api.ts";
-import { EngineCardLines, EnginePanelBody, HermesCard, WorkerFeed } from "./EngineParts.tsx";
+import { EngineAlerts, EngineCardLines, EngineHealthLine, EnginePanelBody, HermesCard, WorkerFeed } from "./EngineParts.tsx";
 
 // What the captain reads on the Crew page for a Hermes task, drawn to markup: the words, the tones, and that nothing here sends anything.
 
@@ -178,4 +178,43 @@ describe("the worker's activity feed", () => {
     expect(m).not.toContain("<img");
     expect(m).toContain("&lt;img");
   });
+});
+
+describe("Home's engine line and alerts (slice 10)", () => {
+  const NOW = Date.UTC(2026, 11, 9, 12, 0, 0);
+  const head = (over: Partial<EngineHeaderView> = {}): EngineHeaderView => ({
+    name: "hermes", version: "0.23.6", pinned: true, status: "up", login_days_left: 5, observed_at: NOW - 3000, checks: [],
+    models: [{ id: "m-1", kind: "local", default: true, available: true }], health: { ram_used_pct: 72, cpu_pct: null, gpu: "49 GB of 64 GB used", model_busy: true }, allowlist: [], ...over,
+  });
+  const line = (h: EngineHeaderView, o: { failed?: boolean } = {}) => html(createElement(EngineHealthLine, { engine: h, tasks: [], now: NOW, readFailed: o.failed ?? false, readerError: false }));
+  const alerts = (h: EngineHeaderView) => html(createElement(EngineAlerts, { engine: h }));
+
+  test("the line carries its testid, the lab's estimates marked, and no stale mark while fresh", () => {
+    const m = line(head());
+    expect(m).toContain('data-testid="home-engine-line"');
+    expect(m).toContain('data-part="gpu" data-basis="estimated"');
+    expect(m).toContain('data-part="ram" data-basis="estimated"');
+    expect(m).not.toContain('data-part="workers" data-basis');
+    expect(m).toContain("RAM 72 % (estimated by the lab)");
+    expect(m).not.toContain('data-stale="true"');
+    expect(m).not.toContain("home-engine-stale");
+  });
+  test("an unreachable lab: the same line, every part marked stale, with the last reading's time and the note", () => {
+    const m = line(head(), { failed: true });
+    expect(m).toContain('data-testid="home-engine-line" data-stale="true"');
+    expect((m.match(/data-part="/g) ?? []).length).toBe(7);
+    expect((m.match(/data-stale="true"/g) ?? []).length).toBeGreaterThanOrEqual(9);
+    expect(m).toContain('data-testid="home-engine-stale"');
+    expect(m).toContain("The engine isn&#x27;t answering");
+  });
+  test("one alert element per alert, each with its testid and id; none when nothing is wrong", () => {
+    const m = alerts(head({ login_days_left: 3, pinned: false, checks: [{ id: "gpu", ok: false, why: "no card found" }] }));
+    expect((m.match(/data-testid="home-alerts"/g) ?? []).length).toBe(3);
+    expect(m).toContain('data-alert="cloud-login"');
+    expect(m).toContain("Nous Portal sign-in expires in 3 days");
+    expect(m).toContain('data-alert="check-gpu"');
+    expect(m).toContain('data-alert="unpinned"');
+    expect(alerts(head({ login_days_left: 20 }))).toBe("");
+  });
+  test("no button: nothing on Home's engine line sends anything", () => expect(line(head()) + alerts(head({ login_days_left: 1 }))).not.toContain("<button"));
 });

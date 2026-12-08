@@ -2,6 +2,7 @@ import { useEffect, useMemo, type KeyboardEvent } from "react";
 import type { CrewDecision, CrewSnapshot, ProjectRow, UsageSnapshot } from "../api.ts";
 import { armedFor, type Armed } from "../crew/armEscalate.ts";
 import { FROM_WORKER, engineKeyFor, engineOffer, isEngineQuestion } from "../crew/answerEngine.ts";
+import { EngineAlerts, EngineHealthLine } from "../crew/EngineParts.tsx";
 import { ageText, answeredText, copiedText, heldLine, replyText, titleOf } from "../crew/inbox.ts";
 import { useCleared } from "../crew/useCleared.ts";
 import { seatFolders, shownFolders } from "../shell/folders.ts";
@@ -107,6 +108,14 @@ export function HomePage({
           Launch task
         </Button>
       </TitleRow>
+
+      {/* The Hermes engine (DESIGN.md 1.15, slice 10): one line of its health above the hero, then its alerts. With the first mate as the engine neither is drawn. */}
+      {crew?.engine != null && (
+        <>
+          <EngineHealthLine engine={crew.engine} tasks={crew.tasks} now={crew.now} readFailed={crewError !== null} readerError={crew.reader.state === "error"} />
+          <EngineAlerts engine={crew.engine} />
+        </>
+      )}
 
       <Section aria-label="Overnight" data-section="overnight">
         <SectionHeader

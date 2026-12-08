@@ -102,7 +102,13 @@ export function escalationText(e: EngineTaskView): string | null {
   if (e.escalation === null) return null;
   const reason = e.escalation.reason;
   if (reason === "captain") return "sent to a cloud model by you";
-  return `sent to a cloud model: ${reason === null ? "reason unknown" : (WHY[reason] ?? "reason unknown")}`;
+  return `sent to a cloud model: ${escalationWhy(reason)}`;
+}
+
+/** An escalation's reason in words, for the card and for the Factory's list alike: the captain's own press is said as theirs, a reason Kinas has no words for is unknown, never shown raw. */
+export function escalationWhy(reason: string | null): string {
+  if (reason === "captain") return "you sent it";
+  return reason === null ? "reason unknown" : (WHY[reason] ?? "reason unknown");
 }
 
 /** The longest note the companion keeps of Hermes's advisory review. */
@@ -130,6 +136,9 @@ export function tokensText(e: EngineTaskView): string {
 /** Hermes's card (PRD §4): its status, what it is working on, and the sign-in's days left from seven days before. */
 export const WARN_DAYS = 7;
 
+/** What the Crew card and Home's alert say of an engine that is not the pinned release: one sentence, so the two cannot disagree. */
+export const unpinnedText = (h: EngineHeaderView): string => `Hermes ${h.version ?? "unknown"} is not the release this Kinas reads`;
+
 export function hermesLine(h: EngineHeaderView, tasks: readonly CrewTask[]): {
   badge: "running" | "degraded" | "not-running";
   counts: string;
@@ -142,7 +151,7 @@ export function hermesLine(h: EngineHeaderView, tasks: readonly CrewTask[]): {
   const needYou = open.filter((t) => t.word === "needs decision").length;
   const counts = open.length === 0 ? "no tasks" : [`${open.length} ${open.length === 1 ? "task" : "tasks"}`, modelWaits > 0 ? `${modelWaits} waiting on the model` : null, needYou > 0 ? `${needYou} waiting on you` : null].filter(Boolean).join(" · ");
   const failing = h.checks.find((c) => !c.ok);
-  const problem = !h.pinned ? `Hermes ${h.version ?? "unknown"} is not the release this Kinas reads` : failing ? `${failing.id}: ${failing.why ?? "not ok"}` : null;
+  const problem = !h.pinned ? unpinnedText(h) : failing ? `${failing.id}: ${failing.why ?? "not ok"}` : null;
   const d = h.login_days_left;
   const signIn =
     d === null || d > WARN_DAYS

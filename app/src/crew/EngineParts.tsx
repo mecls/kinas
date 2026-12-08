@@ -1,4 +1,5 @@
 import type { CrewTask, EngineHeaderView, EngineTaskView, FeedLine } from "../api.ts";
+import { engineAlerts, engineLine } from "./engineHome.ts";
 import { StatusBadge, Tag } from "../ui/index.ts";
 import { advisoryView, approveOff, correctionsText, escalationText, feedLabel, feedTime, hermesLine, kindTag, securityTag, testsTag, tokensText, waitText, type Tone } from "./engine.ts";
 
@@ -165,6 +166,49 @@ export function EnginePanelBody({ engine, feed }: { engine: EngineTaskView; feed
           Approve is off: {off}
         </p>
       )}
+    </div>
+  );
+}
+
+/**
+ * Home's one line of engine health, above the hero (DESIGN.md 1.15, slice 10): the parts engineHome.ts says, each a span (`data-part`), the lab's
+ * estimates marked `data-basis="estimated"`, and, when the lab cannot be reached, every part `data-stale` with one quiet line under it.
+ */
+export function EngineHealthLine({ engine, tasks, now, readFailed, readerError }: { engine: EngineHeaderView; tasks: readonly CrewTask[]; now: number; readFailed: boolean; readerError: boolean }) {
+  const line = engineLine(engine, tasks, now, { readFailed, readerError });
+  return (
+    <div className="home-engine" data-section="engine" data-stale={line.stale ? "true" : "false"}>
+      <p className="home-engine-line" data-testid="home-engine-line" data-stale={line.stale ? "true" : "false"} data-status={engine.status}>
+        <span className="home-engine-head">{line.head}</span>
+        {line.parts.map((p) => (
+          <span key={p.key}>
+            {" · "}
+            <span className="home-engine-part" data-part={p.key} data-basis={p.estimated ? "estimated" : undefined} data-stale={p.stale ? "true" : undefined}>
+              {p.text}
+            </span>
+          </span>
+        ))}
+      </p>
+      {line.note && (
+        <p className="home-note home-error" data-testid="home-engine-stale" role="status">
+          {line.note}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** Home's alerts for the engine, one `home-alerts` line each, in the order engineHome.ts gives them. */
+export function EngineAlerts({ engine }: { engine: EngineHeaderView }) {
+  const alerts = engineAlerts(engine);
+  if (alerts.length === 0) return null;
+  return (
+    <div className="home-alerts" data-section="engine-alerts">
+      {alerts.map((a) => (
+        <p key={a.id} className="crew-engine-line" data-tone={a.tone} data-testid="home-alerts" data-alert={a.id}>
+          {a.text}
+        </p>
+      ))}
     </div>
   );
 }

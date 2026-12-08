@@ -465,3 +465,62 @@
   margin: 0;
 }
 
+
+/* 1.15, the cut-over card (slice 11): the four conditions as a list, the switch with its reason, the archive line and its counts. Tokens only. */
+.cutover-steps {
+  display: grid;
+  gap: var(--space-3);
+  margin: 0 0 var(--space-4);
+  padding-left: var(--space-5);
+}
+.cutover-step-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+.cutover-step-line .ui-button {
+  margin-left: auto;
+}
+.cutover-note,
+.cutover-names {
+  margin: var(--space-1) 0 0;
+}
+.cutover-chooser {
+  margin-top: var(--space-2);
+}
+.cutover-choices {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cutover-choice {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+.cutover-choice .ui-button {
+  margin-left: auto;
+}
+.cutover-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  margin-bottom: var(--space-3);
+}
+.cutover-reason {
+  margin: 0;
+}
+.cutover-archive {
+  margin: 0 0 var(--space-3);
+}
+.cutover-counts {
+  margin-bottom: var(--space-3);
+}
+.cutover-counts summary {
+  cursor: pointer;
+  color: var(--ink-2);
+}

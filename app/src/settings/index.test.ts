@@ -43,6 +43,7 @@ describe("the settings registry", () => {
       "Crew",
       "Crew",
       "Crew",
+      "Crew",
       "Workspace",
       "Workspace",
       "Workspace",
@@ -74,6 +75,14 @@ describe("the settings registry", () => {
     expect(settingMatches("checks", true).map((s) => s.id)).toContain("engine.checks");
     expect(settingMatches("default local model", true).map((s) => s.id)).toContain("engine.models");
     expect(settingMatches("corrections before escalating", true).map((s) => s.id)).toEqual(["limits.engine"]);
+  });
+
+  test("the cut-over is a section of both engines, found by its words (slice 11)", () => {
+    expect(SECTIONS.find((x) => x.id === "cutover")).toEqual({ id: "cutover", group: "Crew", title: "Cut-over" });
+    expect(HERMES_ONLY.has("cutover")).toBe(false);
+    expect(visibleSections(false).map((x) => x.id)).toContain("cutover");
+    expect(settingMatches("switch to hermes").map((s) => s.id)).toContain("cutover.switch");
+    expect(settingMatches("cut-over", true).map((s) => s.id)).toContain("cutover.switch");
   });
 
   test("a setting is found by its label, its description or its section's title (Journey D)", () => {

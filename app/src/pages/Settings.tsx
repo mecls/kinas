@@ -26,6 +26,7 @@ import { chordFromEvent } from "../settings/chord.ts";
 import { writeClipboard } from "../terminal/clipboard.ts";
 import { ConvexSection } from "../settings/ConvexSection.tsx";
 import { AllowlistSection } from "../settings/AllowlistSection.tsx";
+import { CutoverSection } from "../settings/CutoverSection.tsx";
 import { EngineSection, LimitsSection } from "../settings/EngineSection.tsx";
 import { CrewSection } from "../settings/CrewSection.tsx";
 import { PlaceSection } from "../settings/PlaceSection.tsx";
@@ -363,6 +364,7 @@ export function SettingsPage({
                 {engine && <EngineSection engine={engine} active={active} onChanged={onEngineChange} />}
                 {engine && <AllowlistSection list={allowlist} projects={projects} onReply={onAllowlistReply} onChanged={onEngineChange} />}
                 {engine && <LimitsSection engine={engine} />}
+                <CutoverSection active={active} onChanged={onEngineChange} />
               </div>
 
               <div className="settings-group" data-group="workspace">

@@ -447,3 +447,75 @@ describe("the decide verb, answering a worker's question (Slice 8)", () => {
     }
   });
 });
+
+describe("the decide verb: Deny and Retry (Slice 9)", () => {
+  const CARD = "t_b2000002";
+  const READY = `ready-${"a".repeat(40)}`;
+  const deny = (over: Record<string, unknown> = {}) => ({ verb: "decide", task: CARD, key: READY, kind: "deny", words: "Also cover the docs folder.", request_id: "mac-deny-0001", from: "mac", ...over });
+  const retry = (over: Record<string, unknown> = {}) => ({ verb: "decide", task: CARD, key: "b1-1796588258", kind: "retry", request_id: "mac-retry-0001", from: "mac", ...over });
+
+  test("a deny is exactly these fields, with a note and the key of a ready decision", () => {
+    expect(validate(deny())).toEqual({ verb: "decide", task: CARD, key: READY, kind: "deny", words: "Also cover the docs folder.", request_id: "mac-deny-0001", from: "mac" });
+    for (const bad of [
+      deny({ extra: 1 }), deny({ words: undefined }), deny({ words: "" }), deny({ words: "  \n " }), deny({ words: 7 }), deny({ words: "a\0b" }), deny({ words: "x".repeat(8193) }),
+      deny({ from: "phone" }), deny({ from: undefined }), deny({ request_id: "../x" }), deny({ task: "../x" }), deny({ key: "b1-1796588258" }), deny({ key: `ready-${"A".repeat(40)}` }), deny({ key: "ready-abc" }), deny({ key: "" }),
+    ]) expect(validate(bad), JSON.stringify(bad).slice(0, 70)).toHaveProperty("refused");
+    expect(validate(deny({ words: "x".repeat(8192) }))).toHaveProperty("verb", "decide");
+  });
+
+  test("a retry is exactly these fields, with no words, and the key of a block: a ready key, a loop key or a stray field is refused", () => {
+    expect(validate(retry())).toEqual({ verb: "decide", task: CARD, key: "b1-1796588258", kind: "retry", request_id: "mac-retry-0001", from: "mac" });
+    for (const bad of [
+      retry({ words: "go" }), retry({ extra: 1 }), retry({ from: "phone" }), retry({ key: READY }), retry({ key: "l1-1796588258" }), retry({ key: "" }), retry({ request_id: "" }), retry({ task: "nope" }),
+    ]) expect(validate(bad), JSON.stringify(bad).slice(0, 70)).toHaveProperty("refused");
+  });
+
+  /** A Hermes companion with a card in review whose report is the made-up one, and a Kanban that keeps its comments and its status. */
+  function withReview(w: ReturnType<typeof world>) {
+    const state = { status: "review", comments: [] as string[], calls: [] as string[] };
+    const merge = {
+      kanban: {
+        async run(c: { call: string; words?: string }) {
+          state.calls.push(c.call);
+          if (c.call === "show") return { ok: true as const, json: show({ status: state.status }) };
+          if (c.call === "comment") { state.comments.push(c.words!); return { ok: true as const, text: "ok" }; }
+          if (c.call === "reopen_review") { state.status = "ready"; return { ok: true as const, text: "ok" }; }
+          return { ok: false as const, why: "failed" as const };
+        },
+      },
+      github: { paths: { state: w.paths.state }, uid: process.getuid!(), now: () => 0, fetch: async () => ({ status: 599, text: async () => "" }) },
+      log: () => {}, sleep: async () => {},
+    };
+    return { w: { ...w, merge } as typeof w, state };
+  }
+
+  test("a Hermes companion delivers the Deny: the note is the captain's comment, the card is ready again for the runner, exit 0, and no GitHub", async () => {
+    const { w, state } = withReview(world({ hermes: true }));
+    const out = await ask(w, deny({ task: ID, key: `ready-${SHA}`, words: "Also cover the docs folder." }));
+    expect(out).toEqual({ exit: 0, reply: { v: 1, engine: "hermes", outcome: "delivered" } });
+    expect(state.comments).toEqual(["Also cover the docs folder."]);
+    expect(state.status).toBe("ready");
+    expect(state.calls.filter((c) => c !== "show")).toEqual(["comment", "reopen_review"]);
+    expect((await ask(w, deny({ task: ID, key: `ready-${SHA}`, words: "Also cover the docs folder." }))).reply).toMatchObject({ outcome: "already" });
+  });
+
+  test("a stale Deny is not_open, answered with exit 0, and writes nothing", async () => {
+    const { w, state } = withReview(world({ hermes: true }));
+    const out = await ask(w, deny({ task: ID, key: `ready-${"b".repeat(40)}` }));
+    expect(out).toMatchObject({ exit: 0, reply: { v: 1, engine: "hermes", outcome: "not_open" } });
+    expect(state.calls.filter((c) => c !== "show")).toEqual([]);
+  });
+
+  test("a machine that is not the Hermes engine refuses a Deny and a Retry, exit 2", async () => {
+    for (const request of [deny(), retry()]) {
+      const out = await ask(world({ hermes: false }), request);
+      expect(out.exit).toBe(2);
+      expect(out.reply).toMatchObject({ error: "refused" });
+    }
+  });
+
+  test("an approve is still accepted beside them, and takes no words", () => {
+    expect(validate({ verb: "decide", task: CARD, key: READY, kind: "approve", request_id: "mac-1", from: "mac" })).toMatchObject({ kind: "approve" });
+    expect(validate({ verb: "decide", task: CARD, key: READY, kind: "approve", words: "x", request_id: "mac-1", from: "mac" })).toHaveProperty("refused");
+  });
+});

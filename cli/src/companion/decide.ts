@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { validCardId } from "@kinas/engine-contract";
 import { requestId } from "./answer.ts";
 import { latestBlock, normalizeShow } from "./kanban.ts";
+import { reviewOf } from "./reading.ts";
 import { mergeReady, type MergeDeps, type MergeReason } from "./merge.ts";
 import { validWords } from "./submit.ts";
 import type { Paths } from "./paths.ts";
@@ -33,10 +34,23 @@ export interface AnswerRequest extends DecideCommon {
   words: string;
   from: "mac" | "phone";
 }
-export type DecideRequest = ApproveRequest | AnswerRequest;
+/** The captain's Deny of a ready pull request, with the note the worker is sent back with: the key is the ready key, `ready-<the tested commit>`. Mac only. */
+export interface DenyRequest extends DecideCommon {
+  key: string;
+  kind: "deny";
+  words: string;
+  from: "mac";
+}
+/** Retry of a card held for a failure: the key is the block, `b<run>-<seconds>`. Mac only. */
+export interface RetryRequest extends DecideCommon {
+  key: string;
+  kind: "retry";
+  from: "mac";
+}
+export type DecideRequest = ApproveRequest | AnswerRequest | DenyRequest | RetryRequest;
 
 export type DecideOutcome = "delivered" | "already" | "not_open" | "refused";
-export type DecideReply = { outcome: "delivered" } | { outcome: "already"; why: string } | { outcome: "not_open"; why: string } | { outcome: "refused"; reason: MergeReason | "busy" | "bad-request" | "not-a-question" | "kanban-failed"; why: string };
+export type DecideReply = { outcome: "delivered" } | { outcome: "already"; why: string } | { outcome: "not_open"; why: string } | { outcome: "refused"; reason: MergeReason | "busy" | "bad-request" | "not-a-question" | "not-held" | "kanban-failed"; why: string };
 
 export interface DecideDeps {
   paths: Pick<Paths, "state">;
@@ -89,6 +103,8 @@ function takeLock(dir: string, task: string, now: number): { release: () => void
 
 export async function decide(d: DecideDeps, r: DecideRequest): Promise<DecideReply> {
   if (r.kind === "answer") return answerQuestion(d, r);
+  if (r.kind === "deny") return denyReady(d, r);
+  if (r.kind === "retry") return retryHeld(d, r);
   if (!validCardId(r.task) || !requestId(r.requestId)) return { outcome: "refused", reason: "bad-request", why: "That request cannot be read." };
   const dir = folder(d.paths);
   if (remembered(dir, r.requestId)) return { outcome: "already", why: "That was done already." };
@@ -146,15 +162,17 @@ function readRecord(dir: string, id: string): Record_ | null {
 
 const keep = (dir: string, id: string, body: Record<string, unknown>) => writeWhole(join(dir, `${id}.json`), `${JSON.stringify({ v: 1, ...body })}\n`, 0o600);
 
-/** The question that was answered, kept per task: a second answer to it, whoever sends it, finds the first one standing. */
-const answeredFile = (dir: string, task: string) => join(dir, `${task}.answered`);
-function answeredKey(dir: string, task: string): string | null {
+/** What was already done for a task, kept per task and kind (`answered`, `denied`, `retried`): a second request for the same decision, whoever sends it, finds the first one standing. */
+const markFile = (dir: string, task: string, what: string) => join(dir, `${task}.${what}`);
+function markedKey(dir: string, task: string, what: string): string | null {
   try {
-    return (JSON.parse(readFileSync(answeredFile(dir, task), "utf8")) as { key?: unknown }).key as string;
+    return (JSON.parse(readFileSync(markFile(dir, task, what), "utf8")) as { key?: unknown }).key as string;
   } catch {
     return null;
   }
 }
+const answeredFile = (dir: string, task: string) => markFile(dir, task, "answered");
+const answeredKey = (dir: string, task: string) => markedKey(dir, task, "answered");
 
 async function answerQuestion(d: DecideDeps, r: AnswerRequest): Promise<DecideReply> {
   if (!validCardId(r.task) || !requestId(r.requestId) || !validWords(r.words)) return { outcome: "refused", reason: "bad-request", why: WHY.badRequest };
@@ -198,6 +216,105 @@ async function answerQuestion(d: DecideDeps, r: AnswerRequest): Promise<DecideRe
     try {
       writeWhole(answeredFile(dir, r.task), `${JSON.stringify({ v: 1, key: r.key, requestId: r.requestId })}\n`, 0o600);
       keep(dir, r.requestId, { task: r.task, key: r.key, kind: "answer", outcome: "delivered", at: d.clock() });
+    } catch {
+      d.log("decide: an outcome could not be kept; a repeat of the same request will find the card moved on");
+    }
+    return { outcome: "delivered" };
+  } finally {
+    lock.release();
+  }
+}
+
+// ---- the captain's Deny and Retry (build spec §22 D2 and D6) ----
+
+const DONE = {
+  denied: "That was sent back already.",
+  retried: "That was retried already.",
+  goneDeny: "That decision is no longer open.",
+  goneRetry: "That held task is no longer held.",
+  question: "That needs an answer, not a retry.",
+  busyDeny: "A decision for this task is already being written.",
+} as const;
+
+/** `Deny`: the note is a comment by the captain, then `reopen-review` sends the card back to the runner as a correction. Counted by the runner, never refused by a limit. */
+async function denyReady(d: DecideDeps, r: DenyRequest): Promise<DecideReply> {
+  if (!validCardId(r.task) || !requestId(r.requestId) || !validWords(r.words)) return { outcome: "refused", reason: "bad-request", why: WHY.badRequest };
+  const dir = folder(d.paths);
+  const earlier = readRecord(dir, r.requestId);
+  if (earlier !== null && earlier.outcome !== undefined) return { outcome: "already", why: DONE.denied };
+  if (earlier !== null && (earlier.task !== r.task || earlier.key !== r.key)) return { outcome: "refused", reason: "bad-request", why: WHY.badRequest };
+  const head = READY_KEY.exec(r.key)?.[1];
+  if (head === undefined) return { outcome: "not_open", why: DONE.goneDeny };
+
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const lock = takeLock(dir, r.task, d.clock());
+  if (lock === null) return { outcome: "refused", reason: "busy", why: DONE.busyDeny };
+  try {
+    const shown = await d.merge.kanban.run({ call: "show", id: r.task });
+    const detail = shown.ok && "json" in shown ? normalizeShow(shown.json) : null;
+    if (detail === null || "refused" in detail || detail.card.id !== r.task) return { outcome: "refused", reason: "kanban-failed", why: WHY.kanban };
+    const open = detail.card.status === "review" && reviewOf(detail)?.meta?.head_sha === head;
+    const resuming = earlier !== null && earlier.stage === "commented";
+    if (!open) {
+      if (resuming || markedKey(dir, r.task, "denied") === r.key) {
+        keep(dir, r.requestId, { task: r.task, key: r.key, kind: "deny", outcome: "already", at: d.clock() });
+        return { outcome: "already", why: DONE.denied };
+      }
+      return { outcome: "not_open", why: DONE.goneDeny };
+    }
+    if (!resuming) {
+      const wrote = await d.merge.kanban.run({ call: "comment", id: r.task, words: r.words });
+      if (!wrote.ok) return { outcome: "refused", reason: "kanban-failed", why: WHY.kanban };
+      try {
+        keep(dir, r.requestId, { task: r.task, key: r.key, kind: "deny", stage: "commented", at: d.clock() });
+      } catch {
+        d.log("decide: a half-written correction could not be recorded; a retry may comment twice");
+      }
+    }
+    const back = await d.merge.kanban.run({ call: "reopen_review", id: r.task });
+    if (!back.ok) return { outcome: "refused", reason: "kanban-failed", why: WHY.kanban };
+    try {
+      writeWhole(markFile(dir, r.task, "denied"), `${JSON.stringify({ v: 1, key: r.key, requestId: r.requestId })}\n`, 0o600);
+      keep(dir, r.requestId, { task: r.task, key: r.key, kind: "deny", outcome: "delivered", at: d.clock() });
+    } catch {
+      d.log("decide: an outcome could not be kept; a repeat of the same request will find the card moved on");
+    }
+    return { outcome: "delivered" };
+  } finally {
+    lock.release();
+  }
+}
+
+/** `Retry`: a card held for a failure (not a question) goes back to `ready`. No words: nothing is said to the worker, it simply tries again. */
+async function retryHeld(d: DecideDeps, r: RetryRequest): Promise<DecideReply> {
+  if (!validCardId(r.task) || !requestId(r.requestId)) return { outcome: "refused", reason: "bad-request", why: WHY.badRequest };
+  const dir = folder(d.paths);
+  const earlier = readRecord(dir, r.requestId);
+  if (earlier !== null && earlier.outcome !== undefined) return { outcome: "already", why: DONE.retried };
+  if (earlier !== null && (earlier.task !== r.task || earlier.key !== r.key)) return { outcome: "refused", reason: "bad-request", why: WHY.badRequest };
+  if (!QUESTION_KEY.test(r.key)) return { outcome: "not_open", why: DONE.goneRetry };
+
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const lock = takeLock(dir, r.task, d.clock());
+  if (lock === null) return { outcome: "refused", reason: "busy", why: DONE.busyDeny };
+  try {
+    const shown = await d.merge.kanban.run({ call: "show", id: r.task });
+    const detail = shown.ok && "json" in shown ? normalizeShow(shown.json) : null;
+    if (detail === null || "refused" in detail || detail.card.id !== r.task) return { outcome: "refused", reason: "kanban-failed", why: WHY.kanban };
+    const block = latestBlock(detail);
+    if (block === null || block.key !== r.key) {
+      if (markedKey(dir, r.task, "retried") === r.key) {
+        keep(dir, r.requestId, { task: r.task, key: r.key, kind: "retry", outcome: "already", at: d.clock() });
+        return { outcome: "already", why: DONE.retried };
+      }
+      return { outcome: "not_open", why: DONE.goneRetry };
+    }
+    if (block.kind === "needs_input") return { outcome: "refused", reason: "not-held", why: DONE.question };
+    const freed = await d.merge.kanban.run({ call: "unblock", id: r.task });
+    if (!freed.ok) return { outcome: "refused", reason: "kanban-failed", why: WHY.kanban };
+    try {
+      writeWhole(markFile(dir, r.task, "retried"), `${JSON.stringify({ v: 1, key: r.key, requestId: r.requestId })}\n`, 0o600);
+      keep(dir, r.requestId, { task: r.task, key: r.key, kind: "retry", outcome: "delivered", at: d.clock() });
     } catch {
       d.log("decide: an outcome could not be kept; a repeat of the same request will find the card moved on");
     }

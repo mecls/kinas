@@ -48,7 +48,7 @@ const sentence = (why: string) => clamp(scrub(why).replace(/\s+/g, " ").trim(), 
 /** One answer's outcome for the store, with the line it shows; or null when it stays pending. */
 async function settleOf(a: PendingAnswer, d: EnginePhoneDeps): Promise<{ outcome: SettleOutcome; reply?: string } | null> {
   if (d.clock() - a.submittedAt > ANSWER_TTL_MS) return { outcome: "expired" };
-  if (a.kind === "deny") return { outcome: "not_open", reply: "Deny isn't available yet: it arrives with corrections." };
+  if (a.kind === "deny") return { outcome: "not_open", reply: "Deny needs a note: do it on the Mac." };
   const id = keptId(a.requestId);
   const reply: DecideReply = await decide(d.decide, a.kind === "answer"
     ? { task: a.task, key: a.decision, kind: "answer", words: a.text, requestId: id, from: "phone" }

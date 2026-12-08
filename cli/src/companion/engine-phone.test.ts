@@ -138,7 +138,7 @@ describe("a phone's answer to a worker's question (AC-5)", () => {
     const e = engine();
     const s = storeOf([answer({ kind: "deny", text: "" })], []);
     await tend(s, e);
-    expect(s.settledAnswers).toEqual([{ requestId: "phone-req-1", outcome: "not_open", reply: "Deny isn't available yet: it arrives with corrections." }]);
+    expect(s.settledAnswers).toEqual([{ requestId: "phone-req-1", outcome: "not_open", reply: "Deny needs a note: do it on the Mac." }]);
     expect(e.calls.length).toBe(0);
   });
 });

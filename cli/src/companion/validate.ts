@@ -25,6 +25,9 @@ export type Request =
   | { verb: "decide"; task: string; key: string; kind: "approve"; request_id: string; from: "mac" }
   // Slice 8: the captain's answer to a worker's question; the key is the question's block (`b<run>-<seconds>`). The phone's answers come through the cloud store, never here.
   | { verb: "decide"; task: string; key: string; kind: "answer"; words: string; request_id: string; from: "mac" }
+  // Slice 9: the captain's Deny with the note the worker is sent back with (key `ready-<sha>`), and Retry of a held card (key `b<run>-<seconds>`).
+  | { verb: "decide"; task: string; key: string; kind: "deny"; words: string; request_id: string; from: "mac" }
+  | { verb: "decide"; task: string; key: string; kind: "retry"; request_id: string; from: "mac" }
   // Slice 7 (PRD rules 6, 15; build spec §10): the captain's task, and the cloud allow-list. The phone's submission comes through the cloud store, never this door.
   | { verb: "submit-task"; project: string; words: string; request_id: string }
   | { verb: "set-allowlist"; project: string; on: boolean; confirm: true }
@@ -101,6 +104,9 @@ function cursorOf(v: unknown): Cursor | null | string {
   return { epoch: v.epoch, offset: v.offset, events: v.events };
 }
 
+const READY_KEY_SHAPE = /^ready-[0-9a-f]{40}$/;
+const BLOCK_KEY_SHAPE = /^b[0-9]{1,10}-[0-9]{1,12}$/;
+
 export function validate(input: unknown): Validated {
   if (!isObject(input)) return { refused: "the request is not an object" };
   switch (input.verb) {
@@ -129,13 +135,24 @@ export function validate(input: unknown): Validated {
       return { verb: "worker-log", task: input.task, after: input.after };
     }
     case "decide": {
-      if (input.kind !== "approve" && input.kind !== "answer") return { refused: "kind is not one this companion delivers" };
-      const extra = onlyKeys(input, input.kind === "answer" ? ["verb", "task", "key", "kind", "words", "request_id", "from"] : ["verb", "task", "key", "kind", "request_id", "from"]);
+      if (input.kind !== "approve" && input.kind !== "answer" && input.kind !== "deny" && input.kind !== "retry") return { refused: "kind is not one this companion delivers" };
+      const withWords = input.kind === "answer" || input.kind === "deny";
+      const extra = onlyKeys(input, withWords ? ["verb", "task", "key", "kind", "words", "request_id", "from"] : ["verb", "task", "key", "kind", "request_id", "from"]);
       if (extra) return { refused: extra };
       if (!validCardId(input.task)) return { refused: "task is not a card id" };
       if (!decisionKey(input.key)) return { refused: "key is not a decision key" };
       if (!requestId(input.request_id)) return { refused: "request_id is not a request id" };
       if (input.from !== "mac") return { refused: "from is not mac" };
+      // Slice 9: a Deny names a ready decision (the commit that was tested) and carries the note the worker is sent back with; a Retry names a block and carries nothing.
+      if (input.kind === "deny") {
+        if (!READY_KEY_SHAPE.test(input.key)) return { refused: "key is not a ready decision's key" };
+        if (!validWords(input.words)) return { refused: "words are empty, hold a control character, or are over 8,192 bytes" };
+        return { verb: "decide", task: input.task, key: input.key, kind: "deny", words: input.words, request_id: input.request_id, from: "mac" };
+      }
+      if (input.kind === "retry") {
+        if (!BLOCK_KEY_SHAPE.test(input.key)) return { refused: "key is not a block's key" };
+        return { verb: "decide", task: input.task, key: input.key, kind: "retry", request_id: input.request_id, from: "mac" };
+      }
       if (input.kind === "answer") {
         if (!validWords(input.words)) return { refused: "words are empty, hold a control character, or are over 8,192 bytes" };
         return { verb: "decide", task: input.task, key: input.key, kind: "answer", words: input.words, request_id: input.request_id, from: "mac" };

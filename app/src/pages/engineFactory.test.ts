@@ -108,7 +108,24 @@ describe("an empty week", () => {
   });
 });
 
+describe("a week with only a task still open, and it was escalated (PRD rule 7: every escalation is visible)", () => {
+  const open = task({ outcome: "open", ended_at: null, escalation: { reason: "too-large", at: START + HOUR } });
+  const other = task({ outcome: "open", ended_at: null, escalation: { reason: "corrections-limit", at: START + 30 * 60_000 } });
+  test("it is not an empty week: the escalation is listed, oldest first, and the numbers say nothing finished", () => {
+    const v = view([open, other]);
+    expect(v.empty).toBe(false);
+    expect(v.escalations.map((e) => e.reason)).toEqual(["the correction limit was reached", "the task was too large for the local model"]);
+    expect(fig(v, "completed").value).toBe("0");
+    expect(fig(v, "waiting").value).toBe("0 min");
+    expect(fig(v, "corrections").detail).toBe("none");
+  });
+});
+
 describe("the weeks", () => {
+  test("a task stamped at the very start of the week is in it, so there is no older week for it", () => {
+    expect(view([task({ ended_at: START, first_seen_at: START - HOUR })]).canOlder).toBe(false);
+    expect(view([task({ ended_at: START - 1, first_seen_at: START - HOUR })]).canOlder).toBe(true);
+  });
   test("an earlier week counts what ended then", () => {
     const old = task({ ended_at: START - 2 * HOUR, first_seen_at: START - 3 * HOUR });
     const v = view([task(), old], 1);

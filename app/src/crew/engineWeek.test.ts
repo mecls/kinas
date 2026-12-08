@@ -19,6 +19,7 @@ describe("the week of a task", () => {
     expect(stamp(task({ outcome: "merged", ended_at: END - 1, first_seen_at: START - 9e9 }))).toBe(END - 1);
     expect(stamp(task())).toBe(START + 1000);
   });
+  test("an open task is stamped with its first sight even if an end time is on the row", () => expect(stamp(task({ outcome: "open", ended_at: END - 1 }))).toBe(START + 1000));
   test("a failed task that never got an end time falls back to its first sight", () => expect(stamp(task({ outcome: "failed", ended_at: null }))).toBe(START + 1000));
   test("the week is half open: its Monday is in, the next Monday is out", () => {
     expect(inWeek(task({ outcome: "merged", ended_at: START }), START, END)).toBe(true);

@@ -24,6 +24,13 @@ describe("the engine line", () => {
     expect(l.text).toBe("Engine · Hermes up · Pi workers 2 working, 1 stuck · Local model m-fast busy · GPU 49 GB of 64 GB used · RAM 72 % (estimated by the lab) · Cloud signed in, 5 days left · 1 of 5 tasks went to the cloud this week");
     expect(l.parts.map((p) => p.key)).toEqual(["hermes", "workers", "model", "gpu", "ram", "cloud", "cloud-tasks"]);
   });
+  test("a task that is testing is a worker working, and a task that is gone is not counted at all", () => {
+    expect(line(header(), [task("testing"), task("gone"), task("done")]).text).toContain("Pi workers 1 working, 0 stuck");
+  });
+  test("RAM is rounded, not cut", () => {
+    expect(line(header({ health: { ram_used_pct: 72.6, cpu_pct: null, gpu: null, model_busy: null } })).text).toContain("RAM 73 % (estimated by the lab)");
+    expect(line(header({ health: { ram_used_pct: 72.4, cpu_pct: null, gpu: null, model_busy: null } })).text).toContain("RAM 72 %");
+  });
   test("the lab's own figures are marked estimated, the counts of tasks are not", () => {
     const l = line(header());
     expect(l.parts.filter((p) => p.estimated).map((p) => p.key)).toEqual(["gpu", "ram"]);
@@ -60,6 +67,7 @@ describe("the engine line", () => {
     const l = line(header(), [task("done", "cloud", monday), task("done", "local", monday + 1), task("done", "cloud", monday - 1), { id: "fm", word: "working", first_seen_at: NOW } as unknown as CrewTask]);
     expect(l.parts.find((p) => p.key === "cloud-tasks")!.text).toBe("1 of 2 tasks went to the cloud this week");
     expect(line(header()).parts.find((p) => p.key === "cloud-tasks")!.text).toBe("no tasks this week");
+    expect(line(header(), [task("done", "cloud", weekStart(NOW) - 1)]).parts.find((p) => p.key === "cloud-tasks")!.text).toBe("no tasks this week");
     expect(line(header(), [task("done", "local")]).parts.find((p) => p.key === "cloud-tasks")!.text).toBe("0 of 1 task went to the cloud this week");
   });
 });

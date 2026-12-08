@@ -20,6 +20,7 @@ describe("the parts, in the captain's words", () => {
     expect(checkHelp("kanban")).toBe(checkHelp("something-new"));
     expect(new Set(KNOWN_CHECKS.map(checkHelp)).size).toBe(KNOWN_CHECKS.length);
     expect(KNOWN_CHECKS.map(checkHelp)).not.toContain(checkHelp("kanban"));
+    expect(checkHelp("kanban")).toBe("On the lab, check this part. Kinas reads again within 15 seconds.");
   });
   test("a help line never offers a button: it says what to do on the lab, and that Kinas does not do it", () => {
     for (const id of [...KNOWN_CHECKS, "other"]) {
@@ -43,6 +44,15 @@ describe("the table's rows", () => {
     expect(rows.map((r) => r.version)).toEqual(["0.23.6", "unknown"]);
     expect(checkRows(header({ version: null, checks: [{ id: "hermes", ok: true, why: null }] }))[0]!.version).toBe("unknown");
     expect(checkRows(header({ checks: [{ id: "hermes", ok: true, why: null, version: null }] }))[0]!.version).toBe("unknown");
+  });
+  test("a failing check Kinas has no words for still has a part, a line for the lab, and a why", () => {
+    expect(checkRows(header({ checks: [{ id: "kanban", ok: false, why: "a card could not be read" }] }))[0]).toEqual({
+      id: "kanban", part: "kanban", version: "unknown", ok: false, state: "not ok", why: "a card could not be read", help: "On the lab, check this part. Kinas reads again within 15 seconds.",
+    });
+  });
+  test("a why of only spaces is no why", () => {
+    expect(checkRows(header({ checks: [{ id: "gpu", ok: false, why: "   " }] }))[0]!.why).toBe("no reason given");
+    expect(checkRows(header({ checks: [{ id: "gpu", ok: true, why: "  " }] }))[0]!.why).toBe("—");
   });
   test("no checks, no rows", () => expect(checkRows(header())).toEqual([]));
 });

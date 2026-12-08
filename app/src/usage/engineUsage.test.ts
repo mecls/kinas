@@ -75,6 +75,11 @@ describe("what the engine block can show", () => {
     for (const k of ["lab-cpu", "lab-ram", "lab-gpu"]) expect(fs.find((f) => f.key === k)).toMatchObject({ value: "unknown", basis: "estimated" });
     expect(fs.find((f) => f.key === "cloud-login")!.value).toBe("unknown");
   });
+  test("the lab's percentages are rounded, not cut", () => {
+    const fs = view(header({ health: { ram_used_pct: 72.6, cpu_pct: 31.6, gpu: null, model_busy: null } }), []);
+    expect(fs.find((f) => f.key === "lab-cpu")!.value).toBe("32 %");
+    expect(fs.find((f) => f.key === "lab-ram")!.value).toBe("73 %");
+  });
   test("the sign-in's words: one day, expired", () => {
     expect(view(header({ login_days_left: 1 }), []).find((f) => f.key === "cloud-login")!.value).toBe("1 day left");
     expect(view(header({ login_days_left: 0 }), []).find((f) => f.key === "cloud-login")!.value).toBe("expired");
@@ -128,6 +133,12 @@ describe("the block as drawn (test 32)", () => {
     expect(m).toContain('data-basis="reported"');
     expect(m).toContain('data-basis="estimated"');
     expect(m).toContain('data-basis="unknown"');
+  });
+  test("the basis is drawn as a word beside each figure: reported, estimated, or no source", () => {
+    const m = html(header(), mixed);
+    expect(m).toContain('<span class="ui-unit">reported</span>');
+    expect(m).toContain('<span class="ui-unit">estimated</span>');
+    expect(m).toContain('<span class="ui-unit">no source</span>');
   });
   test("it draws exactly the figures the one function made, no more and no fewer", () => {
     const m = html(header(), mixed);

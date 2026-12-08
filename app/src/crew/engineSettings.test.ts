@@ -63,6 +63,7 @@ describe("the dialog's keys (keymap.md)", () => {
     expect(dialogKey(k("Tab"), "other")).toBe("tab");
     expect(dialogKey(k("Tab", { shiftKey: true }), "other")).toBe("shift-tab");
     expect(dialogKey(k("a"), "other")).toBeNull();
+    for (const m of ["metaKey", "ctrlKey", "altKey"] as const) expect(dialogKey(k("Tab", { [m]: true }), "other")).toBeNull();
   });
 });
 

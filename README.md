@@ -218,8 +218,8 @@ through **`kinas companion`**, a small part of Kinas that runs there as your use
   Crew and Factory, a notification when the first mate needs you, and answers from there. It reads a Convex store in
   the EU that holds only summaries — titles, questions, words, counts, times — never code, paths or transcripts (ADR
   0023).
-- **The Factory page** (⌘6) measures the week from what the crew recorded: tasks merged, dispatch-to-merge time, how
-  long things waited on you, how often they went red, and how much happened while you were away from the Mac.
+- **The Factory page** left the Mac app on 2026-12-09 (the app is simpler without it). The week's numbers are still
+  recorded and the phone's Factory tab still shows them; the page can return from git history.
 
 ## Appearance
 

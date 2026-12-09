@@ -19,7 +19,6 @@ registers it (PRD rule 5). A binding in code that is not listed here is a bug.
 | ⌘3 | Go to the Crew page (since 2026-09-24, the first mate) |
 | ⌘4 | Go to the Usage page |
 | ⌘5 | Go to the Inbox page (since 2026-09-25, the first mate) |
-| ⌘6 | Go to the Factory page (2026-11-17, the factory in the cloud; lands with its slice 12) |
 | ⌘S | Hide or show the sidebar (remembered across launches) |
 | ⌘, | Open the Settings page (also the gear at the foot of the sidebar) |
 | ⌘W | Hide the window (the app, readers and terminal keep running) |
@@ -63,6 +62,13 @@ to the Factory page, a default Settings can rebind, so the defaults become nine 
 rules above hold for all nine. Go to Factory follows Go to Usage in the palette and in Settings' list. Until slice 12
 lands, ⌘6 stays the terminal's. *Landed 2026-11-28 (slice 12):* ⌘6 goes to the Factory page (`go.factory`); the terminal no longer receives it.
 
+Amended 2026-12-09 (the captain simplified the app): the Factory page left the Mac app, and ⌘6 with it. `go.factory` is
+no longer an app action, so the defaults are eight again — ⌘K, ⌘1 to ⌘5, ⌘S and ⌘, — and the rules above hold for
+all eight. ⌘6 is unbound, like ⌘7: the window leaves it alone and the terminal's contract is unchanged. Go to Factory
+is gone from the palette and from Settings' list. A shortcut saved for it, at ⌘6 or any other chord, is ignored on
+load; nothing throws, and the chord is free for another action. The data behind the page is still recorded; the page
+can return from git history.
+
 ## Command palette
 
 | Key | Action |
@@ -103,7 +109,7 @@ The only ⌘ chords the app handles in the pane:
 | ⌘K | Open the palette |
 | ⌘C | Copy the selection, if there is one; otherwise nothing |
 | ⌘V | Paste (bracketed when the running program enabled bracketed paste) |
-| ⌘1 / ⌘2 / ⌘3 / ⌘4 / ⌘5 / ⌘6 | Switch pages (⌘3 since 2026-09-24; ⌘5 since 2026-09-25; ⌘6 with the factory's slice 12) |
+| ⌘1 / ⌘2 / ⌘3 / ⌘4 / ⌘5 | Switch pages (⌘3 since 2026-09-24; ⌘5 since 2026-09-25; a sixth, ⌘6, existed from 2026-11-28 to 2026-12-09 and is gone) |
 | ⌘S | Hide or show the sidebar |
 | ⌘, | Open Settings |
 | ⌘W ⌘H ⌘M ⌘Q | Standard macOS meanings, as above |

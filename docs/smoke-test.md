@@ -510,7 +510,6 @@ built; the rest are the captain's, on the real VPS and phone.
       mate; `read by the first mate` follows — `outstanding — the captain`
 - [ ] The VPS unreachable for 10 minutes notifies once, and once more when it is back — `outstanding — the captain`
 - [ ] A day of the cloud store holds no path, branch, diff or key — `outstanding — the captain (AC-6)`
-- [ ] The Factory page's figures equal a count by hand; ⌘6 opens it — `outstanding — factory`
 
 ## The crew: launch
 

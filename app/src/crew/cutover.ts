@@ -431,3 +431,90 @@ export function makePress(h: { sending: (on: boolean) => void; notice: (text: st
     }
   };
 }
+
+/** How often the open card asks the Mac again while something on it can change under the captain: the engine's reading and a task that merges. */
+export const POLL_MS = 10_000;
+
+/**
+ * Whether the open card should keep asking: the page is in view and the move is not final, and the engine is on trial or the first task or the restart
+ * check is still to come. A view not read yet is not polled (the page coming into view reads it). A trial that resumes a cut-over has nothing pending.
+ */
+export function needsPolling(view: CutoverView | null, active: boolean): boolean {
+  if (!active || view === null) return false;
+  const stage = stageOf(view);
+  if (stage === "cut-over") return false;
+  return stage === "trial" || (view.steps?.first_task ?? null) === null || (view.steps?.reboot_check ?? null) === null;
+}
+
+/**
+ * One beat of the poll: loads the view unless a press or a dialog is sending (`skip`) or a load from an earlier beat is still on its way. A load that
+ * fails frees the gate, so the next beat tries again.
+ */
+export function makePollTick(h: { load: () => Promise<void>; skip: () => boolean }): () => Promise<void> {
+  let loading = false;
+  return async () => {
+    if (loading || h.skip()) return;
+    loading = true;
+    try {
+      await h.load();
+    } finally {
+      loading = false;
+    }
+  };
+}
+
+/** The poll itself: `beat` every POLL_MS until the returned function stops it. The timers are injected, so a test holds the clock. */
+export function startPoll(beat: () => void, timers: { set: (f: () => void, ms: number) => ReturnType<typeof setInterval>; clear: (h: ReturnType<typeof setInterval>) => void } = { set: (f, ms) => setInterval(f, ms), clear: (h) => clearInterval(h) }): () => void {
+  const handle = timers.set(beat, POLL_MS);
+  return () => timers.clear(handle);
+}
+
+/** The first-task chooser lists what the Mac says qualifies, and that goes stale: the view is read again first, and the list is drawn after. */
+export async function openChooser(h: { reload: () => Promise<void>; show: (open: boolean) => void; alive: () => boolean }): Promise<void> {
+  await h.reload();
+  if (h.alive()) h.show(true);
+}
+
+/** What is on its way to the Mac from the card: a press, a dialog's confirm, the address. A beat of the poll waits while any is. */
+export interface Sending {
+  press: boolean;
+  dialog: boolean;
+  address: number;
+}
+export const pollWaits = (s: Sending): boolean => s.press || s.dialog || s.address > 0;
+
+type Timers = Parameters<typeof startPoll>[1];
+
+/**
+ * What keeps the open card's view fresh, as one object the section holds for its life: `sending` is what the card has on its way to the Mac (the
+ * section writes it), `poll(on)` starts or stops the beat (starting twice makes one interval), `stop()` ends it, and `open` is the chooser's reload-first.
+ */
+export function makeWatcher(h: { load: () => Promise<void>; timers?: Timers }) {
+  const sending: Sending = { press: false, dialog: false, address: 0 };
+  const tick = makePollTick({ load: h.load, skip: () => pollWaits(sending) });
+  let stopBeat: (() => void) | null = null;
+  const stop = () => {
+    stopBeat?.();
+    stopBeat = null;
+  };
+  return {
+    sending,
+    stop,
+    poll(on: boolean) {
+      if (!on) return stop();
+      if (stopBeat === null) stopBeat = startPoll(() => void tick(), h.timers);
+    },
+    setPress: (on: boolean) => void (sending.press = on),
+    setDialog: (on: boolean) => void (sending.dialog = on),
+    /** A call to the Mac for the engine's address: counted while it is on its way, whatever it does. */
+    async address<T>(call: () => Promise<T>): Promise<T> {
+      sending.address += 1;
+      try {
+        return await call();
+      } finally {
+        sending.address -= 1;
+      }
+    },
+    open: (show: (open: boolean) => void, alive: () => boolean) => openChooser({ reload: h.load, show, alive }),
+  };
+}

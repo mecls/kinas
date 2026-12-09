@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState, type KeyboardEventHandler, ty
 import { backupStore, finishCutover, getCutoverStatus, recordFirstTask, recordRebootCheck, saveEngineAddress, setEngine, type CutoverView } from "../api.ts";
 import {
   ADDRESS_LOCKED,
+  makeWatcher,
+  needsPolling,
   afterAddressSaved,
   addressLine,
   archiveLine,
@@ -457,16 +459,21 @@ const STOPS = "button:not([disabled])";
  * The confirmation with its keys (keymap.md, the default-model dialog's rules): Enter confirms unless it is a repeat or Cancel has the focus, Esc
  * cancels, Tab stays inside, and a second press while the call is on its way sends nothing. A refusal keeps it open and says its sentence.
  */
-export function CutoverDialog({ kind, view, onCancel, onConfirm, onDone }: { kind: DialogKind; view: CutoverView; onCancel: () => void; onConfirm: () => Promise<Outcome>; onDone: () => void }) {
+export function CutoverDialog({ kind, view, onCancel, onConfirm, onDone, onSending = () => {} }: { kind: DialogKind; view: CutoverView; onCancel: () => void; onConfirm: () => Promise<Outcome>; onDone: () => void; onSending?: (on: boolean) => void }) {
   const dialog = useRef<HTMLDivElement>(null);
   const alive = useRef(true);
-  const latest = useRef({ onConfirm, onDone });
-  latest.current = { onConfirm, onDone };
+  const latest = useRef({ onConfirm, onDone, onSending });
+  latest.current = { onConfirm, onDone, onSending };
   const [sending, setSending] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   /** One function for the life of the dialog, so its one-at-a-time gate survives a render. */
   const confirmRef = useRef<(() => Promise<void>) | null>(null);
-  confirmRef.current ??= makeConfirm({ call: () => latest.current.onConfirm(), sending: setSending, problem: setProblem, done: () => latest.current.onDone(), alive: () => alive.current });
+  confirmRef.current ??= makeConfirm({ call: () => latest.current.onConfirm(), sending: (on) => {
+      latest.current.onSending(on);
+      setSending(on);
+    },
+    problem: setProblem,
+    done: () => latest.current.onDone(), alive: () => alive.current });
   const confirm = () => confirmRef.current!();
 
   // The keys come to the dialog itself, not to a button: the Enter that pressed the opener cannot also confirm.
@@ -503,8 +510,10 @@ export function CutoverDialog({ kind, view, onCancel, onConfirm, onDone }: { kin
 }
 
 /**
- * The card in Settings, with its state: it reads the Mac's view when Settings comes into view and after every press, never on a timer. `onChanged` is
- * asked after a switch, either way, so the pages read the engine that is now the engine.
+ * The card in Settings, with its state: it reads the Mac's view when Settings comes into view, after every press, when the first-task chooser opens (its list
+ * goes stale), and every ten seconds while the page is open and something on it can change (the engine's reading, a task that merges). A beat never
+ * lands while a press, a dialog or the address is sending, and never overlaps a load. `onChanged` is asked after a switch, either way, so the pages read
+ * the engine that is now the engine.
  */
 export function CutoverSection({ active, onChanged, api = REAL }: { active: boolean; onChanged: () => void; api?: SectionApi }) {
   const [view, setView] = useState<CutoverView | null>(null);
@@ -519,6 +528,10 @@ export function CutoverSection({ active, onChanged, api = REAL }: { active: bool
   const actions = useRef(makeActions(api));
   actions.current = makeActions(api);
   const latestLoad = useRef<() => Promise<void>>(async () => {});
+  /** What is on its way to the Mac from this card, so a beat of the poll waits: a press, a dialog's confirm, the address. */
+  const watcher = useRef<ReturnType<typeof makeWatcher> | null>(null);
+  watcher.current ??= makeWatcher({ load: () => latestLoad.current() });
+  const polling = needsPolling(view, active);
 
   useEffect(() => {
     alive.current = true;
@@ -555,6 +568,17 @@ export function CutoverSection({ active, onChanged, api = REAL }: { active: bool
   const stage = view ? stageOf(view) : null;
   useEffect(() => setAsking(null), [stage]);
 
+  // A dialog that closes (or unmounts mid-send) is no longer sending.
+  useEffect(() => {
+    if (asking === null) watcher.current!.setDialog(false);
+  }, [asking]);
+
+  // The beat: while the page is open and something can change, ask again every ten seconds; stopped when the page goes away or the card unmounts.
+  useEffect(() => {
+    watcher.current!.poll(polling);
+  }, [polling]);
+  useEffect(() => () => watcher.current!.stop(), []);
+
   const close = () => {
     setAsking(null);
     const back = opener.current;
@@ -564,7 +588,11 @@ export function CutoverSection({ active, onChanged, api = REAL }: { active: bool
 
   /** A press outside a dialog: its refusal is the line under the card. One function for the life of the card, so its gate survives a render. */
   const pressRef = useRef<ReturnType<typeof makePress> | null>(null);
-  pressRef.current ??= makePress({ sending: setBusy, notice: setNotice, chooser: setChoosing, reload: () => latestLoad.current(), alive: () => alive.current });
+  pressRef.current ??= makePress({
+    sending: (on) => {
+      watcher.current!.setPress(on);
+      setBusy(on);
+    }, notice: setNotice, chooser: setChoosing, reload: () => latestLoad.current(), alive: () => alive.current });
   const press = (call: () => Promise<Outcome>) => void pressRef.current!(call);
 
   const ask = (kind: DialogKind) => (e?: HTMLElement | null) => {
@@ -597,11 +625,12 @@ export function CutoverSection({ active, onChanged, api = REAL }: { active: bool
         onBackup={() => press(() => actions.current.backup())}
         onChoosing={(open) => {
           setNotice(null);
-          setChoosing(open);
+          if (!open) setChoosing(false);
+          else void watcher.current!.open(setChoosing, () => alive.current);
         }}
         onRecord={(id) => press(() => actions.current.firstTask(id))}
         {...openers(onAsk)}
-        saveAddress={(t, l) => actions.current.saveAddress(t, l)}
+        saveAddress={(t, l) => watcher.current!.address(() => actions.current.saveAddress(t, l))}
         onAddressSaved={() => void load()}
       />
       {asking !== null && (
@@ -609,6 +638,7 @@ export function CutoverSection({ active, onChanged, api = REAL }: { active: bool
           kind={asking}
           view={view}
           onCancel={close}
+          onSending={(on) => watcher.current!.setDialog(on)}
           onConfirm={() => dialogCall(actions.current, asking)()}
           onDone={() => {
             const kind = asking;

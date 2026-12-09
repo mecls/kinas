@@ -23,7 +23,14 @@ import {
   makeActions,
   makeConfirm,
   makePress,
+  needsPolling,
+  openChooser,
   openers,
+  POLL_MS,
+  pollWaits,
+  makePollTick,
+  makeWatcher,
+  startPoll,
   NOTE_BACKUP_SCOPE,
   NO_ADDRESS_WORD,
   NOTE_RESUMES,
@@ -670,5 +677,226 @@ describe("the engine's address", () => {
     expect(await refuse("An address looks like user@host.", "bad-address").saveAddress("x", "y")).toEqual({ ok: false, text: "An address looks like user@host." });
     expect(await refuse("The engine is already in use; switch back first.", "on-trial").saveAddress("x", "y")).toEqual({ ok: false, text: "The engine is already in use; switch back first." });
     expect(await refuse(undefined, "bad-address").saveAddress("x", "y")).toEqual({ ok: false, text: "The Mac refused, and changed nothing." });
+  });
+});
+
+describe("the card keeps its view fresh while it is open", () => {
+  test("every ten seconds", () => expect(POLL_MS).toBe(10_000));
+  test("polling is for an open page that is on trial or still waiting for the first task or the restart check", () => {
+    expect(needsPolling(trial(), true)).toBe(true);
+    expect(needsPolling(finishable(), true)).toBe(true);
+    expect(needsPolling(startable(), true)).toBe(true);
+    expect(needsPolling(view(), true)).toBe(true);
+  });
+  test("not while the page is out of view", () => {
+    expect(needsPolling(trial(), false)).toBe(false);
+    expect(needsPolling(view(), false)).toBe(false);
+  });
+  test("not once the cut-over is final", () => expect(needsPolling(final(), true)).toBe(false));
+  test("a first stage with every step recorded (a trial resuming a cut-over) has nothing pending, and is not polled", () => {
+    expect(needsPolling(startable({ cut_over_at: at(10, 0), steps: { ...finishable().steps, trial: null } }), true)).toBe(false);
+  });
+  test("a cut-over that is final is not polled even if a step is missing from the view", () => expect(needsPolling(final({ steps: { ...NONE } }), true)).toBe(false));
+  test("a first stage with the first task done and the restart check still to come is polled, and so is the reverse", () => {
+    expect(needsPolling(startable({ steps: { ...startable().steps, first_task: done(9, 0) } }), true)).toBe(true);
+    expect(needsPolling(startable({ steps: { ...startable().steps, reboot_check: done(9, 2) } }), true)).toBe(true);
+  });
+  test("a view not yet read is not polled (the first load is the activation's)", () => expect(needsPolling(null, true)).toBe(false));
+
+  const ticker = (over: { skip?: () => boolean } = {}) => {
+    const log: string[] = [];
+    let release: () => void = () => {};
+    let slow = false;
+    const tick = makePollTick({
+      load: () => {
+        log.push("load");
+        if (!slow) return Promise.resolve();
+        slow = false;
+        return new Promise<void>((r) => (release = r));
+      },
+      skip: over.skip ?? (() => false),
+    });
+    return { log, tick, slowDown: () => (slow = true), release: () => release() };
+  };
+  test("a beat waits while a press, a dialog or the address is sending, and only then", () => {
+    expect(pollWaits({ press: false, dialog: false, address: 0 })).toBe(false);
+    expect(pollWaits({ press: true, dialog: false, address: 0 })).toBe(true);
+    expect(pollWaits({ press: false, dialog: true, address: 0 })).toBe(true);
+    expect(pollWaits({ press: false, dialog: false, address: 1 })).toBe(true);
+    expect(pollWaits({ press: false, dialog: false, address: 2 })).toBe(true);
+  });
+  test("a tick loads", async () => {
+    const t = ticker();
+    await t.tick();
+    expect(t.log).toEqual(["load"]);
+  });
+  test("a tick does not load while a press or a dialog is sending", async () => {
+    let sending = true;
+    const t = ticker({ skip: () => sending });
+    await t.tick();
+    expect(t.log).toEqual([]);
+    sending = false;
+    await t.tick();
+    expect(t.log).toEqual(["load"]);
+  });
+  test("loads never overlap: a tick while one is on its way does nothing, and the next one after it loads again", async () => {
+    const t = ticker();
+    t.slowDown();
+    const first = t.tick();
+    await t.tick();
+    await t.tick();
+    expect(t.log).toEqual(["load"]);
+    t.release();
+    await first;
+    await t.tick();
+    expect(t.log).toEqual(["load", "load"]);
+  });
+  test("a load that fails does not wedge the poll", async () => {
+    let n = 0;
+    const tick = makePollTick({ load: () => (n++ === 0 ? Promise.reject(new Error("x")) : Promise.resolve()), skip: () => false });
+    await tick().catch(() => {});
+    await tick();
+    expect(n).toBe(2);
+  });
+
+  const timers = () => {
+    const fns: Record<number, () => void> = {};
+    const log: string[] = [];
+    let id = 0;
+    return {
+      log,
+      fire: (i: number) => fns[i]!(),
+      api: {
+        set: (f: () => void, ms: number) => {
+          fns[++id] = f;
+          log.push(`set:${ms}`);
+          return id as unknown as ReturnType<typeof setInterval>;
+        },
+        clear: (h: ReturnType<typeof setInterval>) => void log.push(`clear:${String(h)}`),
+      },
+    };
+  };
+  test("the poll sets one interval of POLL_MS, calls the tick on each beat, and stopping it clears that interval", () => {
+    const t = timers();
+    let beats = 0;
+    const stop = startPoll(() => void beats++, t.api);
+    expect(t.log).toEqual(["set:10000"]);
+    t.fire(1);
+    t.fire(1);
+    expect(beats).toBe(2);
+    stop();
+    expect(t.log).toEqual(["set:10000", "clear:1"]);
+  });
+
+  test("opening the chooser reads the view first, and shows the list only after", async () => {
+    const log: string[] = [];
+    let release: () => void = () => {};
+    const done = openChooser({ reload: () => new Promise<void>((r) => (release = () => (log.push("loaded"), r()))), show: (o) => void log.push(`show:${o}`), alive: () => true });
+    expect(log).toEqual([]);
+    release();
+    await done;
+    expect(log).toEqual(["loaded", "show:true"]);
+  });
+  test("a chooser whose page is gone before the view came back is not shown", async () => {
+    const log: string[] = [];
+    await openChooser({ reload: async () => {}, show: (o) => void log.push(`show:${o}`), alive: () => false });
+    expect(log).toEqual([]);
+  });
+});
+
+describe("the watcher the card holds", () => {
+  const clock = () => {
+    const beats: Array<() => void> = [];
+    const log: string[] = [];
+    return {
+      log,
+      beat: (i = 0) => beats[i]!(),
+      timers: {
+        set: (f: () => void) => {
+          beats.push(f);
+          log.push("set");
+          return beats.length as unknown as ReturnType<typeof setInterval>;
+        },
+        clear: (h: ReturnType<typeof setInterval>) => void log.push(`clear:${String(h)}`),
+      },
+    };
+  };
+  test("polling on starts one beat, and on again does not start a second", async () => {
+    const c = clock();
+    const loads: string[] = [];
+    const w = makeWatcher({ load: async () => void loads.push("load"), timers: c.timers });
+    w.poll(true);
+    w.poll(true);
+    expect(c.log).toEqual(["set"]);
+    c.beat();
+    await Promise.resolve();
+    expect(loads).toEqual(["load"]);
+  });
+  test("polling off, or stop, clears the beat once, and polling on after starts a new one", () => {
+    const c = clock();
+    const w = makeWatcher({ load: async () => {}, timers: c.timers });
+    w.poll(true);
+    w.poll(false);
+    w.poll(false);
+    w.stop();
+    expect(c.log).toEqual(["set", "clear:1"]);
+    w.poll(true);
+    expect(c.log).toEqual(["set", "clear:1", "set"]);
+    w.stop();
+    expect(c.log).toEqual(["set", "clear:1", "set", "clear:2"]);
+  });
+  test("a beat does nothing while a press, the dialog or the address is sending", async () => {
+    const c = clock();
+    let loads = 0;
+    const w = makeWatcher({ load: async () => void loads++, timers: c.timers });
+    w.poll(true);
+    for (const k of ["press", "dialog"] as const) {
+      w.sending[k] = true;
+      c.beat();
+      await Promise.resolve();
+      w.sending[k] = false;
+    }
+    w.sending.address = 1;
+    c.beat();
+    await Promise.resolve();
+    w.sending.address = 0;
+    expect(loads).toBe(0);
+    c.beat();
+    await Promise.resolve();
+    expect(loads).toBe(1);
+  });
+  test("polling off stops the beat on its own", () => {
+    const c = clock();
+    const w = makeWatcher({ load: async () => {}, timers: c.timers });
+    w.poll(true);
+    w.poll(false);
+    expect(c.log).toEqual(["set", "clear:1"]);
+  });
+  test("an address call is counted while it is on its way, and not after, whether it answers or throws", async () => {
+    const w = makeWatcher({ load: async () => {} });
+    let release: (v: string) => void = () => {};
+    const call = w.address(() => new Promise<string>((r) => (release = r)));
+    expect(w.sending.address).toBe(1);
+    expect(pollWaits(w.sending)).toBe(true);
+    release("ok");
+    expect(await call).toBe("ok");
+    expect(w.sending.address).toBe(0);
+    await w.address(() => Promise.reject(new Error("no"))).catch(() => {});
+    expect(w.sending.address).toBe(0);
+  });
+  test("the press and the dialog are set and cleared", () => {
+    const w = makeWatcher({ load: async () => {} });
+    w.setPress(true);
+    w.setDialog(true);
+    expect(w.sending).toEqual({ press: true, dialog: true, address: 0 });
+    w.setPress(false);
+    w.setDialog(false);
+    expect(pollWaits(w.sending)).toBe(false);
+  });
+  test("the chooser reads the view before it shows", async () => {
+    const log: string[] = [];
+    const w = makeWatcher({ load: async () => void log.push("load") });
+    await w.open((o) => void log.push(`show:${o}`), () => true);
+    expect(log).toEqual(["load", "show:true"]);
   });
 });

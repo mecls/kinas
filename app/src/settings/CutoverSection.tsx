@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEventHandler, type Ref } from "react";
-import { backupStore, finishCutover, getCutoverStatus, recordFirstTask, recordRebootCheck, setEngine, type CutoverView } from "../api.ts";
+import { backupStore, finishCutover, getCutoverStatus, recordFirstTask, recordRebootCheck, saveEngineAddress, setEngine, type CutoverView } from "../api.ts";
 import {
+  ADDRESS_LOCKED,
+  afterAddressSaved,
+  addressLine,
   archiveLine,
+  canChangeAddress,
+  submitAddress,
   candidateRows,
   changesTheEngine,
   conditionRows,
@@ -31,7 +36,7 @@ import {
 } from "../crew/cutover.ts";
 import { dialogKey } from "../crew/engineSettings.ts";
 import { tabTarget } from "../crew/newTask.ts";
-import { Button, Card, Dot, Table } from "../ui/index.ts";
+import { Button, Card, Dot, Input, Table } from "../ui/index.ts";
 import { Block, Row } from "./Row.tsx";
 
 // Settings → Cut-over (PRD §3.6; DESIGN.md 1.15, slice 11; build spec §26 D3; mockup settings-engine.html): the four conditions with a button for each
@@ -52,7 +57,7 @@ const dateWords = (ms: number) => new Date(ms).toLocaleString("en-GB", { day: "n
 export interface SectionApi extends CutoverApi {
   getCutoverStatus: () => Promise<CutoverView>;
 }
-const REAL: SectionApi = { getCutoverStatus, backupStore, recordFirstTask, recordRebootCheck, setEngine, finishCutover };
+const REAL: SectionApi = { getCutoverStatus, backupStore, recordFirstTask, recordRebootCheck, setEngine, finishCutover, saveEngineAddress };
 
 export type { DialogKind };
 
@@ -70,6 +75,8 @@ export function CutoverCard({
   onTrial,
   onFinish,
   onSwitchBack,
+  saveAddress = async () => ({ ok: false, text: "" }),
+  onAddressSaved = () => {},
 }: {
   view: CutoverView;
   when: (ms: number) => string;
@@ -83,6 +90,10 @@ export function CutoverCard({
   onTrial: () => void;
   onFinish: () => void;
   onSwitchBack: () => void;
+  /** Save the engine's address: the Mac's answer as a success or its sentence. */
+  saveAddress?: (target: string, label: string) => Promise<Outcome>;
+  /** The address was saved: the Mac's view is read again. */
+  onAddressSaved?: () => void;
 }) {
   const stage = stageOf(view);
   const trialBtn = trialState(view);
@@ -121,6 +132,7 @@ export function CutoverCard({
                   </Button>
                 )}
               </div>
+              {r.id === "address" && <AddressField view={view} busy={busy} save={saveAddress} onSaved={onAddressSaved} />}
               {r.names.length > 0 && <p className="settings-help cutover-names">{r.names.join(", ")}</p>}
               {r.note && <p className="settings-help cutover-note">{r.note}</p>}
               {r.id === "first-task" && choosing && r.enabled && (
@@ -233,6 +245,142 @@ export function CutoverCard({
         </Row>
       </Card>
     </Block>
+  );
+}
+
+/**
+ * The engine's address, under its condition (DESIGN.md 1.15, slice 11): saved, it is the label, the target and a Change… that is off outside the first
+ * stage; not saved, or changing, two inputs and Save. The Mac validates: its sentence is shown under the inputs and nothing is cleared. Enter saves.
+ */
+export function AddressField({ view, busy, save, onSaved }: { view: CutoverView; busy: boolean; save: (target: string, label: string) => Promise<Outcome>; onSaved: () => void }) {
+  const saved = addressLine(view);
+  const [editing, setEditing] = useState(false);
+  const [target, setTarget] = useState("");
+  const [label, setLabel] = useState("");
+  const [sending, setSending] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const alive = useRef(true);
+  const latest = useRef({ target, label, save, onSaved });
+  latest.current = { target, label, save, onSaved };
+  const send = useRef<(() => Promise<void>) | null>(null);
+  send.current ??= makeConfirm({
+    call: () => {
+      const draft = submitAddress(latest.current.target, latest.current.label);
+      return draft ? latest.current.save(draft.target, draft.label) : Promise.resolve<Outcome>({ ok: false, text: "Fill in both the address and the label." });
+    },
+    sending: setSending,
+    problem: setProblem,
+    done: () => afterAddressSaved({ close: () => setEditing(false), reload: () => latest.current.onSaved() }),
+    alive: () => alive.current,
+  });
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
+
+  return (
+    <AddressFieldView
+      view={view}
+      busy={busy}
+      editing={editing}
+      target={target}
+      label={label}
+      sending={sending}
+      problem={problem}
+      onTarget={setTarget}
+      onLabel={setLabel}
+      onSave={() => void send.current!()}
+      onChange={() => {
+        setTarget(view.engine_address?.target ?? "");
+        setLabel(view.engine_address?.label ?? "");
+        setProblem(null);
+        setEditing(true);
+      }}
+      onCancel={() => {
+        setEditing(false);
+        setProblem(null);
+      }}
+    />
+  );
+}
+
+/** The address field as drawn, from its state: what the stateful field holds is passed in, so a test can set any of it. */
+export function AddressFieldView({
+  view,
+  busy,
+  editing,
+  target,
+  label,
+  sending,
+  problem,
+  onTarget,
+  onLabel,
+  onSave,
+  onChange,
+  onCancel,
+}: {
+  view: CutoverView;
+  busy: boolean;
+  editing: boolean;
+  target: string;
+  label: string;
+  sending: boolean;
+  problem: string | null;
+  onTarget: (v: string) => void;
+  onLabel: (v: string) => void;
+  onSave: () => void;
+  onChange: () => void;
+  onCancel: () => void;
+}) {
+  const saved = addressLine(view);
+  const change = canChangeAddress(view);
+  if (saved !== null && !editing) {
+    return (
+      <div className="cutover-address" data-testid="cutover-address" data-saved="true">
+        <span className="cutover-address-label">{saved.label}</span>
+        <span className="ui-ink2 ui-mono" data-testid="cutover-address-saved-target">
+          {saved.target}
+        </span>
+        <Button kind="text" data-testid="cutover-address-change" disabled={busy || !change} onClick={onChange}>
+          Change…
+        </Button>
+        {!change && (
+          <p className="settings-help cutover-address-locked" data-testid="cutover-address-locked">
+            {ADDRESS_LOCKED}
+          </p>
+        )}
+      </div>
+    );
+  }
+  const ready = submitAddress(target, label) !== null;
+  return (
+    <form
+      className="cutover-address"
+      data-testid="cutover-address"
+      data-saved="false"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (ready && !busy && !sending) onSave();
+      }}
+    >
+      <Input aria-label="Engine's address" placeholder="user@host or ssh alias" spellCheck={false} autoCapitalize="none" autoCorrect="off" value={target} data-testid="cutover-address-target" onChange={(e) => onTarget(e.currentTarget.value)} />
+      <Input aria-label="Label" placeholder="lowercase letters, digits, dashes" spellCheck={false} autoCapitalize="none" autoCorrect="off" value={label} data-testid="cutover-address-label" onChange={(e) => onLabel(e.currentTarget.value)} />
+      <Button type="submit" data-testid="cutover-address-save" disabled={busy || sending || !ready}>
+        {sending ? "Saving…" : "Save"}
+      </Button>
+      {saved !== null && (
+        <Button kind="text" data-testid="cutover-address-cancel" onClick={onCancel}>
+          Cancel
+        </Button>
+      )}
+      {problem && (
+        <p className="problem cutover-address-problem" data-testid="cutover-address-problem" role="alert">
+          {problem}
+        </p>
+      )}
+    </form>
   );
 }
 
@@ -453,6 +601,8 @@ export function CutoverSection({ active, onChanged, api = REAL }: { active: bool
         }}
         onRecord={(id) => press(() => actions.current.firstTask(id))}
         {...openers(onAsk)}
+        saveAddress={(t, l) => actions.current.saveAddress(t, l)}
+        onAddressSaved={() => void load()}
       />
       {asking !== null && (
         <CutoverDialog

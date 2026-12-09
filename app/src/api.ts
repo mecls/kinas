@@ -3,7 +3,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { allowlistArgs, answerEngineArgs, denyEngineArgs, escalateEngineArgs, factoryArgs, recordFirstTaskArgs, retryEngineArgs, setDefaultModelArgs, setEngineArgs, submitArgs } from "./crew/doorArgs.ts";
+import { allowlistArgs, answerEngineArgs, denyEngineArgs, escalateEngineArgs, factoryArgs, recordFirstTaskArgs, retryEngineArgs, saveEngineAddressArgs, setDefaultModelArgs, setEngineArgs, submitArgs } from "./crew/doorArgs.ts";
 
 export type ReadingState = "fresh" | "stale" | "dead" | "reset";
 export type Subscription = "claude-plan" | "ollama-cloud";
@@ -1138,6 +1138,13 @@ export interface CutoverView {
   can_finish: CutoverVerdict;
   can_switch_back: boolean;
   restart_check_note: string;
+  /** The engine's address as the Mac holds it (a target for ssh and a short label), or null when none is saved. Absent in a reading from before it existed. */
+  engine_address?: EngineAddress | null;
+}
+/** Where the engine's machine is reached: `user@host` or an ssh alias, and the label the Mac shows it by (lowercase letters, digits, dashes). */
+export interface EngineAddress {
+  target: string;
+  label: string;
 }
 export const getCutoverStatus = () => invoke<CutoverView>("crew_cutover_status");
 /** Take the Mac's store backup and verify it (build spec §26 D2). A refusal is a CutoverResult; the copy is never deleted. */
@@ -1148,5 +1155,7 @@ export const recordFirstTask = (taskId: string) => invoke<CutoverResult>("crew_r
 export const recordRebootCheck = () => invoke<CutoverResult>("crew_record_reboot_check");
 /** Make the cut-over final (`crew_finish_cutover`; build spec §26, rule 14): the Mac refuses it without the first real task, the restart check and a fresh reading that says the engine is up. */
 export const finishCutover = () => invoke<CutoverResult>("crew_finish_cutover");
+/** Save the engine's address (`crew_save_engine_address`): the Mac validates it and refuses with `bad-address` and the validator's own sentence, or `on-trial` once the engine is Hermes. */
+export const saveEngineAddress = (target: string, label: string) => invoke<CutoverResult>("crew_save_engine_address", saveEngineAddressArgs(target, label));
 /** The switch: to Hermes starts the trial, back to the first mate ends it, at either stage (build spec §26 D2). A refusal is a CutoverResult with its sentence; nothing is deleted either way. */
 export const setEngine = (to: "hermes" | "firstmate") => invoke<CutoverResult>("crew_set_engine", setEngineArgs(to));

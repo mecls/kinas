@@ -70,11 +70,40 @@ export const UNREACHABLE_WORD = "engine-unreachable";
 /** The one reason `can_switch` (and `can_finish`, once recorded) carries when there is nothing to do: it is not a refusal, and nothing draws it as one. */
 export const ALREADY_WORD = "already";
 
-/** Is the engine's address saved, from the trial's verdict: only a refusal with one of the address words says it is not, and only before the trial. */
+/**
+ * Is the engine's address saved: the Mac's own `engine_address` says so (a target and a label, or none). A reading from before that field existed
+ * falls back on the trial's refusal: only the `no-address` word says it is not, and only in the first stage.
+ */
 export function addressSaved(view: CutoverView): boolean {
+  if (view.engine_address !== undefined) return view.engine_address !== null;
   if (stageOf(view) !== "firstmate") return true;
   const v = view.can_switch;
   return v?.ok === true || v?.reason !== NO_ADDRESS_WORD;
+}
+
+/** The saved address as the field shows it: its label and its target; a part the Mac left empty is the word unknown. None saved is null. */
+export function addressLine(view: CutoverView): { label: string; target: string } | null {
+  const a = view.engine_address;
+  if (a === undefined || a === null) return null;
+  const part = (v: unknown) => (typeof v === "string" && v.trim() !== "" ? v.trim() : UNKNOWN);
+  return { label: part(a.label), target: part(a.target) };
+}
+
+/** The address can be changed only in the first stage: the trial and the cut-over run on it. */
+export const canChangeAddress = (view: CutoverView): boolean => stageOf(view) === "firstmate";
+export const ADDRESS_LOCKED = "Switch back to the first mate to change it.";
+
+/** What follows a saved address: the field closes, and the Mac's view is read again. */
+export function afterAddressSaved(h: { close: () => void; reload: () => void }): void {
+  h.close();
+  h.reload();
+}
+
+/** What Save sends: both parts, trimmed; nothing while either is empty. The Mac validates the rest and says why in its own sentence. */
+export function submitAddress(target: string, label: string): { target: string; label: string } | null {
+  const t = target.trim();
+  const l = label.trim();
+  return t === "" || l === "" ? null : { target: t, label: l };
 }
 
 /** How the captain's approval of the first task is known, as the Mac records it in the step's detail; each said quietly under the step. */
@@ -123,9 +152,7 @@ export function conditionRows(view: CutoverView, when: (ms: number) => string): 
   const reboot = steps.reboot_check ?? null;
   const added = backup ? driftRows(view) : 0;
   const open = count(view.old_open?.count);
-  const trialRefusal = view.can_switch;
   const saved = addressSaved(view);
-  const addressWhy = typeof trialRefusal?.why === "string" ? oneLine(trialRefusal.why) : "";
   const finishRefusal = view.can_finish;
   // The Mac checks the engine's reading last, after the first task and the restart check: only a finish that can, or one refused for the reading, says anything of it.
   const reachable = stage === "cut-over" || (stage === "trial" && finishRefusal?.ok === true);
@@ -153,7 +180,7 @@ export function conditionRows(view: CutoverView, when: (ms: number) => string): 
       label: "The engine's address is saved",
       done: saved,
       when: null,
-      note: saved ? null : addressWhy !== "" ? addressWhy : "Save the engine's address first.",
+      note: null,
       names: [],
       action: null,
       enabled: false,
@@ -316,6 +343,7 @@ export interface CutoverApi {
   recordRebootCheck: () => Promise<CutoverResult>;
   setEngine: (to: "hermes" | "firstmate") => Promise<CutoverResult>;
   finishCutover: () => Promise<CutoverResult>;
+  saveEngineAddress: (target: string, label: string) => Promise<CutoverResult>;
 }
 
 /** Each step as a call that never throws: a refusal or a failure comes back as the sentence the card shows. */
@@ -333,6 +361,7 @@ export function makeActions(api: CutoverApi) {
     reboot: () => run(() => api.recordRebootCheck()),
     switchTo: (to: "hermes" | "firstmate") => run(() => api.setEngine(to)),
     finish: () => run(() => api.finishCutover()),
+    saveAddress: (target: string, label: string) => run(() => api.saveEngineAddress(target, label)),
   };
 }
 

@@ -538,3 +538,19 @@
   line-height: var(--lh-sm);
   font-weight: 500;
 }
+.cutover-address {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+.cutover-address .ui-input {
+  flex: 1 1 var(--panel-w);
+  min-width: 0;
+}
+.cutover-address-problem,
+.cutover-address-locked {
+  flex-basis: 100%;
+  margin: 0;
+}

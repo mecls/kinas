@@ -19,3 +19,5 @@ export const factoryArgs = (to: number) => ({ to });
 export const recordFirstTaskArgs = (taskId: string) => ({ taskId });
 /** `crew_set_engine`: `hermes` starts the trial, `firstmate` goes back (slice 11). The dialog is the confirmation; no command takes a `confirm`. */
 export const setEngineArgs = (to: "hermes" | "firstmate") => ({ to });
+/** `crew_save_engine_address`: where the engine's machine is reached and the short name the Mac shows it by (slice 11). */
+export const saveEngineAddressArgs = (target: string, label: string) => ({ target, label });

@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { CutoverView } from "../api.ts";
-import { CutoverCard, CutoverDialog, CutoverDialogView } from "./CutoverSection.tsx";
+import { AddressField, AddressFieldView, CutoverCard, CutoverDialog, CutoverDialogView } from "./CutoverSection.tsx";
 
 // Settings → Cut-over, drawn to markup (DESIGN.md 1.15, slice 11; build spec §26 D3; mockup settings-engine.html): the four conditions with their
 // buttons, the switch with its reason, the dialogs' words, the archive line and its table. The decisions are crew/cutover.test.ts's; this is that
@@ -13,6 +13,7 @@ const time = (ms: number) => new Date(ms).toISOString().slice(11, 16);
 const step = (h: number, m: number, ref: string | null = null) => ({ at: at(h, m), ref, detail: null });
 const NONE = { backup: null, trial: null, first_task: null, reboot_check: null, cut_over: null };
 
+const ADDRESS = { target: "engine@203.0.113.25", label: "lab" };
 const view = (over: Partial<CutoverView> = {}): CutoverView => ({
   engine: "firstmate",
   stage: "firstmate",
@@ -329,6 +330,105 @@ describe("a trial after a cut-over", () => {
     expect(m).not.toContain("cutover-finish");
   });
   test("an ordinary first stage has no such note", () => expect(card(startable())).not.toContain("cutover-resumes"));
+});
+
+describe("the engine's address field", () => {
+  const field = (v: CutoverView, busy = false) => renderToStaticMarkup(createElement(AddressField, { view: v, busy, save: async () => ({ ok: true, kind: "done" }), onSaved: noop }));
+  test("not saved: two labelled inputs and Save, off while they are empty, and no Change", () => {
+    const m = card(view({ engine_address: null }));
+    expect(m).toContain('data-testid="cutover-address"');
+    expect(m).toContain('data-saved="false"');
+    expect(m).toContain('data-testid="cutover-address-target"');
+    expect(m).toContain('data-testid="cutover-address-label"');
+    expect(m).toContain('placeholder="user@host or ssh alias"');
+    expect(m).toContain('placeholder="lowercase letters, digits, dashes"');
+    expect(m).toContain('aria-label="Engine&#x27;s address"');
+    expect(m).toContain('aria-label="Label"');
+    expect(m).toContain('data-testid="cutover-address-save"');
+    expect(disabled(m, "cutover-address-save")).toBe(true);
+    expect(m).toContain('type="submit"');
+    expect(m).not.toContain("cutover-address-change");
+    expect(m).not.toContain("cutover-address-cancel");
+    expect(m).toContain('data-testid="cutover-step-address" data-done="false"');
+  });
+  test("saved, in the first stage: its label, its target, and a Change… that works", () => {
+    const m = card(view({ engine_address: ADDRESS, can_switch: { ok: true } }));
+    expect(m).toContain('data-saved="true"');
+    expect(m).toContain(">lab<");
+    expect(m).toContain(">engine@203.0.113.25<");
+    expect(m).toContain('data-testid="cutover-address-change"');
+    expect(disabled(m, "cutover-address-change")).toBe(false);
+    expect(m).not.toContain("cutover-address-locked");
+    expect(m).not.toContain("cutover-address-target");
+    expect(m).toContain('data-testid="cutover-step-address" data-done="true"');
+  });
+  test("saved, on trial or after: Change… is off and says how to change it", () => {
+    for (const v of [trial({ engine_address: ADDRESS }), final({ engine_address: ADDRESS })]) {
+      const m = v.stage === "cut-over" ? field(v) : card(v);
+      expect(disabled(m, "cutover-address-change")).toBe(true);
+      expect(m).toContain('data-testid="cutover-address-locked"');
+      expect(m).toContain("Switch back to the first mate to change it.");
+    }
+  });
+  test("while another call is on its way Change… is off", () => expect(disabled(card(view({ engine_address: ADDRESS }), { busy: true }), "cutover-address-change")).toBe(true));
+  test("the field alone, saved: no input", () => expect(field(view({ engine_address: ADDRESS }))).not.toContain("<input"));
+  test("a view with no address reported draws the form, and the Save is off while busy", () => {
+    expect(field(view())).toContain("cutover-address-save");
+    expect(disabled(field(view({ engine_address: null }), true), "cutover-address-save")).toBe(true);
+  });
+  test("nothing of a refusal before one", () => expect(field(view({ engine_address: null }))).not.toContain("cutover-address-problem"));
+  const base = { view: view({ engine_address: null }), busy: false, editing: false, target: "", label: "", sending: false, problem: null as string | null, onTarget: noop, onLabel: noop, onSave: noop, onChange: noop, onCancel: noop };
+  const fv = (o: Partial<typeof base> = {}) => AddressFieldView({ ...base, ...o } as never);
+  const mark = (o: Partial<typeof base> = {}) => renderToStaticMarkup(createElement(AddressFieldView, { ...base, ...o }));
+  test("the validator's sentence is shown under the inputs, as an alert, and the typed words stay", () => {
+    const m = mark({ target: "nonsense", label: "Lab", problem: "An address looks like user@host." });
+    expect(m).toContain('data-testid="cutover-address-problem"');
+    expect(m).toContain("An address looks like user@host.");
+    expect(m).toContain('role="alert"');
+    expect(m).toContain('value="nonsense"');
+    expect(m).toContain('value="Lab"');
+  });
+  test("Enter (the form's submit) saves once both are filled, and does nothing while either is empty, busy or sending", () => {
+    const hits: string[] = [];
+    const submit = (o: Partial<typeof base>) => {
+      const form = byId(fv({ onSave: () => void hits.push("save"), ...o }), "cutover-address")[0]!;
+      (form.props!.onSubmit as (e: { preventDefault: () => void }) => void)({ preventDefault: () => void hits.push("prevent") });
+    };
+    submit({ target: "engine@203.0.113.25", label: "lab" });
+    expect(hits).toEqual(["prevent", "save"]);
+    hits.length = 0;
+    submit({ target: "engine@203.0.113.25", label: "" });
+    submit({ target: "", label: "lab" });
+    submit({ target: "engine@203.0.113.25", label: "lab", busy: true });
+    submit({ target: "engine@203.0.113.25", label: "lab", sending: true });
+    expect(hits.filter((h) => h === "save")).toEqual([]);
+  });
+  test("Save is on when both are filled, and says Saving… while it is on its way", () => {
+    expect(disabled(mark({ target: "engine@203.0.113.25", label: "lab" }), "cutover-address-save")).toBe(false);
+    expect(disabled(mark({ target: "engine@203.0.113.25", label: " " }), "cutover-address-save")).toBe(true);
+    const m = mark({ target: "engine@203.0.113.25", label: "lab", sending: true });
+    expect(disabled(m, "cutover-address-save")).toBe(true);
+    expect(m).toContain("Saving…");
+  });
+  test("each input hands its own text to its own handler", () => {
+    const got: string[] = [];
+    const t = fv({ onTarget: (v: string) => void got.push(`t:${v}`), onLabel: (v: string) => void got.push(`l:${v}`) });
+    (byId(t, "cutover-address-target")[0]!.props!.onChange as (e: unknown) => void)({ currentTarget: { value: "engine@203.0.113.25" } });
+    (byId(t, "cutover-address-label")[0]!.props!.onChange as (e: unknown) => void)({ currentTarget: { value: "lab" } });
+    expect(got).toEqual(["t:engine@203.0.113.25", "l:lab"]);
+  });
+  test("Change… opens the form with Cancel, filled by what the field holds; Cancel closes it", () => {
+    const calls: string[] = [];
+    const saved = { ...base, view: view({ engine_address: ADDRESS }) };
+    (byId(AddressFieldView({ ...saved, onChange: () => void calls.push("change") } as never), "cutover-address-change")[0]!.props!.onClick as () => void)();
+    const editing = mark({ ...saved, editing: true, target: "engine@203.0.113.25", label: "lab" });
+    expect(editing).toContain('value="engine@203.0.113.25"');
+    expect(editing).toContain('data-testid="cutover-address-cancel"');
+    (byId(AddressFieldView({ ...saved, editing: true, onCancel: () => void calls.push("cancel") } as never), "cutover-address-cancel")[0]!.props!.onClick as () => void)();
+    expect(calls).toEqual(["change", "cancel"]);
+  });
+  test("a first save has no Cancel (nothing to go back to)", () => expect(mark({ editing: true })).not.toContain("cutover-address-cancel"));
+  test("the inputs hold nothing the page invented", () => expect(field(view({ engine_address: null }))).not.toMatch(/value="[^"]+"/));
 });
 
 describe("switched back", () => {

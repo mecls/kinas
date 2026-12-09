@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { allowlistArgs, answerEngineArgs, denyEngineArgs, escalateEngineArgs, factoryArgs, recordFirstTaskArgs, retryEngineArgs, setDefaultModelArgs, setEngineArgs, submitArgs } from "./doorArgs.ts";
+import { allowlistArgs, answerEngineArgs, denyEngineArgs, escalateEngineArgs, factoryArgs, recordFirstTaskArgs, retryEngineArgs, saveEngineAddressArgs, setDefaultModelArgs, setEngineArgs, submitArgs } from "./doorArgs.ts";
 
 // Tauri v2 turns a Rust command's snake_case arguments into camelCase on the JavaScript side: a wrong key is dropped and the call fails at
 // run time, which nothing else would catch. So the argument objects are pure and their keys are held here.
@@ -41,5 +41,9 @@ describe("the doors' argument keys", () => {
   test("crew_set_engine takes to; no cut-over command takes a confirm", () => {
     expect(setEngineArgs("hermes")).toEqual({ to: "hermes" });
     expect(setEngineArgs("firstmate")).toEqual({ to: "firstmate" });
+  });
+  test("crew_save_engine_address takes target and label", () => {
+    expect(saveEngineAddressArgs("engine@203.0.113.25", "lab")).toEqual({ target: "engine@203.0.113.25", label: "lab" });
+    expect(Object.keys(saveEngineAddressArgs("a", "b")).sort()).toEqual(["label", "target"]);
   });
 });

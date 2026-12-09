@@ -3,7 +3,12 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { CutoverResult, CutoverView } from "../api.ts";
 import {
+  ADDRESS_LOCKED,
+  afterAddressSaved,
+  addressLine,
   addressSaved,
+  canChangeAddress,
+  submitAddress,
   APPROVAL_NOTES,
   approvalNote,
   archiveLine,
@@ -45,6 +50,7 @@ const time = (ms: number) => new Date(ms).toISOString().slice(11, 16);
 const done = (h: number, m: number, ref: string | null = null) => ({ at: at(h, m), ref, detail: null });
 const NONE = { backup: null, trial: null, first_task: null, reboot_check: null, cut_over: null };
 
+const ADDRESS = { target: "engine@203.0.113.25", label: "lab" };
 const view = (over: Partial<CutoverView> = {}): CutoverView => ({
   engine: "firstmate",
   stage: "firstmate",
@@ -134,11 +140,10 @@ describe("the conditions, in two groups", () => {
     expect(byId(finishable(), "reboot").note).toBeNull();
     expect(byId(trial({ restart_check_note: "  " }), "reboot").note).toBeNull();
   });
-  test("the engine's address: saved unless the trial's refusal says it is not, and then in the Mac's own sentence", () => {
+  test("the engine's address: saved unless the trial's refusal says it is not; the field, not a note, is where it is set", () => {
     expect(byId(startable(), "address")).toMatchObject({ done: true, note: null });
     const missing = view({ can_switch: { ok: false, reason: "no-address", why: "No engine address is saved yet." } });
-    expect(byId(missing, "address")).toMatchObject({ done: false, note: "No engine address is saved yet." });
-    expect(byId(view({ can_switch: { ok: false, reason: "no-address" } }), "address").note).toBe("Save the engine's address first.");
+    expect(byId(missing, "address")).toMatchObject({ done: false, note: null });
     expect(byId(view({ can_switch: { ok: false, reason: "no-backup", why: "x" } }), "address").done).toBe(true);
   });
   test("on trial or after, the address is saved whatever the refusal says", () => expect(byId(trial({ can_switch: { ok: false, reason: "no-address" } }), "address").done).toBe(true));
@@ -344,6 +349,7 @@ describe("the actions call the Mac's commands", () => {
       recordRebootCheck: async () => (calls.push("reboot"), result),
       setEngine: async (to) => (calls.push(`engine:${to}`), result),
       finishCutover: async () => (calls.push("finish"), result),
+      saveEngineAddress: async (t, l) => (calls.push(`address:${t}:${l}`), result),
     };
     return { calls, actions: makeActions(api) };
   };
@@ -372,6 +378,7 @@ describe("the actions call the Mac's commands", () => {
       recordRebootCheck: async () => ({ outcome: "done" }),
       setEngine: async () => ({ outcome: "done" }),
       finishCutover: async () => ({ outcome: "done" }),
+      saveEngineAddress: async () => ({ outcome: "done" }),
     });
     expect(await actions.backup()).toEqual({ ok: false, text: "The backup folder could not be made." });
   });
@@ -386,6 +393,7 @@ describe("which command a dialog sends, and what follows", () => {
       recordRebootCheck: async () => (calls.push("reboot"), { outcome: "done" }),
       setEngine: async (to) => (calls.push(`engine:${to}`), { outcome: "done" }),
       finishCutover: async () => (calls.push("finish"), { outcome: "done" }),
+      saveEngineAddress: async () => ({ outcome: "done" }),
     };
     return { calls, actions: makeActions(api) };
   };
@@ -571,6 +579,7 @@ describe("a malformed request is a rejected promise, and the card shows a generi
       recordRebootCheck: async () => ({ outcome: "done" }),
       setEngine: async () => ({ outcome: "done" }),
       finishCutover: async () => ({ outcome: "done" }),
+      saveEngineAddress: async () => ({ outcome: "done" }),
     });
     expect(await actions.firstTask("not a task")).toEqual({ ok: false, text: "Kinas could not use that request, so it changed nothing." });
   });
@@ -581,6 +590,7 @@ describe("a malformed request is a rejected promise, and the card shows a generi
       recordRebootCheck: async () => Promise.reject(42),
       setEngine: async () => Promise.reject(new Error("The store is busy.")),
       finishCutover: async () => ({ outcome: "done" }),
+      saveEngineAddress: async () => ({ outcome: "done" }),
     });
     expect(await actions.backup()).toEqual({ ok: false, text: "Could not reach the Mac's store. Nothing was changed." });
     expect(await actions.firstTask("t")).toEqual({ ok: false, text: "Could not reach the Mac's store. Nothing was changed." });
@@ -596,5 +606,69 @@ describe("the Factory page reads the guarded twin", () => {
   test("getFactory calls crew_factory_data", () => expect(api).toMatch(/getFactory = \(to: number\) => invoke<[^>]*>[^(]*\("crew_factory_data", \{ to \}\)/));
   test("no source file of the app invokes the unguarded factory_data", () => {
     for (const f of files(root)) expect(readFileSync(f, "utf8"), f).not.toMatch(/invoke[^;\n]*\(\s*"factory_data"/);
+  });
+});
+
+describe("the engine's address", () => {
+  test("the Mac's address decides the condition: saved when it reports one, not when it reports none", () => {
+    expect(addressSaved(view({ engine_address: ADDRESS }))).toBe(true);
+    expect(addressSaved(view({ engine_address: null }))).toBe(false);
+    expect(byId(view({ engine_address: null, can_switch: { ok: true } }), "address").done).toBe(false);
+    expect(byId(view({ engine_address: ADDRESS, can_switch: { ok: false, reason: "no-address", why: "x" } }), "address").done).toBe(true);
+  });
+  test("a view from before the address was reported falls back to the trial's own verdict", () => {
+    expect(addressSaved(view({ can_switch: { ok: false, reason: "no-address", why: "x" } }))).toBe(false);
+    expect(addressSaved(view({ can_switch: { ok: true } }))).toBe(true);
+  });
+  test("with an address on trial or after, it is saved", () => expect(addressSaved(trial({ engine_address: ADDRESS }))).toBe(true));
+  test("saved, it is its label and its target; none is null", () => {
+    expect(addressLine(view({ engine_address: ADDRESS }))).toEqual({ label: "lab", target: "engine@203.0.113.25" });
+    expect(addressLine(view({ engine_address: null }))).toBeNull();
+    expect(addressLine(view())).toBeNull();
+    expect(addressLine(view({ engine_address: { target: "", label: "" } as never }))).toEqual({ label: "unknown", target: "unknown" });
+  });
+  test("it can be changed only in the first stage", () => {
+    expect(canChangeAddress(view())).toBe(true);
+    expect(canChangeAddress(startable({ stage: "firstmate", cut_over_at: at(10, 0) }))).toBe(true);
+    expect(canChangeAddress(trial())).toBe(false);
+    expect(canChangeAddress(final())).toBe(false);
+    expect(ADDRESS_LOCKED).toBe("Switch back to the first mate to change it.");
+  });
+  test("what Save sends: both trimmed, and nothing while either is empty", () => {
+    expect(submitAddress("  engine@203.0.113.25 ", " lab ")).toEqual({ target: "engine@203.0.113.25", label: "lab" });
+    expect(submitAddress("", "lab")).toBeNull();
+    expect(submitAddress("engine@203.0.113.25", "  ")).toBeNull();
+    expect(submitAddress("", "")).toBeNull();
+  });
+  test("a saved address closes the field and reads the Mac's view again", () => {
+    const log: string[] = [];
+    afterAddressSaved({ close: () => void log.push("close"), reload: () => void log.push("reload") });
+    expect(log).toEqual(["close", "reload"]);
+  });
+  test("saving calls the Mac with the target and the label", async () => {
+    const calls: string[] = [];
+    const actions = makeActions({
+      backupStore: async () => ({ outcome: "done" }),
+      recordFirstTask: async () => ({ outcome: "done" }),
+      recordRebootCheck: async () => ({ outcome: "done" }),
+      setEngine: async () => ({ outcome: "done" }),
+      finishCutover: async () => ({ outcome: "done" }),
+      saveEngineAddress: async (t, l) => (calls.push(`${t}|${l}`), { outcome: "done" }),
+    });
+    expect(await actions.saveAddress("engine@203.0.113.25", "lab")).toEqual({ ok: true, kind: "done" });
+    expect(calls).toEqual(["engine@203.0.113.25|lab"]);
+  });
+  test("a refusal of the address is the validator's own sentence; on-trial is a sentence too; a rejection is one line", async () => {
+    const refuse = (why: string | undefined, reason: string) => makeActions({
+      backupStore: async () => ({ outcome: "done" }),
+      recordFirstTask: async () => ({ outcome: "done" }),
+      recordRebootCheck: async () => ({ outcome: "done" }),
+      setEngine: async () => ({ outcome: "done" }),
+      finishCutover: async () => ({ outcome: "done" }),
+      saveEngineAddress: async () => ({ outcome: "refused", reason, why }),
+    });
+    expect(await refuse("An address looks like user@host.", "bad-address").saveAddress("x", "y")).toEqual({ ok: false, text: "An address looks like user@host." });
+    expect(await refuse("The engine is already in use; switch back first.", "on-trial").saveAddress("x", "y")).toEqual({ ok: false, text: "The engine is already in use; switch back first." });
+    expect(await refuse(undefined, "bad-address").saveAddress("x", "y")).toEqual({ ok: false, text: "The Mac refused, and changed nothing." });
   });
 });

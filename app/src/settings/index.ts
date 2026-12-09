@@ -49,7 +49,6 @@ const SHORTCUT_NOTES: Record<AppAction, string> = {
   "go.crew": "The crew's board of tasks.",
   "go.usage": "Every provider's quotas, the chart and the VPS.",
   "go.inbox": "The decisions waiting on you.",
-  "go.factory": "The week in numbers: what shipped, how fast, how long it waited on you.",
   sidebar: "Remembered across launches.",
   settings: "This page.",
 };

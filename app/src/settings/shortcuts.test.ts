@@ -13,14 +13,14 @@ const press = (key: string, code: string, mods: Partial<ChordKey> = {}): ChordKe
 });
 
 describe("the default shortcuts (keymap.md)", () => {
-  test("⌘K ⌘1 ⌘2 ⌘3 ⌘4 ⌘5 ⌘6 ⌘S ⌘, raise their actions (⌘1 is Home and ⌘4 Usage since 2026-09-22, ⌘3 Crew since 2026-09-24, ⌘5 Inbox since 2026-09-25, ⌘6 Factory since 2026-11-28)", () => {
+  test("⌘K ⌘1 ⌘2 ⌘3 ⌘4 ⌘5 ⌘S ⌘, raise their actions (⌘1 is Home and ⌘4 Usage since 2026-09-22, ⌘3 Crew since 2026-09-24, ⌘5 Inbox since 2026-09-25; ⌘6 is the terminal's again since 2026-12-09)", () => {
     expect(actionForEvent(press("k", "KeyK"), DEFAULT_SHORTCUTS)).toBe("palette");
     expect(actionForEvent(press("1", "Digit1"), DEFAULT_SHORTCUTS)).toBe("go.home");
     expect(actionForEvent(press("2", "Digit2"), DEFAULT_SHORTCUTS)).toBe("go.work");
     expect(actionForEvent(press("4", "Digit4"), DEFAULT_SHORTCUTS)).toBe("go.usage");
     expect(actionForEvent(press("3", "Digit3"), DEFAULT_SHORTCUTS)).toBe("go.crew");
     expect(actionForEvent(press("5", "Digit5"), DEFAULT_SHORTCUTS)).toBe("go.inbox");
-    expect(actionForEvent(press("6", "Digit6"), DEFAULT_SHORTCUTS)).toBe("go.factory");
+    expect(actionForEvent(press("6", "Digit6"), DEFAULT_SHORTCUTS)).toBeNull();
     expect(actionForEvent(press("7", "Digit7"), DEFAULT_SHORTCUTS)).toBeNull();
     expect(actionForEvent(press("s", "KeyS"), DEFAULT_SHORTCUTS)).toBe("sidebar");
     expect(actionForEvent(press(",", "Comma"), DEFAULT_SHORTCUTS)).toBe("settings");
@@ -42,6 +42,16 @@ describe("saved shortcuts", () => {
   test("an unknown action or a chord without ⌘ is ignored", () => {
     expect(withDefaults({ launch: "Cmd+L", sidebar: "Ctrl+B" })).toEqual(DEFAULT_SHORTCUTS);
     expect(withDefaults(null)).toEqual(DEFAULT_SHORTCUTS);
+  });
+
+  test("a shortcut saved for the removed Factory page is ignored, wherever the captain had put it (2026-12-09)", () => {
+    // `go.factory` was ⌘6 until the page left the app: a saved ⌘6, or a customised chord, must neither throw nor bind.
+    expect(withDefaults({ "go.factory": "Cmd+6" })).toEqual(DEFAULT_SHORTCUTS);
+    expect(withDefaults({ "go.factory": "Cmd+7", sidebar: "Cmd+B" })).toEqual({ ...DEFAULT_SHORTCUTS, sidebar: "Cmd+B" });
+    expect(actionForEvent(press("6", "Digit6"), withDefaults({ "go.factory": "Cmd+6" }))).toBeNull();
+    expect(actionForEvent(press("7", "Digit7"), withDefaults({ "go.factory": "Cmd+7" }))).toBeNull();
+    // Its chord is free again: another action may take it.
+    expect(withDefaults({ "go.usage": "Cmd+6" })).toEqual({ ...DEFAULT_SHORTCUTS, "go.usage": "Cmd+6" });
   });
 
   test("a chord saved before Home took ⌘1 gives way to the new default, unless the pair was bound on purpose", () => {

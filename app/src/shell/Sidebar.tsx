@@ -11,7 +11,6 @@ import {
   CrewIcon,
   FileIcon,
   FolderIcon,
-  FactoryIcon,
   GaugeIcon,
   GearIcon,
   HomeIcon,
@@ -132,7 +131,6 @@ export function Sidebar({
         <NavItem icon={<CrewIcon />} label="Crew" current={current("crew")} onClick={() => onGo("crew")} title={`Crew (${chord("go.crew")})`} chord={chord("go.crew")} />
         <NavItem icon={<InboxIcon />} label="Inbox" current={current("inbox")} count={waiting} onClick={() => onGo("inbox")} title={`Inbox (${chord("go.inbox")})`} chord={chord("go.inbox")} />
         <NavItem icon={<GaugeIcon />} label="Usage" current={current("usage")} onClick={() => onGo("usage")} title={`Usage (${chord("go.usage")})`} chord={chord("go.usage")} />
-        <NavItem icon={<FactoryIcon />} label="Factory" current={current("factory")} onClick={() => onGo("factory")} title={`Factory (${chord("go.factory")})`} chord={chord("go.factory")} />
       </div>
 
       <div className="sidebar-scroll">

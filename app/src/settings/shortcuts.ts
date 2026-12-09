@@ -4,7 +4,7 @@
 
 import { chordFromEvent, type ChordKey } from "./chord.ts";
 
-export const SHORTCUT_ACTIONS = ["palette", "go.home", "go.work", "go.crew", "go.usage", "go.inbox", "go.factory", "sidebar", "settings"] as const;
+export const SHORTCUT_ACTIONS = ["palette", "go.home", "go.work", "go.crew", "go.usage", "go.inbox", "sidebar", "settings"] as const;
 export type AppAction = (typeof SHORTCUT_ACTIONS)[number];
 export type Shortcuts = Record<AppAction, string>;
 
@@ -15,7 +15,6 @@ export const DEFAULT_SHORTCUTS: Shortcuts = {
   "go.crew": "Cmd+3",
   "go.usage": "Cmd+4",
   "go.inbox": "Cmd+5",
-  "go.factory": "Cmd+6",
   sidebar: "Cmd+S",
   settings: "Cmd+,",
 };
@@ -27,7 +26,6 @@ export const SHORTCUT_TITLES: Record<AppAction, string> = {
   "go.crew": "Go to Crew",
   "go.usage": "Go to Usage",
   "go.inbox": "Go to Inbox",
-  "go.factory": "Go to Factory",
   sidebar: "Hide or show the sidebar",
   settings: "Open Settings",
 };

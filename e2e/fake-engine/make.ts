@@ -196,3 +196,50 @@ export function setEngineDown(dataDir: string, down: boolean): void {
   if (down) writeFileSync(flag, "");
   else rmSync(flag, { force: true });
 }
+
+type StoredReading = {
+  tasks: { id: string; lane: string; kind: string; word: string; escalation: unknown; ended_at: number | null }[];
+  workers: { task: string; model: string; kind: string }[];
+  decisions: { task: string; key: string }[];
+  events: { epoch: string; offset: number; items: { task: string; project: string; word: string; at: number; value: number | null }[] };
+};
+
+function editReading(root: string, change: (r: StoredReading) => void): void {
+  const file = join(root, "state", "engine-reading.json");
+  const r = JSON.parse(readFileSync(file, "utf8")) as StoredReading;
+  change(r);
+  writeFileSync(file, JSON.stringify(r));
+}
+
+/** Slice 11: the fixture's ready pull request (t_000000f0) as a local model's work that was never sent to the cloud: one local run, tests passed, no escalation. */
+export function makeReadyTaskLocal(root: string): void {
+  editReading(root, (r) => {
+    const t = r.tasks.find((x) => x.id === "t_000000f0")!;
+    t.lane = "pi-local";
+    t.kind = "local";
+    t.escalation = null;
+    for (const w of r.workers) if (w.task === "t_000000f0") Object.assign(w, { model: "local-default", kind: "local" });
+    r.events.items = r.events.items.filter((e) => !(e.task === "t_000000f0" && e.word === "escalated"));
+    // The companion slices its events by the Mac's cursor: the offset is the count of events it holds, so it must follow the items.
+    r.events.offset = r.events.items.length;
+  });
+}
+
+/** The captain approved and the pull request landed: the card is merged, its ready-to-merge decision is gone, and the engine says `merged`. */
+export function mergeReadyTask(root: string): void {
+  editReading(root, (r) => {
+    const t = r.tasks.find((x) => x.id === "t_000000f0")!;
+    t.word = "merged";
+    t.ended_at = 1796590600000;
+    r.decisions = r.decisions.filter((d) => d.task !== "t_000000f0");
+    r.events.items.push({ task: "t_000000f0", project: "scratch-repo", word: "merged", at: 1796590650000, value: null });
+    r.events.offset = r.events.items.length;
+  });
+}
+
+/** The lab's companion started again: the reading's events carry a new epoch, which is what the Mac's restart check compares. */
+export function restartCompanion(root: string): void {
+  editReading(root, (r) => {
+    r.events.epoch = "e2";
+  });
+}

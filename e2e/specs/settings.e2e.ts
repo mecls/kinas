@@ -245,7 +245,7 @@ describe("Settings' section list and search", () => {
     expect(nav).toEqual([
       "Providers: Claude Code, Ollama Cloud, Convex, Hostinger VPS",
       // DESIGN.md 1.14 (the factory in the cloud): Where agents run is the Crew group's first section.
-      "Crew: Where agents run, Firstmate",
+      "Crew: Where agents run, Firstmate, Cut-over",
       "Workspace: Projects folder, Client folders, Organisation",
       "Interface: Appearance, Keyboard shortcuts, Global hotkey, Menu bar, Reader",
       "System: Launch at login, kinas CLI",
@@ -269,13 +269,14 @@ describe("Settings' section list and search", () => {
     await browser.waitUntil(async () => (await page()).shownBlocks.length === 1, { timeout: 10000, timeoutMsg: "the search never narrowed the page" });
     const one = await page();
     expect({ blocks: one.shownBlocks, rows: one.shownRows }).toEqual({ blocks: ["convex"], rows: ["convex.key", "convex.url"] });
-    expect(one.dimmed).toBe(15);
+    // 16 sections: the Cut-over card (slice 11 of the Hermes redirect) is one more.
+    expect(one.dimmed).toBe(16);
     if (process.env.KINAS_E2E_SHOTS) await browser.saveScreenshot(`${process.env.KINAS_E2E_SHOTS}/settings-search.png`);
     await search("zzz");
     await browser.waitUntil(async () => (await page()).empty !== null, { timeout: 10000, timeoutMsg: "no match was never said" });
     expect((await page()).empty).toBe("No setting matches “zzz”.");
     await search("");
-    await browser.waitUntil(async () => (await page()).shownBlocks.length === 16, { timeout: 10000, timeoutMsg: "clearing the search never brought every section back" });
+    await browser.waitUntil(async () => (await page()).shownBlocks.length === 17, { timeout: 10000, timeoutMsg: "clearing the search never brought every section back" });
     expect((await page()).dimmed).toBe(0);
   });
 
@@ -289,7 +290,8 @@ describe("Settings' section list and search", () => {
     );
     // Where agents run's seven rows (where, target, label, reachable; since slice 4 bootstrap, setup, clones) among them. 28 rows and ten shortcuts: the tenth is
     // New task (⌘N, slice 7 of the Hermes redirect). The Cloud allow-list is a row only while Hermes is the engine, so this page has none.
-    expect(rows).toHaveLength(38);
+    // Slice 11: the Cut-over card's one row (`cutover.switch`) makes 39 rows.
+    expect(rows).toHaveLength(39);
     expect(rows.every((r) => r.label !== "" && r.desc !== "")).toBe(true);
     // Rule 35: the connection is never seen here, so the three lines are open, not folded.
     const lines = await browser.execute(() => ({

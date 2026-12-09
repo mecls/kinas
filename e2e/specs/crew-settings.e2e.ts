@@ -78,7 +78,8 @@ describe("Settings grouped, and the crew's install", () => {
     expect(groups).toEqual([
       ["providers", "Providers", "claude,ollama,convex,hostinger"],
       // DESIGN.md 1.14: Where agents run is the Crew group's first section.
-      ["crew", "Crew", "place,crew"],
+      // Slice 11 of the Hermes redirect: the Cut-over card closes the Crew group (it is drawn on either engine, for the move from one to the other).
+      ["crew", "Crew", "place,crew,cutover"],
       ["workspace", "Workspace", "projects,folders,org"],
       ["interface", "Interface", "appearance,shortcuts,hotkey,menu-bar,reader"],
       ["system", "System", "login,cli"],

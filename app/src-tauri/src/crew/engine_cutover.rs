@@ -1813,7 +1813,6 @@ mod tests {
         // Rule 14 is not met: the cut-over says what is missing, in order.
         assert_eq!(v.can_finish.reason.as_deref(), Some("no-first-task"));
         engine_read(&conn, &org, at + 1_000, "e100");
-        let v = status(&conn, &org, at + 1_001).unwrap();
         record_first_task(&conn, &org, TASK, at + 1_002).unwrap();
         assert_eq!(status(&conn, &org, at + 1_003).unwrap().can_finish.reason.as_deref(), Some("no-reboot-check"));
         engine_read(&conn, &org, at + 2_000, "e200");

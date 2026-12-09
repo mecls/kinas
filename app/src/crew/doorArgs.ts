@@ -15,9 +15,7 @@ export const escalateEngineArgs = (task: string, key: string, requestId: string)
 export const setDefaultModelArgs = (id: string, requestId: string) => ({ id, requestId });
 /** `crew_engine_factory`: the Hermes engine's tasks before `to` (the end of the week on screen). */
 export const factoryArgs = (to: number) => ({ to });
-/** `crew_record_first_task`: the captain's deliberate press records the first real task (Rust's `task_id`); `confirm` is the press itself (slice 11). */
-export const recordFirstTaskArgs = (taskId: string) => ({ taskId, confirm: true });
-/** `crew_set_engine`: the switch, either way; `confirm` is the dialog's Switch (slice 11). */
-export const setEngineArgs = (to: "hermes" | "firstmate") => ({ to, confirm: true });
-/** `crew_backup_store` and `crew_record_reboot_check`: no argument but the confirmation, which is the press (slice 11). */
-export const cutoverStepArgs = () => ({ confirm: true });
+/** `crew_record_first_task`: the captain's deliberate press records the first real task. Rust's argument is `task_id`, which Tauri v2 takes as `taskId` here (slice 11). */
+export const recordFirstTaskArgs = (taskId: string) => ({ taskId });
+/** `crew_set_engine`: `hermes` starts the trial, `firstmate` goes back (slice 11). The dialog is the confirmation; no command takes a `confirm`. */
+export const setEngineArgs = (to: "hermes" | "firstmate") => ({ to });

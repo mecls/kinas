@@ -14,6 +14,7 @@ export const NOTE_STAYS_INSTALLED = "The old crew stays installed and can be swi
 export const NOTE_BACKUP_SCOPE = "Backing up here covers the Mac's store only; the old crew's own state on the lab is not touched.";
 export const REBOOT_CONFIRM = "You saw the engine come back by itself and an in-flight task shown interrupted.";
 export const SWITCH_BACK_CONFIRM = "The old crew's tasks show again; the new engine's tasks are hidden, not deleted.";
+export const NOTE_RESUMES = "The cut-over was made final before. Starting the trial again resumes it as cut over: no first task or restart check to repeat.";
 export const NOTE_TRIAL = "On trial, the Mac shows only the new engine. The old crew still runs on the lab, untouched.";
 export const FINISH_CONFIRM = "This records the cut-over as final: the first real task and the restart check are done, and the engine answers. The old crew stays installed, and you can still switch back to it.";
 export const NO_CANDIDATE = "No finished task qualifies yet";
@@ -55,24 +56,25 @@ export const STAGES = ["firstmate", "trial", "cut-over"] as const;
 /** The stage the Mac gave; one it did not give is the first, so the card never claims more than was said. */
 export const stageOf = (view: CutoverView): CutoverStage => (STAGES.includes(view.stage) ? view.stage : "firstmate");
 const STAGE_WORDS: Record<CutoverStage, string> = { firstmate: "Not started", trial: "On trial", "cut-over": "Cut over" };
+/** After a way back from a cut-over the first stage shows again, but the Mac keeps the cut-over: a new trial resumes as cut over, with only the trial's own checks. */
+export const resumesCutOver = (view: CutoverView): boolean => stageOf(view) === "firstmate" && count(view.cut_over_at) !== null;
 export const stageWord = (view: CutoverView): string => STAGE_WORDS[stageOf(view)];
 
 /**
- * The reason words of the trial's refusal (`can_switch`) that mean no engine address is saved. The Mac's core words it `engine-unreachable` with the
- * sentence "No engine address is saved yet." (engine_cutover.rs); the trial needs only an address, so for that verdict no other meaning is possible.
- * The other two are the words the CrewErrors use. Pinned by a test: a change on the Mac's side fails there, not on the screen.
+ * The reason word of the trial's refusal (`can_switch`) that means no engine address is saved (engine_cutover.rs `may_start_trial`). `engine-unreachable` is
+ * not one: it belongs to the cut-over's reachability. Pinned by a test, so a change on the Mac's side fails there and not on the screen.
  */
-export const NO_ADDRESS_WORDS: readonly string[] = ["engine-unreachable", "no-engine-address", "no-address"];
+export const NO_ADDRESS_WORD = "no-address";
 /** The word of the finish's refusal (`can_finish`) when the engine's last reading is not fresh and up (engine_cutover.rs). */
 export const UNREACHABLE_WORD = "engine-unreachable";
-/** The one reason `can_switch` carries while Hermes is already the engine: it is not a refusal, and nothing draws it as one. */
+/** The one reason `can_switch` (and `can_finish`, once recorded) carries when there is nothing to do: it is not a refusal, and nothing draws it as one. */
 export const ALREADY_WORD = "already";
 
 /** Is the engine's address saved, from the trial's verdict: only a refusal with one of the address words says it is not, and only before the trial. */
 export function addressSaved(view: CutoverView): boolean {
   if (stageOf(view) !== "firstmate") return true;
   const v = view.can_switch;
-  return v?.ok === true || !NO_ADDRESS_WORDS.includes(v?.reason ?? "");
+  return v?.ok === true || v?.reason !== NO_ADDRESS_WORD;
 }
 
 /** How the captain's approval of the first task is known, as the Mac records it in the step's detail; each said quietly under the step. */
@@ -125,12 +127,13 @@ export function conditionRows(view: CutoverView, when: (ms: number) => string): 
   const saved = addressSaved(view);
   const addressWhy = typeof trialRefusal?.why === "string" ? oneLine(trialRefusal.why) : "";
   const finishRefusal = view.can_finish;
-  const reachable = stage === "cut-over" || (stage === "trial" && finishRefusal?.reason !== UNREACHABLE_WORD);
+  // The Mac checks the engine's reading last, after the first task and the restart check: only a finish that can, or one refused for the reading, says anything of it.
+  const reachable = stage === "cut-over" || (stage === "trial" && finishRefusal?.ok === true);
   const reachableWhy = typeof finishRefusal?.why === "string" ? oneLine(finishRefusal.why) : "";
   const onTrial = stage === "trial";
   const restartNote = reboot ? "" : oneLine(view.restart_check_note ?? "");
   const stepButton = (isDone: boolean, label: string) => (isDone || stage === "cut-over" ? null : label);
-  return [
+  const rows: ConditionRow[] = [
     {
       id: "backup",
       testid: "cutover-step-backup",
@@ -198,12 +201,14 @@ export function conditionRows(view: CutoverView, when: (ms: number) => string): 
       label: "The engine answers",
       done: reachable,
       when: null,
-      note: onTrial && !reachable ? (reachableWhy !== "" ? reachableWhy : "The engine's last reading is not fresh.") : null,
+      note: onTrial && finishRefusal?.reason === UNREACHABLE_WORD ? (reachableWhy !== "" ? reachableWhy : "The engine's last reading is not fresh.") : null,
       names: [],
       action: null,
       enabled: false,
     },
   ];
+  // A trial that resumes a cut-over has only its own checks: the first task and the restart check are not asked again.
+  return resumesCutOver(view) ? rows.filter((r) => r.group === "trial") : rows;
 }
 
 /** A primary button: off, with the refusal's own sentence as its reason, until the Mac says it can. An answer with no verdict keeps it off. */

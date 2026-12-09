@@ -314,6 +314,23 @@ describe("cut over", () => {
   test("a figure the Mac did not give is unknown on the line", () => expect(card(final({ archive: { tasks: undefined as unknown as number, decisions: 31, factory_weeks: 9 } }))).toContain("Archived: unknown tasks, 31 decisions, 9 Factory weeks"));
 });
 
+describe("a trial after a cut-over", () => {
+  const back = () => startable({ stage: "firstmate", cut_over_at: at(10, 0), steps: { ...finishable().steps, trial: null }, preflight: null });
+  const m = card(back());
+  test("only the trial's own checks are drawn, with the note that it resumes as cut over", () => {
+    expect(m).toContain("To start the trial");
+    expect(m).not.toContain("To make it final");
+    for (const id of ["cutover-step-first-task", "cutover-step-reboot", "cutover-step-reachable", "cutover-first-task-button", "cutover-reboot-button"]) expect(m).not.toContain(id);
+    expect(m).toContain('data-testid="cutover-resumes"');
+    expect(m).toContain("resumes it as cut over");
+  });
+  test("Start the trial is the one primary button, and no Make final", () => {
+    expect(m).toContain('data-testid="cutover-trial"');
+    expect(m).not.toContain("cutover-finish");
+  });
+  test("an ordinary first stage has no such note", () => expect(card(startable())).not.toContain("cutover-resumes"));
+});
+
 describe("switched back", () => {
   test("it is the first state again, with the conditions as recorded and no archive line", () => {
     const m = card(startable({ stage: "firstmate", cut_over_at: at(10, 0), can_switch_back: false, preflight: null }));

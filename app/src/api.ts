@@ -3,7 +3,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { allowlistArgs, answerEngineArgs, cutoverStepArgs, denyEngineArgs, escalateEngineArgs, factoryArgs, recordFirstTaskArgs, retryEngineArgs, setDefaultModelArgs, setEngineArgs, submitArgs } from "./crew/doorArgs.ts";
+import { allowlistArgs, answerEngineArgs, denyEngineArgs, escalateEngineArgs, factoryArgs, recordFirstTaskArgs, retryEngineArgs, setDefaultModelArgs, setEngineArgs, submitArgs } from "./crew/doorArgs.ts";
 
 export type ReadingState = "fresh" | "stale" | "dead" | "reset";
 export type Subscription = "claude-plan" | "ollama-cloud";
@@ -363,7 +363,7 @@ export const getCrew = () => invoke<CrewSnapshot>("crew_snapshot");
 
 /**
  * The Factory page's source (slice 12): every recorded event before `to` and the focus spans. It calls `crew_factory_data`, the guarded twin that holds no
- * Firstmate-era event while the Hermes engine is the engine (slice 11); the older `factory_data` stays registered, unguarded, and this page never uses it.
+ * Firstmate-era event while the Hermes engine is the engine (slice 11). The older `factory_data` is no longer registered at all.
  */
 export const getFactory = (to: number) => invoke<import("./pages/factory.ts").FactoryData>("crew_factory_data", { to });
 /** One task for the panel; null when the mirror never held it. */
@@ -1141,12 +1141,12 @@ export interface CutoverView {
 }
 export const getCutoverStatus = () => invoke<CutoverView>("crew_cutover_status");
 /** Take the Mac's store backup and verify it (build spec §26 D2). A refusal is a CutoverResult; the copy is never deleted. */
-export const backupStore = () => invoke<CutoverResult>("crew_backup_store", cutoverStepArgs());
+export const backupStore = () => invoke<CutoverResult>("crew_backup_store");
 /** Record the first real task, by the id the chooser offered; the Mac checks it again and refuses a bare assertion. */
 export const recordFirstTask = (taskId: string) => invoke<CutoverResult>("crew_record_first_task", recordFirstTaskArgs(taskId));
 /** Record that the engine came back by itself after a restart; the Mac refuses it unless its last reading is fresh and up. */
-export const recordRebootCheck = () => invoke<CutoverResult>("crew_record_reboot_check", cutoverStepArgs());
+export const recordRebootCheck = () => invoke<CutoverResult>("crew_record_reboot_check");
 /** Make the cut-over final (`crew_finish_cutover`; build spec §26, rule 14): the Mac refuses it without the first real task, the restart check and a fresh reading that says the engine is up. */
-export const finishCutover = () => invoke<CutoverResult>("crew_finish_cutover", cutoverStepArgs());
+export const finishCutover = () => invoke<CutoverResult>("crew_finish_cutover");
 /** The switch: to Hermes starts the trial, back to the first mate ends it, at either stage (build spec §26 D2). A refusal is a CutoverResult with its sentence; nothing is deleted either way. */
 export const setEngine = (to: "hermes" | "firstmate") => invoke<CutoverResult>("crew_set_engine", setEngineArgs(to));

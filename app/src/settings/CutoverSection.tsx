@@ -15,8 +15,10 @@ import {
   openers,
   NO_CANDIDATE,
   NOTE_BACKUP_SCOPE,
+  NOTE_RESUMES,
   NOTE_STAYS_INSTALLED,
   NOTE_TRIAL,
+  resumesCutOver,
   preflightRows,
   stageOf,
   stageWord,
@@ -94,7 +96,8 @@ export function CutoverCard({
     "first-task": { testid: "cutover-first-task-button", run: () => onChoosing(!choosing) },
     reboot: { testid: "cutover-reboot-button", run: onReboot },
   };
-  const group = (g: ConditionGroup) => (
+  const group = (g: ConditionGroup) =>
+    !rows.some((r) => r.group === g) ? null : (
     <div className="cutover-group" data-group={g}>
       <h3 className="cutover-group-title">{GROUP_TITLES[g]}</h3>
       <ol className="cutover-steps" data-testid={`cutover-steps-${g}`}>
@@ -210,6 +213,11 @@ export function CutoverCard({
               </Button>
             )}
           </div>
+          {resumesCutOver(view) && (
+            <p className="settings-help" data-testid="cutover-resumes">
+              {NOTE_RESUMES}
+            </p>
+          )}
           {stage === "firstmate" && (
             <>
               <p className="settings-help">{NOTE_STAYS_INSTALLED}</p>

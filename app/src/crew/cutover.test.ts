@@ -20,7 +20,9 @@ import {
   makePress,
   openers,
   NOTE_BACKUP_SCOPE,
-  NO_ADDRESS_WORDS,
+  NO_ADDRESS_WORD,
+  NOTE_RESUMES,
+  resumesCutOver,
   NOTE_STAYS_INSTALLED,
   NOTE_TRIAL,
   UNREACHABLE_WORD,
@@ -140,15 +142,19 @@ describe("the conditions, in two groups", () => {
     expect(byId(view({ can_switch: { ok: false, reason: "no-backup", why: "x" } }), "address").done).toBe(true);
   });
   test("on trial or after, the address is saved whatever the refusal says", () => expect(byId(trial({ can_switch: { ok: false, reason: "no-address" } }), "address").done).toBe(true));
-  test("the engine answers: only on trial while the Mac's reading is fresh and up; its refusal is the note", () => {
+  test("the engine answers: done only on trial and only when the Mac says the whole finish can be made (it checks the reading last)", () => {
     expect(byId(view(), "reachable")).toMatchObject({ done: false, note: null });
-    expect(byId(trial(), "reachable").done).toBe(true);
-    const down = trial({ can_finish: { ok: false, reason: "engine-unreachable", why: "The engine's last reading is older than two minutes." } });
-    expect(byId(down, "reachable")).toMatchObject({ done: false, note: "The engine's last reading is older than two minutes." });
-    expect(byId(trial({ can_finish: { ok: false, reason: "engine-unreachable" } }), "reachable").note).toBe("The engine's last reading is not fresh.");
+    expect(byId(finishable(), "reachable").done).toBe(true);
     expect(byId(final(), "reachable").done).toBe(true);
+    expect(byId(trial(), "reachable")).toMatchObject({ done: false, note: null });
+    expect(byId(trial({ can_finish: { ok: false, reason: "no-reboot-check", why: "x" } }), "reachable")).toMatchObject({ done: false, note: null });
   });
-  test("another refusal of the finish is not about the engine's answering", () => expect(byId(trial({ can_finish: { ok: false, reason: "no-first-task", why: "no task" } }), "reachable")).toMatchObject({ done: true, note: null }));
+  test("when the Mac refuses the finish for the reading, its sentence is the note", () => {
+    const down = trial({ can_finish: { ok: false, reason: "engine-unreachable", why: "The engine could not be reached just now, so its last reading is out of date. Try again in a minute." } });
+    expect(byId(down, "reachable")).toMatchObject({ done: false, note: "The engine could not be reached just now, so its last reading is out of date. Try again in a minute." });
+    expect(byId(trial({ can_finish: { ok: false, reason: "engine-unreachable" } }), "reachable").note).toBe("The engine's last reading is not fresh.");
+  });
+  test("the same word before the trial is not drawn as a note", () => expect(byId(view({ can_finish: { ok: false, reason: "engine-unreachable", why: "x" } }), "reachable").note).toBeNull());
   test("the old crew's open items: the count and the names, never blocking (its dot is the ring only while some are open)", () => {
     const rows = conditionRows(view({ old_open: { count: 3, names: ["old-a", "old-b", "old-c"] } }), time);
     const r = rows.find((x) => x.id === "open-items")!;
@@ -174,6 +180,31 @@ describe("the conditions, in two groups", () => {
     expect(byId(startable({ backup_drift: [{ table: "t", backup_rows: 1, live_rows: 2 }] }), "backup").note).toContain("added 1 row ");
   });
   test("with no backup there is no drift line even if the Mac sent some", () => expect(byId(view({ backup_drift: [{ table: "t", backup_rows: 1, live_rows: 9 }] }), "backup").note).toBeNull());
+});
+
+describe("a trial after a cut-over", () => {
+  const back = (over: Partial<CutoverView> = {}) => startable({ stage: "firstmate", cut_over_at: at(10, 0), steps: { ...finishable().steps, trial: null, cut_over: step10() }, can_finish: { ok: false, reason: "not-on-trial", why: "Start the trial first." }, ...over });
+  function step10() {
+    return done(10, 0);
+  }
+  test("it resumes as cut over: only the trial's own checks are listed, and the first task and the restart check are not asked again", () => {
+    expect(resumesCutOver(back())).toBe(true);
+    expect(conditionRows(back(), time).map((r) => r.id)).toEqual(["backup", "address", "open-items"]);
+    expect(conditionRows(back(), time).map((r) => r.group)).toEqual(["trial", "trial", "trial"]);
+  });
+  test("a first-stage view with no cut-over recorded is the whole list", () => {
+    expect(resumesCutOver(startable())).toBe(false);
+    expect(conditionRows(startable(), time)).toHaveLength(6);
+  });
+  test("a trial or a cut over in progress is not a resumption", () => {
+    expect(resumesCutOver(trial({ cut_over_at: at(10, 0) }))).toBe(false);
+    expect(resumesCutOver(final())).toBe(false);
+  });
+  test("the note says so", () => expect(NOTE_RESUMES).toBe("The cut-over was made final before. Starting the trial again resumes it as cut over: no first task or restart check to repeat."));
+  test("the trial's own button still follows can_switch", () => {
+    expect(trialState(back()).enabled).toBe(true);
+    expect(trialState(back({ can_switch: { ok: false, reason: "no-backup", why: "Take a new backup." } }))).toEqual({ enabled: false, reason: "Take a new backup." });
+  });
 });
 
 describe("the two primary buttons", () => {
@@ -468,13 +499,13 @@ describe("a press outside a dialog", () => {
 });
 
 describe("the Mac's words the card relies on, pinned (engine_cutover.rs)", () => {
-  test("the words that mean no engine address is saved, and the one for a reading that is not fresh", () => {
-    expect([...NO_ADDRESS_WORDS]).toEqual(["engine-unreachable", "no-engine-address", "no-address"]);
+  test("the word that means no engine address is saved, and the one for a reading that is not fresh", () => {
+    expect(NO_ADDRESS_WORD).toBe("no-address");
     expect(UNREACHABLE_WORD).toBe("engine-unreachable");
   });
-  test("the trial's verdict says no address with each of its words, and a different word is not that", () => {
-    for (const reason of NO_ADDRESS_WORDS) expect(addressSaved(view({ can_switch: { ok: false, reason, why: "x" } }))).toBe(false);
-    for (const reason of ["no-backup", "backup-shrunk", "counts-moved", "already", undefined]) expect(addressSaved(view({ can_switch: { ok: false, reason, why: "x" } }))).toBe(true);
+  test("the trial's verdict says no address with its one word, and any other word is not that", () => {
+    expect(addressSaved(view({ can_switch: { ok: false, reason: "no-address", why: "x" } }))).toBe(false);
+    for (const reason of ["no-backup", "backup-shrunk", "counts-moved", "already", "engine-unreachable", "no-engine-address", undefined]) expect(addressSaved(view({ can_switch: { ok: false, reason, why: "x" } })), String(reason)).toBe(true);
     expect(addressSaved(view({ can_switch: { ok: true } }))).toBe(true);
   });
   test("past the first stage the address is saved, whatever can_switch says (`already` while on Hermes is not a refusal)", () => {
@@ -485,7 +516,7 @@ describe("the Mac's words the card relies on, pinned (engine_cutover.rs)", () =>
   });
   test("the trial's button is not drawn while on Hermes, so `already` is never a visible reason", () => expect(trialState(trial({ can_switch: { ok: false, reason: "already" } })).reason).toBe("A condition above is not met yet."));
   test("each reason word of the refusals is shown by its sentence, never by the word", () => {
-    for (const reason of ["backup-exists", "backup-failed", "backup-unverified", "no-first-task", "no-restart-seen", "no-reboot-check", "backup-shrunk", "counts-moved", "not-merged", "no-approval", "no-pr", "task-unknown", "no-local-passing-run", "engine-unreachable"]) {
+    for (const reason of ["no-address", "no-backup", "backup-shrunk", "counts-moved", "already", "not-on-trial", "no-first-task", "no-reboot-check", "engine-unreachable", "task-unknown", "not-merged", "no-local-passing-run", "no-approval", "no-pr", "no-restart-seen", "backup-exists", "backup-failed", "backup-unverified"]) {
       const o = outcomeOf({ outcome: "refused", reason, why: `Sentence for ${reason.length} letters.` });
       expect(o).toEqual({ ok: false, text: `Sentence for ${reason.length} letters.` });
       expect(outcomeOf({ outcome: "refused", reason })).toEqual({ ok: false, text: "The Mac refused, and changed nothing." });

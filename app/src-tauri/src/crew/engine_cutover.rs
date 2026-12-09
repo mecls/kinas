@@ -968,6 +968,9 @@ mod tests {
         assert!(p.before.iter().all(|t| !t.table.starts_with("engine_")));
     }
 
+    /// Monday 2026-11-02 12:00 UTC and Monday 2026-11-09 12:00 UTC.
+    const MON_1: i64 = 1_793_620_800_000;
+    const MON_2: i64 = 1_794_225_600_000;
     const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
     const OTHER_SHA: &str = "89abcdef0123456789abcdef0123456789abcdef";
     const TASK: &str = "t_00000042";
@@ -1367,6 +1370,11 @@ mod tests {
         case("no-backup", &|r| exec(&r.store.conn(), "DELETE FROM engine_cutover_steps WHERE kind = 'backup'"), at);
         case("no-backup", &|r| std::fs::remove_file(r.root.path().join(format!("{}-engine-cutover", day_of(NOW + 1))).join("kinas.sqlite")).unwrap(), at);
         case("no-backup", &|r| std::fs::write(r.root.path().join(format!("{}-engine-cutover", day_of(NOW + 1))).join("kinas.sqlite"), b"not a store at all").unwrap(), at);
+        case("no-backup", &|r| {
+            let f = r.root.path().join(format!("{}-engine-cutover", day_of(NOW + 1))).join("kinas.sqlite");
+            std::fs::remove_file(&f).unwrap();
+            Connection::open(&f).unwrap().execute_batch("CREATE TABLE notes (x); INSERT INTO notes VALUES (1)").unwrap();
+        }, at);
         case("no-backup", &|r| exec(&r.store.conn(), "UPDATE engine_cutover_steps SET ref = '/no/such/place/kinas.sqlite' WHERE kind = 'backup'"), at);
         case("no-backup", &|r| exec(&r.store.conn(), "UPDATE engine_cutover_steps SET ref = NULL WHERE kind = 'backup'"), at);
         case("backup-shrunk", &|r| exec(&r.store.conn(), "DELETE FROM crew_decisions"), at);
@@ -1533,8 +1541,10 @@ mod tests {
              INSERT INTO factory_events (org_id, task_id, project, event, at) VALUES ('{org}', 'old-a', 'p', 'dispatched', {w1});
              INSERT INTO factory_events (org_id, task_id, project, event, at) VALUES ('{org}', 'old-a', 'p', 'merged', {w1b});
              INSERT INTO factory_events (org_id, task_id, project, event, at) VALUES ('{org}', 'old-b', 'p', 'dispatched', {w2});
-             INSERT INTO factory_events (org_id, task_id, project, event, at) VALUES ('{org}', 'old-b', 'p', 'dispatched', {w3});",
-            w1 = NOW - 21 * day, w1b = NOW - 21 * day + 3_600_000, w2 = NOW - 14 * day, w3 = NOW - 3 * day,
+             INSERT INTO factory_events (org_id, task_id, project, event, at) VALUES ('{org}', 'old-b', 'p', 'dispatched', {w3});
+             INSERT INTO factory_events (org_id, task_id, project, event, at) VALUES ('{org}', 'old-b', 'p', 'merged', {w3b});",
+            // Monday noon and Wednesday noon of one week, Monday noon of the next, and two days in a third (Lisbon weeks run Monday to Monday).
+            w1 = MON_1, w1b = MON_1 + 2 * day, w2 = MON_2, w3 = NOW - 3 * day, w3b = NOW - 3 * day + 3_600_000,
         ));
         let before = all_counts(&conn).unwrap();
         let v = status(&conn, &org, NOW).unwrap();
@@ -1543,7 +1553,7 @@ mod tests {
         assert_eq!((v.steps.backup.is_none(), v.steps.first_task.is_none(), v.steps.reboot_check.is_none()), (true, true, true));
         assert_eq!((v.backup_ref, v.cut_over_at, v.preflight), (None, None, None));
         assert_eq!(v.old_open, OldOpen { count: 3, names: vec!["First open".into(), "Second open".into(), "old-untitled".into()] }, "oldest first; an untitled task is named by its id");
-        assert_eq!(v.archive, Archive { tasks: 5, decisions: 2, factory_weeks: 3 });
+        assert_eq!(v.archive, Archive { tasks: 5, decisions: 2, factory_weeks: 3 }, "five events on five days of three weeks");
         assert_eq!((v.can_switch.ok, v.can_switch.reason.as_deref()), (false, Some("no-first-task")));
         assert!(v.can_switch.why.is_some() && !v.can_switch_back && v.backup_drift.is_empty() && v.candidates.is_empty());
     }
@@ -1675,6 +1685,7 @@ mod tests {
              INSERT INTO crew_events (org_id, task_id, at, kind, text) VALUES ('{org}', 'old-9c2e', {NOW}, 'word', 'OLDMARK event');
              INSERT INTO crew_ledger (org_id, task_id, event, at, pr_url) VALUES ('{org}', 'old-9c2e', 'dispatched', {NOW}, '');
              UPDATE crew_decisions SET verb = 'captain-hold', summary = 'OLDMARK question', opened_at = {NOW};
+             INSERT INTO crew_decisions (org_id, task_id, key, verb, summary, opened_at) VALUES ('{org}', 'old-9c2e', 'k-2', 'blocked', 'OLDMARK second', {NOW});
              UPDATE crew_answers SET reply = 'OLDMARK reply', delivered_at = {NOW};
              UPDATE factory_events SET project = 'oldproj';",
             fresh = NOW + 29_000,
@@ -1730,7 +1741,7 @@ mod tests {
         for reader in ["the crew snapshot", "the task panel (old id)", "open the PR", "focus a pane", "an order's workers", "the pane badge's words", "the crew's repositories", "the factory data command", "done work clears"] {
             assert!(OLD_MARKS.iter().any(|m| named(&old_era, reader).contains(m)) || named(&old_era, reader) == "1", "{reader} shows the old era before the switch: {}", named(&old_era, reader));
         }
-        assert_eq!(named(&old_era, "the waiting count"), "1");
+        assert_eq!(named(&old_era, "the waiting count"), "2", "the old era's two open questions");
         let rows_before = old_rows(&conn);
         let counts_before = all_counts(&conn).unwrap();
         // Switch.
@@ -1756,7 +1767,7 @@ mod tests {
         assert_eq!(counts_now, expected);
         // The old era read for the archive line and the open items is the status view's, and says its counts.
         let v = status(&conn, &org, at).unwrap();
-        assert_eq!((v.archive.tasks, v.archive.decisions, v.old_open.count), (2, 1, 1));
+        assert_eq!((v.archive.tasks, v.archive.decisions, v.old_open.count), (2, 2, 1));
         // And back: the old era's pages are the old era's again, and its rows are as they were.
         assert_eq!(switch(&mut conn, &org, Engine::Firstmate, at + 1).unwrap(), CutoverResult::done());
         let back = everything_the_app_shows(&conn, &org, at + 2, &old_ids, TASK);
@@ -2118,15 +2129,18 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let org = store.org_id().to_string();
         let conn = store.conn();
-        // A copy made with a stray index entry: the table counts agree, the pages do not.
+        // A copy whose header claims five free pages it does not have: every table counts as it should, the file is not sound.
         let damage = |conn: &Connection, target: &std::path::Path| -> rusqlite::Result<()> {
             vacuum_into(conn, target)?;
-            let copy = Connection::open(target)?;
-            copy.execute_batch("PRAGMA writable_schema = ON; UPDATE sqlite_master SET rootpage = 99 WHERE name = 'focus_spans'; PRAGMA writable_schema = OFF;")?;
+            use std::io::{Seek, Write};
+            let mut f = std::fs::OpenOptions::new().write(true).open(target).unwrap();
+            f.seek(std::io::SeekFrom::Start(36)).unwrap();
+            f.write_all(&5u32.to_be_bytes()).unwrap();
             Ok(())
         };
-        let (reason, _) = refused(backup_with(&conn, store.path(), root.path(), &org, NOW, damage));
+        let (reason, why) = refused(backup_with(&conn, store.path(), root.path(), &org, NOW, damage));
         assert_eq!(reason, "backup-unverified");
+        assert!(why.contains("its own check said"), "it is the integrity check that refused it, not a count: {why}");
         assert_eq!(steps(&conn), 0);
     }
 

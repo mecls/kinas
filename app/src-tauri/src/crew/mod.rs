@@ -9,6 +9,9 @@ pub(crate) mod engine_cutover;
 pub(crate) mod engine_factory;
 pub(crate) mod engine_write;
 pub(crate) mod engine_read;
+// Its `factory_data` command is no longer in the invoke handler: the Factory page calls the guarded twin in `engine_cutover` (this file is
+// locked by the old-path guard, so the unused command stays here, unregistered).
+#[allow(dead_code)]
 pub(crate) mod factory;
 pub(crate) mod firstmate;
 pub(crate) mod focus;

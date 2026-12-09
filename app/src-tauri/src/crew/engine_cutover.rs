@@ -84,14 +84,14 @@ impl From<rusqlite::Error> for FlipError {
     }
 }
 
-/// The flip itself: the engine row (and, going to Hermes, the backup reference and, the first time only, the cut-over time).
-/// It writes `engine_state` and nothing else.
-fn write_engine_row(tx: &Transaction, org: &str, to: Engine, backup_ref: Option<&str>, now: i64) -> rusqlite::Result<()> {
+/// The flip itself: the engine row, and, going to Hermes, the backup reference. It does not set the cut-over time (that is the
+/// second stage's). It writes `engine_state` and nothing else.
+fn write_engine_row(tx: &Transaction, org: &str, to: Engine, backup_ref: Option<&str>) -> rusqlite::Result<()> {
     match to {
         Engine::Hermes => tx.execute(
-            "INSERT INTO engine_state (org_id, engine, cut_over_at, backup_ref) VALUES (?1, 'hermes', ?2, ?3)
-             ON CONFLICT (org_id) DO UPDATE SET engine = 'hermes', cut_over_at = COALESCE(engine_state.cut_over_at, excluded.cut_over_at), backup_ref = excluded.backup_ref",
-            params![org, now, backup_ref],
+            "INSERT INTO engine_state (org_id, engine, backup_ref) VALUES (?1, 'hermes', ?2)
+             ON CONFLICT (org_id) DO UPDATE SET engine = 'hermes', backup_ref = excluded.backup_ref",
+            params![org, backup_ref],
         )?,
         Engine::Firstmate => tx.execute(
             "INSERT INTO engine_state (org_id, engine) VALUES (?1, 'firstmate') ON CONFLICT (org_id) DO UPDATE SET engine = 'firstmate'",
@@ -101,11 +101,22 @@ fn write_engine_row(tx: &Transaction, org: &str, to: Engine, backup_ref: Option<
     Ok(())
 }
 
-/// The switch's one transaction with its count proof (AC-12, test 26): count every old table, do the flip's `work`, count again,
-/// compare; any difference, even one row in one table, rolls everything back and names the table. The step is appended in the
-/// same transaction, its detail holding both lists. `work` is the flip's own write; the check around it cannot be skipped, so a
-/// test hands it a flip that also touches an old table, and the production path hands it `write_engine_row`.
-fn flip_with(conn: &mut Connection, org: &str, to: Engine, now: i64, work: impl FnOnce(&Transaction) -> rusqlite::Result<()>) -> Result<Preflight, FlipError> {
+/// The cut-over's own write: the time rule 14 was met, kept from the first time. It writes `engine_state` and nothing else.
+fn write_cut_over(tx: &Transaction, org: &str, now: i64) -> rusqlite::Result<()> {
+    tx.execute("UPDATE engine_state SET cut_over_at = COALESCE(cut_over_at, ?2) WHERE org_id = ?1", params![org, now])?;
+    Ok(())
+}
+
+/// The three steps that carry the count proof: the trial's start, the cut-over, and the way back.
+const PROVEN_STEPS: [&str; 3] = ["trial-started", "cut-over", "switched-back"];
+
+/// Every change of the engine row goes through one transaction with its count proof (AC-12, test 26): count every old table, do the
+/// step's `work`, count again, compare; any difference, even one row in one table, rolls everything back and names the table. The
+/// step (`kind`, one of `PROVEN_STEPS`) is appended in the same transaction, its detail holding both lists. `work` is the step's own
+/// write; the check around it cannot be skipped, so a test hands it a step that also touches an old table, and the production
+/// paths hand it `write_engine_row` or `write_cut_over`.
+fn flip_with(conn: &mut Connection, org: &str, kind: &'static str, now: i64, work: impl FnOnce(&Transaction) -> rusqlite::Result<()>) -> Result<Preflight, FlipError> {
+    debug_assert!(PROVEN_STEPS.contains(&kind));
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let before = old_counts(&tx)?;
     work(&tx)?;
@@ -114,11 +125,7 @@ fn flip_with(conn: &mut Connection, org: &str, to: Engine, now: i64, work: impl 
         return Err(FlipError::Moved { table, before: b, after: a });
     }
     let preflight = Preflight { before: listed(&before), after: listed(&after) };
-    let kind = match to {
-        Engine::Hermes => "switched",
-        Engine::Firstmate => "switched-back",
-    };
-    let detail = serde_json::json!({ "to": to.as_str(), "before": preflight.before, "after": preflight.after }).to_string();
+    let detail = serde_json::json!({ "step": kind, "before": preflight.before, "after": preflight.after }).to_string();
     tx.execute("INSERT INTO engine_cutover_steps (org_id, at, kind, ref, detail) VALUES (?1, ?2, ?3, NULL, ?4)", params![org, now, kind, detail])?;
     tx.commit()?;
     Ok(preflight)
@@ -308,9 +315,17 @@ impl CutoverResult {
     }
 }
 
+/// The second stage and the two records need the trial: the Hermes engine in use, so that its pages and readings exist.
+fn not_on_trial() -> Refusal {
+    refusal("not-on-trial", "Start the trial of the Hermes engine first: the first task and the restart check are done with it in use.")
+}
+
 /// Records the first real task (rule 14), or says why not. Already recorded: `already`. Nothing is written on a refusal. The step's
 /// detail names what was found and the engine's restart marker at this moment, which the restart check must see change.
 pub(crate) fn record_first_task(conn: &Connection, org: &str, task: &str, now: i64) -> Result<CutoverResult, String> {
+    if engine_of(conn, org) != Engine::Hermes {
+        return Ok(CutoverResult::refused(not_on_trial()));
+    }
     if latest_step(conn, org, "first-real-task").map_err(|e| e.to_string())?.is_some() {
         return Ok(CutoverResult::already());
     }
@@ -339,6 +354,9 @@ pub(crate) const RESTART_BY_WORD: &str = "Nothing in the engine's reading change
 /// and, when the first task's step holds the engine's restart marker, that marker is different now (the engine's companion started
 /// again). Already recorded: `already`.
 pub(crate) fn record_reboot_check(conn: &Connection, org: &str, now: i64) -> Result<CutoverResult, String> {
+    if engine_of(conn, org) != Engine::Hermes {
+        return Ok(CutoverResult::refused(not_on_trial()));
+    }
     if latest_step(conn, org, "reboot-check").map_err(|e| e.to_string())?.is_some() {
         return Ok(CutoverResult::already());
     }
@@ -506,42 +524,76 @@ fn backup_standing(conn: &Connection, org: &str) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// Whether the switch to Hermes may happen now, and the backup it would name: the six conditions in the order the sentences give
-/// them (the seventh, the count proof, is the flip's own). Reads only; the one place the order lives.
-fn may_switch(conn: &Connection, org: &str, now: i64) -> Result<String, Refusal> {
+/// Whether the trial may start now, and the backup it would name. The refusals, in the order the sentences name them: no engine
+/// address, no verified backup, a backup that a table has shrunk below. (The count proof is the flip's own.) Reads only. The trial
+/// needs no first task, restart check or fresh reading: none of them can exist before the engine's pages are in use.
+fn may_start_trial(conn: &Connection, org: &str) -> Result<String, Refusal> {
+    if crate::place::engine_place(conn, org).is_none() {
+        return Err(refusal("no-address", "No engine address is saved yet. Save it in Settings first."));
+    }
+    backup_standing(conn, org)?;
+    Ok(latest_step(conn, org, "backup").ok().flatten().and_then(|s| s.reference).unwrap_or_default())
+}
+
+fn cut_over_at_of(conn: &Connection, org: &str) -> Option<i64> {
+    use rusqlite::OptionalExtension;
+    conn.query_row("SELECT cut_over_at FROM engine_state WHERE org_id = ?1", params![org], |r| r.get::<_, Option<i64>>(0)).optional().ok().flatten().flatten()
+}
+
+/// Whether the cut-over (rule 14) may be recorded now: the trial is on, the first real task and the restart check are recorded, and the
+/// last reading is fresh and says the engine is up. In the order the sentences name them. Reads only.
+fn may_finish(conn: &Connection, org: &str, now: i64) -> Result<(), Refusal> {
+    if engine_of(conn, org) != Engine::Hermes {
+        return Err(not_on_trial());
+    }
     if latest_step(conn, org, "first-real-task").ok().flatten().is_none() {
         return Err(refusal("no-first-task", "The first real task has not been recorded yet. Run one through the new engine, then record it."));
     }
     if latest_step(conn, org, "reboot-check").ok().flatten().is_none() {
         return Err(refusal("no-reboot-check", "The restart check has not been recorded yet. Restart the engine's machine, then record that the engine came back by itself."));
     }
-    backup_standing(conn, org)?;
-    if crate::place::engine_place(conn, org).is_none() {
-        return Err(refusal("engine-unreachable", "No engine address is saved yet. Save it in Settings first."));
-    }
-    reading_fresh_and_up(conn, org, now)?;
-    Ok(latest_step(conn, org, "backup").ok().flatten().and_then(|s| s.reference).unwrap_or_default())
+    reading_fresh_and_up(conn, org, now)
 }
 
-/// The switch (PRD §3.6; build spec section 26 D2). To Hermes: refused unless `may_switch`, then the flip with its count proof.
-/// Back to the first mate: always allowed, with the same proof and nothing else asked, since it deletes nothing. Already there:
-/// `already`. The caller holds the store's connection for all of it, so no reading lands between the checks and the flip.
-pub(crate) fn switch(conn: &mut Connection, org: &str, to: Engine, now: i64) -> Result<CutoverResult, String> {
-    if engine_of(conn, org) == to {
-        return Ok(CutoverResult::already());
-    }
-    let backup_ref = match to {
-        Engine::Hermes => match may_switch(conn, org, now) {
-            Ok(path) => Some(path),
-            Err(r) => return Ok(CutoverResult::refused(r)),
-        },
-        Engine::Firstmate => None,
-    };
-    match flip_with(conn, org, to, now, |tx| write_engine_row(tx, org, to, backup_ref.as_deref(), now)) {
+fn flip_result(r: Result<Preflight, FlipError>) -> Result<CutoverResult, String> {
+    match r {
         Ok(_) => Ok(CutoverResult::done()),
         Err(FlipError::Moved { table, before, after }) => Ok(CutoverResult::refused(moved_refusal(&table, before, after))),
         Err(FlipError::Store(e)) => Err(e),
     }
+}
+
+/// The first stage and the way back (PRD §3.6; build spec section 26 D2). To Hermes: starts the trial, refused unless
+/// `may_start_trial`, then the flip with its count proof; the cut-over time is not set. Back to the first mate: always allowed, with
+/// the same proof and nothing else asked, since it deletes nothing; the cut-over time, if set, is kept, so a later trial resumes as
+/// cut over. Already there: `already`. The caller holds the store's connection for all of it, so no reading lands between the checks
+/// and the flip.
+pub(crate) fn switch(conn: &mut Connection, org: &str, to: Engine, now: i64) -> Result<CutoverResult, String> {
+    if engine_of(conn, org) == to {
+        return Ok(CutoverResult::already());
+    }
+    match to {
+        Engine::Hermes => {
+            let backup_ref = match may_start_trial(conn, org) {
+                Ok(path) => path,
+                Err(r) => return Ok(CutoverResult::refused(r)),
+            };
+            flip_result(flip_with(conn, org, "trial-started", now, |tx| write_engine_row(tx, org, Engine::Hermes, Some(&backup_ref))))
+        }
+        Engine::Firstmate => flip_result(flip_with(conn, org, "switched-back", now, |tx| write_engine_row(tx, org, Engine::Firstmate, None))),
+    }
+}
+
+/// The second stage (rule 14): the trial has run a real task end to end and come back from a restart, so the cut-over is recorded,
+/// with the same count proof. Refused, in order, as `may_finish` says. `already` once recorded (the time is kept across a way back).
+pub(crate) fn finish_cutover(conn: &mut Connection, org: &str, now: i64) -> Result<CutoverResult, String> {
+    if engine_of(conn, org) == Engine::Hermes && cut_over_at_of(conn, org).is_some() {
+        return Ok(CutoverResult::already());
+    }
+    if let Err(r) = may_finish(conn, org, now) {
+        return Ok(CutoverResult::refused(r));
+    }
+    flip_result(flip_with(conn, org, "cut-over", now, |tx| write_cut_over(tx, org, now)))
 }
 
 /// The old crew's tasks that are not finished, which the switch hides and does not close.
@@ -589,14 +641,18 @@ pub struct Drift {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Steps {
     pub backup: Option<StepView>,
+    pub trial: Option<StepView>,
     pub first_task: Option<StepView>,
     pub reboot_check: Option<StepView>,
+    pub cut_over: Option<StepView>,
 }
 
 /// What Settings → The engine → Cut-over draws. Only reads.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CutoverView {
     pub engine: &'static str,
+    /// `firstmate`, `trial` (the Hermes engine in use, rule 14 not yet met) or `cut-over`.
+    pub stage: &'static str,
     pub steps: Steps,
     pub backup_ref: Option<String>,
     pub cut_over_at: Option<i64>,
@@ -604,7 +660,10 @@ pub struct CutoverView {
     pub archive: Archive,
     pub candidates: Vec<Candidate>,
     pub preflight: Option<Preflight>,
+    /// What starting the trial would say now.
     pub can_switch: CanSwitch,
+    /// What recording the cut-over would say now.
+    pub can_finish: CanSwitch,
     pub can_switch_back: bool,
     pub restart_check_note: String,
     pub backup_drift: Vec<Drift>,
@@ -670,18 +729,29 @@ pub(crate) fn status(conn: &Connection, org: &str, now: i64) -> Result<CutoverVi
         use rusqlite::OptionalExtension;
         conn.query_row("SELECT backup_ref, cut_over_at FROM engine_state WHERE org_id = ?1", params![org], |r| Ok((r.get(0)?, r.get(1)?))).optional().map_err(db)?.unwrap_or((None, None))
     };
+    let said = |r: Result<(), Refusal>| match r {
+        Ok(()) => CanSwitch { ok: true, reason: None, why: None },
+        Err(r) => CanSwitch { ok: false, reason: Some(r.reason.into()), why: Some(r.why) },
+    };
     let can_switch = if engine == Engine::Hermes {
         CanSwitch { ok: false, reason: Some("already".into()), why: Some("The Hermes engine is already the engine in use.".into()) }
     } else {
-        match may_switch(conn, org, now) {
-            Ok(_) => CanSwitch { ok: true, reason: None, why: None },
-            Err(r) => CanSwitch { ok: false, reason: Some(r.reason.into()), why: Some(r.why) },
-        }
+        said(may_start_trial(conn, org).map(|_| ()))
+    };
+    let can_finish = if engine == Engine::Hermes && cut_over_at.is_some() {
+        CanSwitch { ok: false, reason: Some("already".into()), why: Some("The cut-over is already recorded.".into()) }
+    } else {
+        said(may_finish(conn, org, now))
+    };
+    let stage = match (engine, cut_over_at) {
+        (Engine::Firstmate, _) => "firstmate",
+        (Engine::Hermes, None) => "trial",
+        (Engine::Hermes, Some(_)) => "cut-over",
     };
     let preflight = {
         use rusqlite::OptionalExtension;
         let detail: Option<String> = conn
-            .query_row("SELECT detail FROM engine_cutover_steps WHERE org_id = ?1 AND kind IN ('switched', 'switched-back') ORDER BY id DESC LIMIT 1", params![org], |r| r.get(0))
+            .query_row("SELECT detail FROM engine_cutover_steps WHERE org_id = ?1 AND kind IN ('trial-started', 'cut-over', 'switched-back') ORDER BY id DESC LIMIT 1", params![org], |r| r.get(0))
             .optional()
             .map_err(db)?
             .flatten();
@@ -695,14 +765,22 @@ pub(crate) fn status(conn: &Connection, org: &str, now: i64) -> Result<CutoverVi
     };
     Ok(CutoverView {
         engine: engine.as_str(),
-        steps: Steps { backup: latest_step(conn, org, "backup").map_err(db)?, first_task: first.clone(), reboot_check: latest_step(conn, org, "reboot-check").map_err(db)? },
+        stage,
+        steps: Steps {
+            backup: latest_step(conn, org, "backup").map_err(db)?,
+            trial: latest_step(conn, org, "trial-started").map_err(db)?,
+            first_task: first.clone(),
+            reboot_check: latest_step(conn, org, "reboot-check").map_err(db)?,
+            cut_over: latest_step(conn, org, "cut-over").map_err(db)?,
+        },
         backup_ref,
         cut_over_at,
         old_open: old_open_of(conn, org).map_err(db)?,
         archive: archive_of(conn, org).map_err(db)?,
-        candidates: if first.is_some() { Vec::new() } else { candidates_of(conn, org).map_err(db)? },
+        candidates: if first.is_some() || engine != Engine::Hermes { Vec::new() } else { candidates_of(conn, org).map_err(db)? },
         preflight,
         can_switch,
+        can_finish,
         can_switch_back: engine == Engine::Hermes,
         restart_check_note: if provable { String::new() } else { RESTART_BY_WORD.to_string() },
         backup_drift: drift_of(conn, org),
@@ -773,6 +851,21 @@ pub async fn crew_record_reboot_check(app: AppHandle) -> Result<CutoverResult, C
     .map_err(|e| CrewError::internal(format!("the record did not finish: {e}")))?
 }
 
+/// The second stage: records the cut-over (rule 14) once the trial has run a real task and come back from a restart, or says which
+/// condition is missing. Nothing else changes: the pages are already the engine's.
+#[tauri::command]
+pub async fn crew_finish_cutover(app: AppHandle) -> Result<CutoverResult, CrewError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = app.state::<Store>();
+        let mut conn = store.conn();
+        let result = finish_cutover(&mut conn, store.org_id(), now_ms()).map_err(store_failed("could not record the cut-over"))?;
+        log::info!("crew: cut-over {:?}", result.outcome);
+        Ok(result)
+    })
+    .await
+    .map_err(|e| CrewError::internal(format!("the cut-over did not finish: {e}")))?
+}
+
 /// `to` as the page says it.
 fn engine_named(to: &str) -> Option<Engine> {
     match to {
@@ -782,7 +875,7 @@ fn engine_named(to: &str) -> Option<Engine> {
     }
 }
 
-/// The switch, either way. The page asks the captain first; the refusals here do not depend on that. After a switch the crew's pages
+/// The first stage and the way back, as the page asks for them. The page asks the captain first; the refusals here do not depend on that. After a switch the crew's pages
 /// are told and the readers read at once, so the pages the captain meets are the new engine's.
 #[tauri::command]
 pub async fn crew_set_engine(app: AppHandle, to: String) -> Result<CutoverResult, CrewError> {
@@ -874,31 +967,36 @@ mod tests {
         conn.query_row("SELECT engine, cut_over_at, backup_ref FROM engine_state WHERE org_id = ?1", params![org], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap()
     }
 
-    /// Fails if the flip does not set the engine, the backup reference and (the first time only) the cut-over time, in the same
-    /// transaction as its step, with the count of every old table before and after in that step.
+    /// Fails if the trial's start does not set the engine and the backup reference and leave the cut-over time alone, if the cut-over
+    /// does not set that time (once, kept after), or if any of the three steps is not in the same transaction as its write with the
+    /// count of every old table before and after in its detail.
     #[test]
-    fn the_flip_sets_the_engine_and_records_the_step_with_the_counts_in_one_transaction() {
+    fn each_step_sets_its_own_row_and_records_the_counts_in_one_transaction() {
         let (_d, store) = open();
         let org = store.org_id().to_string();
         seed_old_era(&store.conn(), &org);
         let mut conn = store.conn();
-        let p = flip_with(&mut conn, &org, Engine::Hermes, NOW, |tx| write_engine_row(tx, &org, Engine::Hermes, Some("/b/kinas.sqlite"), NOW)).unwrap();
+        let p = flip_with(&mut conn, &org, "trial-started", NOW, |tx| write_engine_row(tx, &org, Engine::Hermes, Some("/b/kinas.sqlite"))).unwrap();
         assert_eq!(p.before, p.after);
         assert!(p.before.contains(&TableRows { table: "crew_tasks".into(), rows: 1 }) && p.before.contains(&TableRows { table: "factory_events".into(), rows: 1 }));
         assert!(p.before.iter().all(|t| !t.table.starts_with("engine_") && !t.table.starts_with("sqlite_")), "only the old era's tables are counted: {:?}", p.before);
         assert!(p.before.iter().any(|t| t.table == "orgs") && p.before.iter().any(|t| t.table == "schema_migrations") && p.before.iter().any(|t| t.table == "settings"), "every table, not only the crew's");
-        assert_eq!(engine_row(&conn, &org), ("hermes".into(), Some(NOW), Some("/b/kinas.sqlite".into())));
-        assert_eq!(step_kinds(&conn), ["switched"]);
+        assert_eq!(engine_row(&conn, &org), ("hermes".into(), None, Some("/b/kinas.sqlite".into())), "the trial does not set the cut-over time");
+        assert_eq!(step_kinds(&conn), ["trial-started"]);
         let detail: String = conn.query_row("SELECT detail FROM engine_cutover_steps", [], |r| r.get(0)).unwrap();
         let parsed: Preflight = serde_json::from_str(&detail).unwrap();
         assert_eq!(parsed, p, "both lists are in the step's detail");
-        // Back: always the same proof, the first switch's time is kept and the reference is left as it was.
-        let p2 = flip_with(&mut conn, &org, Engine::Firstmate, NOW + 10, |tx| write_engine_row(tx, &org, Engine::Firstmate, None, NOW + 10)).unwrap();
+        let p1 = flip_with(&mut conn, &org, "cut-over", NOW + 5, |tx| write_cut_over(tx, &org, NOW + 5)).unwrap();
+        assert_eq!(p1.before, p1.after);
+        assert_eq!(engine_row(&conn, &org), ("hermes".into(), Some(NOW + 5), Some("/b/kinas.sqlite".into())));
+        // Back: always the same proof, the cut-over time and the reference are left as they were.
+        let p2 = flip_with(&mut conn, &org, "switched-back", NOW + 10, |tx| write_engine_row(tx, &org, Engine::Firstmate, None)).unwrap();
         assert_eq!(p2.before, p2.after);
-        assert_eq!(engine_row(&conn, &org), ("firstmate".into(), Some(NOW), Some("/b/kinas.sqlite".into())));
-        flip_with(&mut conn, &org, Engine::Hermes, NOW + 20, |tx| write_engine_row(tx, &org, Engine::Hermes, Some("/b/2.sqlite"), NOW + 20)).unwrap();
-        assert_eq!(engine_row(&conn, &org), ("hermes".into(), Some(NOW), Some("/b/2.sqlite".into())), "cut_over_at is the first switch's");
-        assert_eq!(step_kinds(&conn), ["switched", "switched-back", "switched"]);
+        assert_eq!(engine_row(&conn, &org), ("firstmate".into(), Some(NOW + 5), Some("/b/kinas.sqlite".into())));
+        flip_with(&mut conn, &org, "trial-started", NOW + 20, |tx| write_engine_row(tx, &org, Engine::Hermes, Some("/b/2.sqlite"))).unwrap();
+        flip_with(&mut conn, &org, "cut-over", NOW + 30, |tx| write_cut_over(tx, &org, NOW + 30)).unwrap();
+        assert_eq!(engine_row(&conn, &org), ("hermes".into(), Some(NOW + 5), Some("/b/2.sqlite".into())), "cut_over_at is the first one's");
+        assert_eq!(step_kinds(&conn), ["trial-started", "cut-over", "switched-back", "trial-started", "cut-over"]);
     }
 
     /// The required negative control: a flip that also writes, rewrites or deletes a row of an old table is caught, the whole
@@ -906,6 +1004,7 @@ mod tests {
     /// look at every old table, or if a caught flip leaves anything behind.
     #[test]
     fn a_flip_that_moves_an_old_table_is_caught_and_rolled_back() {
+        const PROVEN: [&str; 3] = ["trial-started", "cut-over", "switched-back"];
         let moves: [(&str, &str); 5] = [
             ("crew_tasks", "INSERT INTO crew_tasks (org_id, id, kind, snapshot_generated, first_seen_at, last_seen_at) VALUES ('ORG', 'sneak', 'ship', 'g', 1, 1)"),
             ("crew_decisions", "DELETE FROM crew_decisions"),
@@ -913,25 +1012,25 @@ mod tests {
             ("settings", "INSERT INTO settings (org_id, key, value) VALUES ('ORG', 'sneaky', '1')"),
             ("usage_daily", "INSERT INTO usage_daily (org_id, date, provider, model, harness, machine) VALUES ('ORG', '2026-12-01', 'p', 'm', 'pi', 'mac')"),
         ];
-        for (table, sql) in moves {
+        for (table, sql, kind) in moves.iter().flat_map(|(t, q)| PROVEN.iter().map(move |k| (*t, *q, *k))) {
             let (_d, store) = open();
             let org = store.org_id().to_string();
             seed_old_era(&store.conn(), &org);
             let mut conn = store.conn();
             let before = all_counts(&conn).unwrap();
             let sql = sql.replace("ORG", &org);
-            let r = flip_with(&mut conn, &org, Engine::Hermes, NOW, |tx| {
-                write_engine_row(tx, &org, Engine::Hermes, Some("/b/kinas.sqlite"), NOW)?;
+            let r = flip_with(&mut conn, &org, kind, NOW, |tx| {
+                write_engine_row(tx, &org, Engine::Hermes, Some("/b/kinas.sqlite"))?;
                 tx.execute(&sql, [])?;
                 Ok(())
             });
             match r {
                 Err(FlipError::Moved { table: t, .. }) => assert_eq!(t, table),
-                other => panic!("{table}: expected the flip to be caught, got {other:?}"),
+                other => panic!("{kind}, {table}: expected the step to be caught, got {other:?}"),
             }
-            assert_eq!(all_counts(&conn).unwrap(), before, "{table}: nothing is left behind");
-            assert_eq!(engine_of(&conn, &org), Engine::Firstmate, "{table}: the engine row was rolled back");
-            assert!(step_kinds(&conn).is_empty(), "{table}: no step was kept");
+            assert_eq!(all_counts(&conn).unwrap(), before, "{kind}, {table}: nothing is left behind");
+            assert_eq!(engine_of(&conn, &org), Engine::Firstmate, "{kind}, {table}: the engine row was rolled back");
+            assert!(step_kinds(&conn).is_empty(), "{kind}, {table}: no step was kept");
         }
     }
 
@@ -943,8 +1042,8 @@ mod tests {
             let (_d, store) = open();
             let org = store.org_id().to_string();
             let mut conn = store.conn();
-            let r = flip_with(&mut conn, &org, Engine::Hermes, NOW, |tx| {
-                write_engine_row(tx, &org, Engine::Hermes, None, NOW)?;
+            let r = flip_with(&mut conn, &org, "trial-started", NOW, |tx| {
+                write_engine_row(tx, &org, Engine::Hermes, None)?;
                 tx.execute_batch(sql)
             });
             assert!(matches!(r, Err(FlipError::Moved { .. })), "{sql}: {r:?}");
@@ -959,8 +1058,8 @@ mod tests {
         let (_d, store) = open();
         let org = store.org_id().to_string();
         let mut conn = store.conn();
-        let p = flip_with(&mut conn, &org, Engine::Hermes, NOW, |tx| {
-            write_engine_row(tx, &org, Engine::Hermes, None, NOW)?;
+        let p = flip_with(&mut conn, &org, "trial-started", NOW, |tx| {
+            write_engine_row(tx, &org, Engine::Hermes, None)?;
             tx.execute("INSERT INTO engine_tasks (org_id, id, project, title, lane, first_seen_at, last_seen_at) VALUES (?1, 't_00000001', 'p', 't', 'pi-local', 1, 1)", params![org])?;
             Ok(())
         })
@@ -979,9 +1078,10 @@ mod tests {
         conn.execute_batch(sql).unwrap_or_else(|e| panic!("{e}: {sql}"));
     }
 
-    /// The engine row, as a reading leaves it: up, read just now, with a restart marker; and the crew reader's row, ok.
+    /// The engine row, as a reading leaves it (a reading arrives only while the Hermes engine is in use): up, read just now, with a restart
+    /// marker; and the crew reader's row, ok. Where the row is made by this, the engine is Hermes.
     fn engine_read(conn: &Connection, org: &str, at: i64, epoch: &str) {
-        exec(conn, &format!("INSERT INTO engine_state (org_id, engine, observed_at, status, events_epoch) VALUES ('{org}', 'firstmate', {at}, 'up', '{epoch}') ON CONFLICT (org_id) DO UPDATE SET observed_at = {at}, status = 'up', events_epoch = '{epoch}'"));
+        exec(conn, &format!("INSERT INTO engine_state (org_id, engine, observed_at, status, events_epoch) VALUES ('{org}', 'hermes', {at}, 'up', '{epoch}') ON CONFLICT (org_id) DO UPDATE SET observed_at = {at}, status = 'up', events_epoch = '{epoch}'"));
         exec(conn, &format!("INSERT OR REPLACE INTO reader_status (org_id, reader, state, last_attempt_at, last_success_at, stale_after_ms, dead_after_ms) VALUES ('{org}', 'crew', 'ok', {at}, {at}, 60000, 600000)"));
     }
 
@@ -1072,6 +1172,7 @@ mod tests {
         }
         let (_d, store) = open();
         let org = store.org_id().to_string();
+        engine_read(&store.conn(), &org, NOW, "e100");
         let (got, _) = refused(record_first_task(&store.conn(), &org, "t_00000099", NOW));
         assert_eq!(got, "task-unknown");
     }
@@ -1320,8 +1421,8 @@ mod tests {
         assert!(words.iter().any(|w| planted.contains(w)));
     }
 
-    /// A store ready for the switch in every way but the ones a test removes: an address saved, a first task recorded, a backup taken
-    /// into a scratch root, a restart seen (the marker changed), and a fresh reading that says up. Returns what a test needs to break it.
+    /// A store ready to start the trial in every way but the ones a test removes: an address saved, the old era's rows, an engine task
+    /// that went the whole way (not yet recorded), and a verified backup in a scratch root. The engine in use is the first mate.
     struct Ready {
         _data: tempfile::TempDir,
         root: tempfile::TempDir,
@@ -1336,84 +1437,92 @@ mod tests {
             let conn = store.conn();
             crate::place::save_engine(&conn, &org, "engine@203.0.113.25", "lab").unwrap();
             seed_old_era(&conn, &org);
-            engine_read(&conn, &org, NOW, "e100");
             seed_first_task(&conn, &org, TASK);
-            assert_eq!(record_first_task(&conn, &org, TASK, NOW).unwrap(), CutoverResult::done());
             assert_eq!(backup_store(&conn, store.path(), root.path(), &org, NOW + 1).unwrap(), CutoverResult::done());
-            engine_read(&conn, &org, NOW + 20_000, "e200");
-            assert_eq!(record_reboot_check(&conn, &org, NOW + 20_001).unwrap(), CutoverResult::done());
         }
         Ready { _data: data, root, store }
     }
 
-    fn state_of(conn: &Connection) -> (BTreeMap<String, i64>, String) {
-        (all_counts(conn).unwrap(), conn.query_row("SELECT engine FROM engine_state", [], |r| r.get(0)).unwrap())
+    /// `ready()` taken through the trial: Hermes in use, the first task and the restart check recorded (the marker changed), and a fresh
+    /// reading that says up at `NOW + 40_000`.
+    fn on_trial_with_rule_14_met() -> Ready {
+        let r = ready();
+        let org = r.store.org_id().to_string();
+        let mut conn = r.store.conn();
+        assert_eq!(switch(&mut conn, &org, Engine::Hermes, NOW + 10_000).unwrap(), CutoverResult::done());
+        engine_read(&conn, &org, NOW + 20_000, "e100");
+        assert_eq!(record_first_task(&conn, &org, TASK, NOW + 20_001).unwrap(), CutoverResult::done());
+        engine_read(&conn, &org, NOW + 40_000, "e200");
+        assert_eq!(record_reboot_check(&conn, &org, NOW + 40_001).unwrap(), CutoverResult::done());
+        drop(conn);
+        r
     }
 
-    /// Fails if any one of the six conditions can be missing and the switch still happens, if the refusals come in another order than
-    /// the one the sentences name them in, if a refusal gives no plain sentence, or if a refusal writes anything.
+    fn state_of(conn: &Connection) -> (BTreeMap<String, i64>, String) {
+        (all_counts(conn).unwrap(), conn.query_row("SELECT COALESCE((SELECT engine FROM engine_state), 'none')", [], |r| r.get(0)).unwrap())
+    }
+
+    fn backup_file(r: &Ready) -> std::path::PathBuf {
+        r.root.path().join(format!("{}-engine-cutover", day_of(NOW + 1))).join("kinas.sqlite")
+    }
+
+    /// Fails if the trial can start with any one of its conditions missing, if the refusals come in another order than no address, no
+    /// backup, a shrunk backup, if a refusal gives no plain sentence, or if a refusal writes anything. It asks for no first task, no
+    /// restart check and no fresh reading: none can exist before the engine's pages are in use.
     #[test]
-    fn the_switch_to_hermes_refuses_each_condition_in_its_order_and_writes_nothing() {
-        let case = |reason: &str, spoil: &dyn Fn(&Ready), at: i64| {
+    fn the_trial_refuses_each_condition_in_its_order_and_writes_nothing() {
+        let case = |reason: &str, spoil: &dyn Fn(&Ready)| {
             let r = ready();
             spoil(&r);
             let mut conn = r.store.conn();
             let before = state_of(&conn);
-            let (got, why) = refused(switch(&mut conn, r.store.org_id(), Engine::Hermes, at));
+            let (got, why) = refused(switch(&mut conn, r.store.org_id(), Engine::Hermes, NOW + 30_000));
             assert_eq!(got, reason, "{why}");
-            assert!(!why.is_empty() && why.ends_with('.') && !why.contains("engine_") && !why.contains('/') || reason == "no-backup" || reason == "backup-shrunk", "{reason}: {why}");
+            assert!(!why.is_empty() && why.ends_with('.') && !why.contains("engine_"), "{reason}: one plain sentence, got {why:?}");
             assert_eq!(state_of(&conn), before, "{reason}: nothing was written");
         };
-        let at = NOW + 30_000;
-        case("no-first-task", &|r| exec(&r.store.conn(), "DELETE FROM engine_cutover_steps WHERE kind = 'first-real-task'"), at);
-        case("no-reboot-check", &|r| exec(&r.store.conn(), "DELETE FROM engine_cutover_steps WHERE kind = 'reboot-check'"), at);
-        case("no-backup", &|r| exec(&r.store.conn(), "DELETE FROM engine_cutover_steps WHERE kind = 'backup'"), at);
-        case("no-backup", &|r| std::fs::remove_file(r.root.path().join(format!("{}-engine-cutover", day_of(NOW + 1))).join("kinas.sqlite")).unwrap(), at);
-        case("no-backup", &|r| std::fs::write(r.root.path().join(format!("{}-engine-cutover", day_of(NOW + 1))).join("kinas.sqlite"), b"not a store at all").unwrap(), at);
+        case("no-address", &|r| exec(&r.store.conn(), "DELETE FROM settings WHERE key = 'engine_target'"));
+        case("no-address", &|r| exec(&r.store.conn(), "DELETE FROM settings WHERE key = 'engine_label'"));
+        case("no-backup", &|r| exec(&r.store.conn(), "DELETE FROM engine_cutover_steps WHERE kind = 'backup'"));
+        case("no-backup", &|r| std::fs::remove_file(backup_file(r)).unwrap());
+        case("no-backup", &|r| std::fs::write(backup_file(r), b"not a store at all").unwrap());
         case("no-backup", &|r| {
-            let f = r.root.path().join(format!("{}-engine-cutover", day_of(NOW + 1))).join("kinas.sqlite");
+            let f = backup_file(r);
             std::fs::remove_file(&f).unwrap();
             Connection::open(&f).unwrap().execute_batch("CREATE TABLE notes (x); INSERT INTO notes VALUES (1)").unwrap();
-        }, at);
-        case("no-backup", &|r| exec(&r.store.conn(), "UPDATE engine_cutover_steps SET ref = '/no/such/place/kinas.sqlite' WHERE kind = 'backup'"), at);
-        case("no-backup", &|r| exec(&r.store.conn(), "UPDATE engine_cutover_steps SET ref = NULL WHERE kind = 'backup'"), at);
-        case("backup-shrunk", &|r| exec(&r.store.conn(), "DELETE FROM crew_decisions"), at);
-        case("engine-unreachable", &|r| exec(&r.store.conn(), "DELETE FROM settings WHERE key = 'engine_target'"), at);
-        case("engine-unreachable", &|_| {}, NOW + 20_000 + FRESH_MS + 1);
-        case("engine-unreachable", &|r| exec(&r.store.conn(), "UPDATE reader_status SET state = 'error'"), at);
-        case("engine-unreachable", &|r| exec(&r.store.conn(), "UPDATE engine_state SET status = 'down'"), at);
-        // The order: with everything missing, the first one named is the first task; each one given moves the refusal on.
+        });
+        case("no-backup", &|r| exec(&r.store.conn(), "UPDATE engine_cutover_steps SET ref = '/no/such/place/kinas.sqlite' WHERE kind = 'backup'"));
+        case("no-backup", &|r| exec(&r.store.conn(), "UPDATE engine_cutover_steps SET ref = NULL WHERE kind = 'backup'"));
+        case("backup-shrunk", &|r| exec(&r.store.conn(), "DELETE FROM crew_decisions"));
+        // The order: with everything missing the first one named is the address; each one given moves the refusal on.
         let (_d, store) = open();
         let org = store.org_id().to_string();
         let mut conn = store.conn();
-        assert_eq!(refused(switch(&mut conn, &org, Engine::Hermes, NOW)).0, "no-first-task");
-        engine_read(&conn, &org, NOW, "e100");
-        seed_first_task(&conn, &org, TASK);
-        record_first_task(&conn, &org, TASK, NOW).unwrap();
-        assert_eq!(refused(switch(&mut conn, &org, Engine::Hermes, NOW)).0, "no-reboot-check");
-        engine_read(&conn, &org, NOW + 1, "e200");
-        record_reboot_check(&conn, &org, NOW + 1).unwrap();
+        assert_eq!(refused(switch(&mut conn, &org, Engine::Hermes, NOW)).0, "no-address");
+        crate::place::save_engine(&conn, &org, "engine@203.0.113.25", "lab").unwrap();
         assert_eq!(refused(switch(&mut conn, &org, Engine::Hermes, NOW)).0, "no-backup");
     }
 
-    /// The new rows the old crew keeps writing between the backup and the switch are normal, and a table that is not on the grow-only
-    /// list may shrink: the Firstmate collector replaces its workers every read. Fails if either is a refusal.
+    /// Fails if the trial asks for a thing only the cut-over may ask for: a reading, a first task or a restart check; or if rows the old
+    /// crew added since the backup, or a cache that shrank, are refused.
     #[test]
-    fn rows_added_since_the_backup_and_a_shrunk_cache_are_not_refusals() {
+    fn the_trial_asks_for_no_reading_no_first_task_and_no_restart_check_and_takes_added_rows() {
         let r = ready();
         let org = r.store.org_id().to_string();
         let mut conn = r.store.conn();
+        assert!(conn.query_row("SELECT count(*) FROM engine_state", [], |r| r.get::<_, i64>(0)).unwrap() == 0, "no reading was ever taken");
         exec(&conn, &format!("INSERT INTO crew_tasks (org_id, id, kind, snapshot_generated, first_seen_at, last_seen_at) VALUES ('{org}', 'old-more', 'ship', 'g', 1, 1)"));
         exec(&conn, &format!("INSERT INTO crew_workers (org_id, task_id, session, pane_id, alive, observed_at) VALUES ('{org}', 'old-9c2e', 's', 'w1:p1', 1, 3)"));
         exec(&conn, "DELETE FROM crew_workers");
         assert_eq!(switch(&mut conn, &org, Engine::Hermes, NOW + 30_000).unwrap(), CutoverResult::done());
+        assert_eq!(step_kinds(&conn), ["backup", "trial-started"]);
     }
 
-    /// Fails if the switch does not set the engine, the backup reference to the copy's address and the cut-over time, record the
-    /// step with the counts, answer `already` the second time, or if switching back is not always allowed with nothing else
-    /// asked (no backup, no fresh reading), keeps the first cut-over time, records its own step and leaves every engine row.
+    /// Fails if the trial sets the engine and the backup reference but also the cut-over time, if starting it twice is not `already`,
+    /// if the way back is not always allowed with nothing asked (no backup, no address, no reading) and keeps the cut-over time and the
+    /// reference, or if a later trial after a cut-over resumes as cut over with only the backup's checks.
     #[test]
-    fn the_switch_and_the_way_back() {
+    fn the_trial_the_way_back_and_a_trial_resumed_after_a_cut_over() {
         let r = ready();
         let org = r.store.org_id().to_string();
         let mut conn = r.store.conn();
@@ -1421,20 +1530,96 @@ mod tests {
         let engine_rows_before = conn.query_row("SELECT count(*) FROM engine_tasks", [], |r| r.get::<_, i64>(0)).unwrap();
         let at = NOW + 30_000;
         assert_eq!(switch(&mut conn, &org, Engine::Hermes, at).unwrap(), CutoverResult::done());
-        let backup_file = latest_step(&conn, &org, "backup").unwrap().unwrap().reference.unwrap();
-        assert_eq!(engine_row(&conn, &org), ("hermes".into(), Some(at), Some(backup_file.clone())));
+        let backup_ref = latest_step(&conn, &org, "backup").unwrap().unwrap().reference.unwrap();
+        assert_eq!(engine_row(&conn, &org), ("hermes".into(), None, Some(backup_ref.clone())));
         assert_eq!(old_counts(&conn).unwrap(), counts_before, "every old table, as it was");
         assert_eq!(switch(&mut conn, &org, Engine::Hermes, at + 1).unwrap(), CutoverResult::already());
-        // Back, with the reading long stale and the backup gone from the steps' sight: nothing is asked.
-        exec(&conn, "UPDATE reader_status SET state = 'error'");
+        // Back, with nothing in order: nothing is asked.
         exec(&conn, "DELETE FROM settings WHERE key = 'engine_target'");
+        std::fs::remove_file(backup_file(&r)).unwrap();
         let counts_before_back = old_counts(&conn).unwrap();
         assert_eq!(switch(&mut conn, &org, Engine::Firstmate, at + 2).unwrap(), CutoverResult::done());
-        assert_eq!(engine_row(&conn, &org), ("firstmate".into(), Some(at), Some(backup_file)), "the first switch's time is kept");
+        assert_eq!(engine_row(&conn, &org), ("firstmate".into(), None, Some(backup_ref.clone())));
         assert_eq!(old_counts(&conn).unwrap(), counts_before_back);
         assert_eq!(conn.query_row("SELECT count(*) FROM engine_tasks", [], |r| r.get::<_, i64>(0)).unwrap(), engine_rows_before, "the engine's rows stay");
         assert_eq!(switch(&mut conn, &org, Engine::Firstmate, at + 3).unwrap(), CutoverResult::already());
-        assert_eq!(step_kinds(&conn), ["first-real-task", "backup", "reboot-check", "switched", "switched-back"]);
+        assert_eq!(step_kinds(&conn), ["backup", "trial-started", "switched-back"]);
+        // A cut-over once made is kept across a way back, and a later trial resumes as cut over (only the trial's checks, the backup's among them).
+        let done = on_trial_with_rule_14_met();
+        let org = done.store.org_id().to_string();
+        let mut conn = done.store.conn();
+        assert_eq!(finish_cutover(&mut conn, &org, NOW + 40_002).unwrap(), CutoverResult::done());
+        assert_eq!(switch(&mut conn, &org, Engine::Firstmate, NOW + 50_000).unwrap(), CutoverResult::done());
+        assert_eq!(engine_row(&conn, &org).1, Some(NOW + 40_002), "the cut-over time is kept");
+        assert_eq!(status(&conn, &org, NOW + 50_001).unwrap().stage, "firstmate");
+        assert_eq!(switch(&mut conn, &org, Engine::Hermes, NOW + 60_000).unwrap(), CutoverResult::done());
+        assert_eq!(status(&conn, &org, NOW + 60_001).unwrap().stage, "cut-over", "resumed as cut over, with no new first task or restart check");
+        assert_eq!(finish_cutover(&mut conn, &org, NOW + 60_002).unwrap(), CutoverResult::already());
+    }
+
+    /// Fails if the cut-over can be recorded with any one of its conditions missing, if the refusals come in another order than not on
+    /// trial, no first task, no restart check, engine unreachable, if a refusal writes anything, or if recording it sets the time once
+    /// with the count proof in its step and then answers `already`.
+    #[test]
+    fn the_cut_over_refuses_each_condition_in_its_order_and_writes_nothing() {
+        let case = |reason: &str, spoil: &dyn Fn(&Ready), at: i64| {
+            let r = on_trial_with_rule_14_met();
+            spoil(&r);
+            let mut conn = r.store.conn();
+            let before = state_of(&conn);
+            let (got, why) = refused(finish_cutover(&mut conn, r.store.org_id(), at));
+            assert_eq!(got, reason, "{why}");
+            assert!(!why.is_empty() && why.ends_with('.') && !why.contains("engine_"), "{reason}: one plain sentence, got {why:?}");
+            assert_eq!(state_of(&conn), before, "{reason}: nothing was written");
+        };
+        let at = NOW + 40_100;
+        case("not-on-trial", &|r| exec(&r.store.conn(), "UPDATE engine_state SET engine = 'firstmate'"), at);
+        case("no-first-task", &|r| exec(&r.store.conn(), "DELETE FROM engine_cutover_steps WHERE kind = 'first-real-task'"), at);
+        case("no-reboot-check", &|r| exec(&r.store.conn(), "DELETE FROM engine_cutover_steps WHERE kind = 'reboot-check'"), at);
+        case("engine-unreachable", &|_| {}, NOW + 40_000 + FRESH_MS + 1);
+        case("engine-unreachable", &|r| exec(&r.store.conn(), "UPDATE reader_status SET state = 'error'"), at);
+        case("engine-unreachable", &|r| exec(&r.store.conn(), "UPDATE engine_state SET status = 'down'"), at);
+        // The order, with everything missing at once.
+        let r = on_trial_with_rule_14_met();
+        let org = r.store.org_id().to_string();
+        let mut conn = r.store.conn();
+        exec(&conn, "UPDATE engine_state SET engine = 'firstmate'; DELETE FROM engine_cutover_steps WHERE kind IN ('first-real-task','reboot-check'); UPDATE reader_status SET state = 'error'");
+        assert_eq!(refused(finish_cutover(&mut conn, &org, at)).0, "not-on-trial");
+        exec(&conn, "UPDATE engine_state SET engine = 'hermes'");
+        assert_eq!(refused(finish_cutover(&mut conn, &org, at)).0, "no-first-task");
+        exec(&conn, &format!("INSERT INTO engine_cutover_steps (org_id, at, kind) VALUES ('{org}', 1, 'first-real-task')"));
+        assert_eq!(refused(finish_cutover(&mut conn, &org, at)).0, "no-reboot-check");
+        exec(&conn, &format!("INSERT INTO engine_cutover_steps (org_id, at, kind) VALUES ('{org}', 1, 'reboot-check')"));
+        assert_eq!(refused(finish_cutover(&mut conn, &org, at)).0, "engine-unreachable");
+        // And when it is all in order.
+        let r = on_trial_with_rule_14_met();
+        let org = r.store.org_id().to_string();
+        let mut conn = r.store.conn();
+        let counts = old_counts(&conn).unwrap();
+        assert_eq!(finish_cutover(&mut conn, &org, at).unwrap(), CutoverResult::done());
+        assert_eq!(engine_row(&conn, &org).1, Some(at));
+        assert_eq!(old_counts(&conn).unwrap(), counts);
+        let detail: Preflight = serde_json::from_str(latest_step(&conn, &org, "cut-over").unwrap().unwrap().detail.as_deref().unwrap()).unwrap();
+        assert_eq!(detail.before, detail.after);
+        assert_eq!(detail.before.len(), counts.len());
+        assert_eq!(finish_cutover(&mut conn, &org, at + 5).unwrap(), CutoverResult::already());
+        assert_eq!(engine_row(&conn, &org).1, Some(at), "the time is the first one's");
+        assert_eq!(step_kinds(&conn).iter().filter(|k| *k == "cut-over").count(), 1);
+    }
+
+    /// The first task and the restart check are the trial's: with the first mate in use they refuse, in the same sentence, before
+    /// anything else, and write nothing. Fails if either records without the Hermes engine in use.
+    #[test]
+    fn the_first_task_and_the_restart_check_need_the_trial() {
+        let r = ready();
+        let org = r.store.org_id().to_string();
+        let conn = r.store.conn();
+        assert_eq!(refused(record_first_task(&conn, &org, TASK, NOW)).0, "not-on-trial");
+        assert_eq!(refused(record_reboot_check(&conn, &org, NOW)).0, "not-on-trial");
+        engine_read(&conn, &org, NOW, "e100");
+        exec(&conn, "UPDATE engine_state SET engine = 'firstmate'");
+        assert_eq!(refused(record_first_task(&conn, &org, TASK, NOW)).0, "not-on-trial");
+        assert_eq!(step_kinds(&conn), ["backup"]);
     }
 
     /// Fails if the refusal for a moved count names no table or says nothing a person can read.
@@ -1549,13 +1734,14 @@ mod tests {
         let before = all_counts(&conn).unwrap();
         let v = status(&conn, &org, NOW).unwrap();
         assert_eq!(all_counts(&conn).unwrap(), before, "a reading of the status changes nothing");
-        assert_eq!(v.engine, "firstmate");
-        assert_eq!((v.steps.backup.is_none(), v.steps.first_task.is_none(), v.steps.reboot_check.is_none()), (true, true, true));
+        assert_eq!((v.engine, v.stage), ("firstmate", "firstmate"));
+        assert!(v.steps.backup.is_none() && v.steps.trial.is_none() && v.steps.first_task.is_none() && v.steps.reboot_check.is_none() && v.steps.cut_over.is_none());
         assert_eq!((v.backup_ref, v.cut_over_at, v.preflight), (None, None, None));
         assert_eq!(v.old_open, OldOpen { count: 3, names: vec!["First open".into(), "Second open".into(), "old-untitled".into()] }, "oldest first; an untitled task is named by its id");
         assert_eq!(v.archive, Archive { tasks: 5, decisions: 2, factory_weeks: 3 }, "five events on five days of three weeks");
-        assert_eq!((v.can_switch.ok, v.can_switch.reason.as_deref()), (false, Some("no-first-task")));
-        assert!(v.can_switch.why.is_some() && !v.can_switch_back && v.backup_drift.is_empty() && v.candidates.is_empty());
+        assert_eq!((v.can_switch.ok, v.can_switch.reason.as_deref()), (false, Some("no-address")));
+        assert_eq!((v.can_finish.ok, v.can_finish.reason.as_deref()), (false, Some("not-on-trial")));
+        assert!(v.can_switch.why.is_some() && v.can_finish.why.is_some() && !v.can_switch_back && v.backup_drift.is_empty() && v.candidates.is_empty());
     }
 
     /// Fails if a qualifying task is not offered as a candidate, a non-qualifying one is, or the offer outlives the record.
@@ -1594,42 +1780,61 @@ mod tests {
         assert_eq!(status(&conn, &org, NOW).unwrap().restart_check_note, RESTART_BY_WORD, "the first task recorded none: the check can only be the captain's word");
     }
 
-    /// Fails if the view does not follow the whole cut-over: switch allowed when the six hold, the pre-flight lists after the switch,
-    /// the archive and the backup's reference, the way back offered, rows added to old tables since the backup shown as drift (and
-    /// none of the engine's), and a table that shrank not hidden.
+    /// Fails if the view does not follow the whole way: the trial allowed when the address and the backup are, the stage naming where it is
+    /// (first mate, trial, cut-over), the cut-over allowed only when rule 14 is met, the pre-flight of the latest step, the archive
+    /// and the backup's reference, the way back offered, and rows added to old tables since the backup shown as drift.
     #[test]
-    fn the_status_view_follows_the_switch_and_shows_what_moved_since_the_backup() {
+    fn the_status_view_follows_the_trial_and_the_cut_over_and_shows_what_moved_since_the_backup() {
         let r = ready();
         let org = r.store.org_id().to_string();
         let mut conn = r.store.conn();
         let at = NOW + 30_000;
         let v = status(&conn, &org, at).unwrap();
         assert!(v.can_switch.ok && v.can_switch.reason.is_none() && v.can_switch.why.is_none());
-        assert!(v.steps.backup.is_some() && v.steps.first_task.is_some() && v.steps.reboot_check.is_some() && v.preflight.is_none() && !v.can_switch_back);
-        // The old crew keeps writing before the switch: shown, not refused.
+        assert_eq!((v.stage, v.can_finish.reason.as_deref()), ("firstmate", Some("not-on-trial")));
+        assert!(v.steps.backup.is_some() && v.steps.first_task.is_none() && v.preflight.is_none() && !v.can_switch_back && v.candidates.is_empty(), "no candidate offered before the engine is in use");
+        // The old crew keeps writing before the trial: shown, not refused.
         exec(&conn, &format!("INSERT INTO crew_tasks (org_id, id, kind, snapshot_generated, first_seen_at, last_seen_at) VALUES ('{org}', 'old-more', 'ship', 'g', 1, 1)"));
-        exec(&conn, &format!("INSERT INTO engine_events (org_id, task_id, project, word, at) VALUES ('{org}', '{TASK}', 'p', 'merged', 9)"));
         let v = status(&conn, &org, at).unwrap();
         assert_eq!(v.backup_drift, vec![Drift { table: "crew_tasks".into(), backup_rows: 1, live_rows: 2 }], "only old tables, only those that differ");
         assert!(v.can_switch.ok);
+        // The trial.
         assert_eq!(switch(&mut conn, &org, Engine::Hermes, at).unwrap(), CutoverResult::done());
         let v = status(&conn, &org, at).unwrap();
-        assert_eq!(v.engine, "hermes");
+        assert_eq!((v.engine, v.stage), ("hermes", "trial"));
         assert_eq!((v.can_switch.ok, v.can_switch.reason.as_deref()), (false, Some("already")));
-        assert!(v.can_switch_back);
-        assert_eq!(v.cut_over_at, Some(at));
+        assert!(v.can_switch_back && v.cut_over_at.is_none() && v.steps.trial.as_ref().map(|s| s.at) == Some(at) && v.steps.cut_over.is_none());
         assert_eq!(v.backup_ref, v.steps.backup.as_ref().and_then(|s| s.reference.clone()));
-        let p = v.preflight.expect("the pre-flight is shown");
+        assert_eq!(v.candidates.iter().map(|c| c.task_id.as_str()).collect::<Vec<_>>(), [TASK], "the merged task qualifies and is offered once the engine is in use");
+        let p = v.preflight.clone().expect("the pre-flight is shown");
         assert_eq!(p.before, p.after);
         assert!(p.after.contains(&TableRows { table: "crew_tasks".into(), rows: 2 }));
         assert_eq!(v.archive, Archive { tasks: 2, decisions: 1, factory_weeks: 1 });
-        // After switching back the pre-flight is the way back's.
-        switch(&mut conn, &org, Engine::Firstmate, at + 1).unwrap();
-        let v = status(&conn, &org, at + 1).unwrap();
-        assert_eq!(v.engine, "firstmate");
+        // Rule 14 is not met: the cut-over says what is missing, in order.
+        assert_eq!(v.can_finish.reason.as_deref(), Some("no-first-task"));
+        engine_read(&conn, &org, at + 1_000, "e100");
+        let v = status(&conn, &org, at + 1_001).unwrap();
+        record_first_task(&conn, &org, TASK, at + 1_002).unwrap();
+        assert_eq!(status(&conn, &org, at + 1_003).unwrap().can_finish.reason.as_deref(), Some("no-reboot-check"));
+        engine_read(&conn, &org, at + 2_000, "e200");
+        record_reboot_check(&conn, &org, at + 2_001).unwrap();
+        let v = status(&conn, &org, at + 2_002).unwrap();
+        assert!(v.can_finish.ok && v.can_finish.reason.is_none() && v.can_finish.why.is_none());
+        assert!(v.steps.first_task.is_some() && v.steps.reboot_check.is_some() && v.candidates.is_empty());
+        // Cut over.
+        assert_eq!(finish_cutover(&mut conn, &org, at + 2_003).unwrap(), CutoverResult::done());
+        let v = status(&conn, &org, at + 2_004).unwrap();
+        assert_eq!((v.stage, v.cut_over_at), ("cut-over", Some(at + 2_003)));
+        assert_eq!((v.can_finish.ok, v.can_finish.reason.as_deref()), (false, Some("already")));
+        assert_eq!(v.steps.cut_over.as_ref().map(|s| s.at), Some(at + 2_003));
         assert!(v.preflight.is_some());
-        let steps: i64 = conn.query_row("SELECT count(*) FROM engine_cutover_steps WHERE kind IN ('switched','switched-back')", [], |r| r.get(0)).unwrap();
-        assert_eq!(steps, 2);
+        // After switching back the pre-flight is the way back's, and the stage is the first mate's again.
+        switch(&mut conn, &org, Engine::Firstmate, at + 3_000).unwrap();
+        let v = status(&conn, &org, at + 3_001).unwrap();
+        assert_eq!((v.engine, v.stage, v.cut_over_at), ("firstmate", "firstmate", Some(at + 2_003)));
+        assert!(v.preflight.is_some());
+        let proven: i64 = conn.query_row("SELECT count(*) FROM engine_cutover_steps WHERE kind IN ('trial-started','cut-over','switched-back')", [], |r| r.get(0)).unwrap();
+        assert_eq!(proven, 3);
     }
 
     /// The names the page reads are the contract with the UI: fails if a field is renamed, dropped or made to vanish when empty
@@ -1641,8 +1846,10 @@ mod tests {
         let v = serde_json::to_value(status(&store.conn(), &org, NOW).unwrap()).unwrap();
         let mut keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
         keys.sort_unstable();
-        assert_eq!(keys, ["archive", "backup_drift", "backup_ref", "can_switch", "can_switch_back", "candidates", "cut_over_at", "engine", "old_open", "preflight", "restart_check_note", "steps"]);
-        assert_eq!(v["steps"], serde_json::json!({"backup": null, "first_task": null, "reboot_check": null}));
+        assert_eq!(keys, ["archive", "backup_drift", "backup_ref", "can_finish", "can_switch", "can_switch_back", "candidates", "cut_over_at", "engine", "old_open", "preflight", "restart_check_note", "stage", "steps"]);
+        assert_eq!(v["stage"], "firstmate");
+        assert_eq!(v["steps"], serde_json::json!({"backup": null, "trial": null, "first_task": null, "reboot_check": null, "cut_over": null}));
+        assert!(v["can_finish"]["reason"].is_string() && v["can_finish"]["why"].is_string());
         assert_eq!(v["old_open"], serde_json::json!({"count": 0, "names": []}));
         assert_eq!(v["archive"], serde_json::json!({"tasks": 0, "decisions": 0, "factory_weeks": 0}));
         assert_eq!(v["can_switch"]["ok"], false);
@@ -1760,11 +1967,8 @@ mod tests {
         assert!(named(&shown, "the engine's factory").contains(TASK));
         // Showing the pages wrote nothing to the old era, and the switch moved no count.
         assert_eq!(old_rows(&conn), rows_before, "no old row was touched by the switch or by any page");
-        let mut counts_now = all_counts(&conn).unwrap();
-        counts_now.remove("engine_cutover_steps");
-        let mut expected = counts_before.clone();
-        expected.remove("engine_cutover_steps");
-        assert_eq!(counts_now, expected);
+        let old_only = |c: BTreeMap<String, i64>| -> BTreeMap<String, i64> { c.into_iter().filter(|(t, _)| !t.starts_with("engine_")).collect() };
+        assert_eq!(old_only(all_counts(&conn).unwrap()), old_only(counts_before.clone()), "every table that is not the engine's");
         // The old era read for the archive line and the open items is the status view's, and says its counts.
         let v = status(&conn, &org, at).unwrap();
         assert_eq!((v.archive.tasks, v.archive.decisions, v.old_open.count), (2, 2, 1));
@@ -1979,16 +2183,12 @@ mod tests {
             note(format!("{table}\t{rows}\t{}", after.unwrap()));
         }
         note(format!("schema text of {} pre-existing tables and indexes: byte-identical. New by the migrations: {}", schema_before.len(), added.join(", ")));
-        // 3. The fake first task, in the copy only, and the steps.
+        // 3. The fake merged task, in the copy only, and the backup into a scratch root.
         crate::place::save_engine(&conn, &org, "engine@203.0.113.25", "lab").unwrap();
-        engine_read(&conn, &org, NOW, "e100");
         seed_first_task(&conn, &org, TASK);
-        assert_eq!(record_first_task(&conn, &org, TASK, NOW).unwrap(), CutoverResult::done());
         let root = out.join("scratch-backups");
         assert_eq!(backup_store(&conn, store.path(), &root, &org, NOW + 1).unwrap(), CutoverResult::done());
-        engine_read(&conn, &org, NOW + 20_000, "e200");
-        assert_eq!(record_reboot_check(&conn, &org, NOW + 20_001).unwrap(), CutoverResult::done());
-        // 4. The switch, with every table counted around it.
+        // 4. The trial, with every table counted around it.
         let at = NOW + 30_000;
         let dump_before = old_tables_dump(&conn);
         let before = all_counts(&conn).unwrap();
@@ -2000,7 +2200,7 @@ mod tests {
             ids.into_iter().collect()
         };
         assert_eq!(switch(&mut conn, &org, Engine::Hermes, at).unwrap(), CutoverResult::done());
-        let after_hermes = all_counts(&conn).unwrap();
+        let after_trial = all_counts(&conn).unwrap();
         // 5. Every reader, with none of the old era's rows in it.
         let shown = everything_the_app_shows(&conn, &org, at, &old_ids, TASK);
         for (reader, out_text) in &shown {
@@ -2015,21 +2215,37 @@ mod tests {
         assert!(snapshot["decisions"].as_array().unwrap().iter().all(|d| d["task_id"].as_str().unwrap().starts_with("t_")), "every decision is the engine's");
         assert_eq!(shown.iter().find(|(n, _)| *n == "the factory data command").unwrap().1, "[]");
         let v = status(&conn, &org, at).unwrap();
-        note("## 2. The switch: every table's rows before it, after it, and after switching back".into());
-        // 6. And back.
-        assert_eq!(switch(&mut conn, &org, Engine::Firstmate, at + 1).unwrap(), CutoverResult::done());
+        // 6. Rule 14 in the trial, and the cut-over.
+        engine_read(&conn, &org, at + 1_000, "e100");
+        assert_eq!(record_first_task(&conn, &org, TASK, at + 1_001).unwrap(), CutoverResult::done());
+        engine_read(&conn, &org, at + 2_000, "e200");
+        assert_eq!(record_reboot_check(&conn, &org, at + 2_001).unwrap(), CutoverResult::done());
+        assert_eq!(finish_cutover(&mut conn, &org, at + 2_002).unwrap(), CutoverResult::done());
+        let after_cut_over = all_counts(&conn).unwrap();
+        // 7. And back.
+        assert_eq!(switch(&mut conn, &org, Engine::Firstmate, at + 3_000).unwrap(), CutoverResult::done());
         let after_back = all_counts(&conn).unwrap();
+        note("## 2. The trial, the cut-over and the way back: every table's rows before the trial, after it, after the cut-over, after switching back".into());
         for (table, b) in &before {
-            let (h, k) = (after_hermes[table], after_back[table]);
-            note(format!("{table}\t{b}\t{h}\t{k}"));
-            if table != "engine_cutover_steps" {
-                assert_eq!((*b, *b), (h, k), "{table}: its count moved across the switch or back");
+            let (t, c, k) = (after_trial[table], after_cut_over[table], after_back[table]);
+            note(format!("{table}\t{b}\t{t}\t{c}\t{k}"));
+            if !table.starts_with("engine_") {
+                assert_eq!((*b, *b, *b), (t, c, k), "{table}: its count moved across the steps or back");
             }
         }
-        assert_eq!(after_hermes["engine_cutover_steps"], before["engine_cutover_steps"] + 1);
-        assert_eq!(after_back["engine_cutover_steps"], before["engine_cutover_steps"] + 2);
-        assert_eq!(old_tables_dump(&conn), dump_before, "every row of every old table is as it was after the round trip");
-        let back = everything_the_app_shows(&conn, &org, at + 2, &old_ids, TASK);
+        assert_eq!(
+            [before["engine_cutover_steps"], after_trial["engine_cutover_steps"], after_cut_over["engine_cutover_steps"], after_back["engine_cutover_steps"]],
+            [1, 2, 5, 6],
+            "backup; trial; first task, restart check, cut-over; switched back"
+        );
+        // `reader_status` is each reader's own bookkeeping, which the engine's collector writes (the crew's row) while the engine is in use:
+        // its count is proved above, and its rows are the one thing here that may differ.
+        let without_readers = |mut d: BTreeMap<String, Vec<Vec<rusqlite::types::Value>>>| {
+            d.remove("reader_status");
+            d
+        };
+        assert_eq!(without_readers(old_tables_dump(&conn)), without_readers(dump_before), "every row of every other old table is as it was after the round trip");
+        let back = everything_the_app_shows(&conn, &org, at + 3_001, &old_ids, TASK);
         assert!(old_ids.iter().any(|id| back.iter().find(|(n, _)| *n == "the crew snapshot").unwrap().1.contains(id.as_str())), "switched back, the old era's pages show it again");
         note(format!("readers shown with the engine on Hermes, none naming an old row: {}", shown.iter().map(|(n, _)| *n).collect::<Vec<_>>().join("; ")));
         note(format!("archive line: {} tasks, {} decisions, {} factory weeks; old open tasks: {}", v.archive.tasks, v.archive.decisions, v.archive.factory_weeks, v.old_open.count));
@@ -2051,7 +2267,7 @@ mod tests {
         std::fs::create_dir_all(&out).unwrap();
         let text = rehearse(&dir.join("kinas.sqlite"), &out, home.path());
         assert!(text.contains("byte-identical") && text.contains("crew_tasks\t2\t2") && text.contains("none naming an old row"), "{text}");
-        assert!(text.lines().any(|l| l.starts_with("crew_decisions\t2\t2\t2")), "{text}");
+        assert!(text.lines().any(|l| l.starts_with("crew_decisions\t2\t2\t2\t2") && l.matches('\t').count() == 4), "{text}");
     }
 
     /// The rehearsal refuses, with its own sentence, to run on a path that is the live store: a test of the refusal, run through the
@@ -2107,12 +2323,7 @@ mod tests {
             crate::place::save_engine(&conn, &org, "engine@203.0.113.25", "lab").unwrap();
             seed_old_era(&conn, &org);
             exec(&conn, &insert.replace("ORG", &org));
-            engine_read(&conn, &org, NOW, "e100");
-            seed_first_task(&conn, &org, TASK);
-            record_first_task(&conn, &org, TASK, NOW).unwrap();
             backup_store(&conn, store.path(), root.path(), &org, NOW + 1).unwrap();
-            engine_read(&conn, &org, NOW + 20_000, "e200");
-            record_reboot_check(&conn, &org, NOW + 20_001).unwrap();
             assert!(switch(&mut conn, &org, Engine::Hermes, NOW + 30_000).is_ok());
             exec(&conn, "UPDATE engine_state SET engine = 'firstmate'");
             exec(&conn, &format!("DELETE FROM {table}"));
@@ -2181,5 +2392,30 @@ mod tests {
             assert_eq!(refused(record_first_task(&conn, &org, TASK, NOW)).0, "no-approval", "{what}");
             assert_eq!(steps(&conn), 0, "{what}");
         }
+    }
+
+    /// The commands the page calls are the ones the app's invoke handler names, and the Factory page's source is the guarded twin: the
+    /// unguarded `factory_data` is not in the handler, so the webview cannot reach the old log while the engine is Hermes. Read from the
+    /// source (nothing here runs the app). Fails if a command of the cut-over is left out of the handler, if the old Factory command is
+    /// registered again, or if the page's `getFactory` calls another command than the twin.
+    #[test]
+    fn the_invoke_handler_names_the_cutovers_commands_and_the_guarded_factory_twin_only() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let lib = std::fs::read_to_string(root.join("src/lib.rs")).unwrap();
+        let handler = &lib[lib.find("generate_handler![").expect("the handler")..];
+        let handler = &handler[..handler.find("])").unwrap()];
+        for name in ["crew_cutover_status", "crew_backup_store", "crew_record_first_task", "crew_record_reboot_check", "crew_set_engine", "crew_finish_cutover", "crew_factory_data"] {
+            assert!(handler.lines().any(|l| l.trim() == format!("crew::engine_cutover::{name},")), "{name} is not in the invoke handler");
+        }
+        assert!(!handler.lines().any(|l| l.trim().ends_with("factory::factory_data,")), "the unguarded Factory command is registered");
+        let api = std::fs::read_to_string(root.join("../src/api.ts")).unwrap();
+        let get_factory = api.lines().find(|l| l.starts_with("export const getFactory")).expect("getFactory");
+        assert!(get_factory.contains("\"crew_factory_data\""), "{get_factory}");
+        // Every command the page's cut-over calls exists in the handler.
+        for command in ["crew_cutover_status", "crew_backup_store", "crew_record_first_task", "crew_record_reboot_check", "crew_set_engine", "crew_finish_cutover"] {
+            assert!(api.contains(&format!("\"{command}\"")), "api.ts never calls {command}");
+        }
+        // The control: the line check would see the old command if it were put back.
+        assert!("            crew::factory::factory_data,".trim().ends_with("factory::factory_data,"));
     }
 }

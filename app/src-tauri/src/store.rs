@@ -967,8 +967,8 @@ pub(crate) mod tests {
         assert_eq!(columns, expected);
         let insert = |org: &str, kind: &str| conn.execute("INSERT INTO engine_cutover_steps (org_id, at, kind) VALUES (?1, 1, ?2)", params![org, kind]);
         assert!(insert("no-such-org", "backup").is_err(), "an org that does not exist is refused");
-        assert!(insert("org-1", "rollback").is_err(), "only the five kinds");
-        for kind in ["backup", "first-real-task", "reboot-check", "switched", "switched-back"] {
+        assert!(insert("org-1", "rollback").is_err(), "only the six kinds");
+        for kind in ["backup", "trial-started", "first-real-task", "reboot-check", "cut-over", "switched-back"] {
             insert("org-1", kind).unwrap_or_else(|e| panic!("{kind}: {e}"));
         }
         assert!(conn.execute("INSERT INTO engine_cutover_steps (org_id, at, kind) VALUES ('org-1', NULL, 'backup')", []).is_err(), "a step has its time");

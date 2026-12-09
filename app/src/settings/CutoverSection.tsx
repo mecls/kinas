@@ -113,12 +113,15 @@ export function CutoverCard({
     !rows.some((r) => r.group === g) ? null : (
     <div className="cutover-group" data-group={g}>
       <h3 className="cutover-group-title">{GROUP_TITLES[g]}</h3>
-      <ol className="cutover-steps" data-testid={`cutover-steps-${g}`}>
+      <ol className="cutover-steps" role="list" data-testid={`cutover-steps-${g}`}>
         {rows
           .filter((r) => r.group === g)
-          .map((r) => (
-            <li key={r.id} className="cutover-step" data-testid={r.testid} data-done={r.done ? "true" : "false"}>
+          .map((r, n) => (
+            <li key={r.id} className="cutover-step" data-testid={r.testid} data-done={r.done ? "true" : "false"} data-n={n + 1}>
               <div className="cutover-step-line">
+                <span className="cutover-step-n ui-ink2" aria-hidden="true">
+                  {n + 1}
+                </span>
                 {r.done ? <Dot color="--ok" /> : <Dot color="--ink-3" kind="ring" />}
                 <span className="cutover-step-label">{r.label}</span>
                 {r.when && <span className="ui-ink2">· {r.when}</span>}

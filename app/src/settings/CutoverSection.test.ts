@@ -37,7 +37,7 @@ const trial = (over: Partial<CutoverView> = {}) =>
   startable({ engine: "hermes", stage: "trial", steps: { ...NONE, backup: step(8, 40, "/b/2026-12-09-engine-cutover"), trial: step(8, 50) }, can_switch_back: true, preflight: PRE, ...over });
 const finishable = (over: Partial<CutoverView> = {}) =>
   trial({
-    steps: { backup: step(8, 40, "/b/2026-12-09-engine-cutover"), trial: step(8, 50), first_task: step(9, 0, "https://github.com/example-owner/example-repo/pull/131"), reboot_check: step(9, 2), cut_over: null },
+    steps: { backup: step(8, 40, "/b/2026-12-09-engine-cutover"), trial: step(8, 50), first_task: { at: Date.UTC(2026, 11, 9, 9, 0), ref: "t_000000f0", detail: JSON.stringify({ title: "A hard task", pr_url: "https://github.com/example-owner/example-repo/pull/131" }) }, reboot_check: step(9, 2), cut_over: null },
     can_finish: { ok: true },
     ...over,
   });
@@ -133,7 +133,7 @@ describe("not started: the trial can begin", () => {
     expect(n).toContain("old-a");
     expect(n).toContain("old-b");
     expect(n).toContain('data-testid="cutover-open-items" data-done="false"');
-    expect(n).toContain("Since the backup the old crew added 3 rows (this is normal until the switch).");
+    expect(n).toContain("Since the backup, the Mac&#x27;s store gained 3 rows (readings and settings; normal until the switch). The old crew added 3 rows.");
   });
 });
 
@@ -189,7 +189,8 @@ describe("on trial: ready to be made final", () => {
   });
   test("every condition is done, with the first task's pull request, and no step button is left", () => {
     expect(count(m, 'data-done="true"')).toBe(6);
-    expect(m).toContain("PR #131 · 09:00");
+    expect(m).toContain("A hard task · PR #131 · 09:00");
+    expect(m).not.toContain("t_000000f0");
     for (const id of ["cutover-backup-button", "cutover-first-task-button", "cutover-reboot-button"]) expect(m).not.toContain(id);
   });
 });
@@ -197,7 +198,7 @@ describe("on trial: ready to be made final", () => {
 describe("the first task's approval, said quietly", () => {
   test("under the done step, in the Mac's words for how it is known, and never the raw detail", () => {
     const detail = JSON.stringify({ approval: "answer-recorded", run: 2, tie: "tested-sha" });
-    const m = card(finishable({ steps: { ...finishable().steps, first_task: { at: at(9, 0), ref: "https://github.com/example-owner/example-repo/pull/131", detail } } }));
+    const m = card(finishable({ steps: { ...finishable().steps, first_task: { at: at(9, 0), ref: "t_000000f0", detail } } }));
     expect(m).toContain("Approved by you in Kinas");
     expect(m).not.toContain("answer-recorded");
     expect(m).not.toContain("tested-sha");
@@ -262,6 +263,21 @@ describe("each button is wired to its own handler", () => {
     (choices[1]!.props!.onClick as () => void)();
     (choices[0]!.props!.onClick as () => void)();
     expect(ids).toEqual(["t-2", "t-1"]);
+  });
+});
+
+describe("the numbers beside the conditions", () => {
+  test("each group counts its own rows, in the markup, so no list marker moves with what is under a row", () => {
+    const m = card(trial());
+    expect(m).toContain('data-testid="cutover-steps-trial"');
+    expect([...m.matchAll(/data-n="(\d)"/g)].map((x) => x[1])).toEqual(["1", "2", "3", "1", "2", "3"]);
+    expect([...m.matchAll(/class="cutover-step-n ui-ink2" aria-hidden="true">(\d)</g)].map((x) => x[1])).toEqual(["1", "2", "3", "1", "2", "3"]);
+    expect(m).toMatch(/<ol class="cutover-steps" role="list"/);
+  });
+  test("the first-task chooser being open adds no numbered row and moves no number", () => {
+    const two = { candidates: [{ task_id: "t-1", title: "One", pr_url: null }, { task_id: "t-2", title: "Two", pr_url: null }] };
+    const nums = (m: string) => [...m.matchAll(/data-n="(\d)"/g)].map((x) => x[1]);
+    expect(nums(card(trial(two), { choosing: true }))).toEqual(nums(card(trial(two))));
   });
 });
 

@@ -55,6 +55,8 @@ import {
 const at = (h: number, m: number) => Date.UTC(2026, 11, 9, h, m);
 const time = (ms: number) => new Date(ms).toISOString().slice(11, 16);
 const done = (h: number, m: number, ref: string | null = null) => ({ at: at(h, m), ref, detail: null });
+/** The first-task step as the Mac records it: the task's id is the ref, and the detail holds the pull request (and, once Rust writes it, the title). */
+const FIRST = { at: Date.UTC(2026, 11, 9, 9, 0), ref: "t_000000f0", detail: JSON.stringify({ task: "t_000000f0", title: "A hard task", pr_url: "https://github.com/example-owner/example-repo/pull/131", approval: "answer-recorded" }) };
 const NONE = { backup: null, trial: null, first_task: null, reboot_check: null, cut_over: null };
 
 const ADDRESS = { target: "engine@203.0.113.25", label: "lab" };
@@ -83,7 +85,7 @@ const trial = (over: Partial<CutoverView> = {}) =>
 /** On trial, with the first task and the restart check, ready to be made final. */
 const finishable = (over: Partial<CutoverView> = {}) =>
   trial({
-    steps: { backup: done(8, 40, "/b/2026-12-09-engine-cutover"), trial: done(8, 50), first_task: done(9, 0, "https://github.com/example-owner/example-repo/pull/131"), reboot_check: done(9, 2), cut_over: null },
+    steps: { backup: done(8, 40, "/b/2026-12-09-engine-cutover"), trial: done(8, 50), first_task: FIRST, reboot_check: done(9, 2), cut_over: null },
     can_finish: { ok: true },
     ...over,
   });
@@ -136,12 +138,25 @@ describe("the conditions, in two groups", () => {
     expect(rows.map((r) => r.done)).toEqual([true, true, true, true, true, true]);
     expect(rows.map((r) => r.action)).toEqual([null, null, null, null, null, null]);
     expect(byId(finishable(), "backup").when).toBe("08:40");
-    expect(byId(finishable(), "first-task").when).toBe("PR #131 · 09:00");
+    expect(byId(finishable(), "first-task").when).toBe("A hard task · PR #131 · 09:00");
     expect(byId(finishable(), "reboot").when).toBe("09:02");
   });
-  test("a pull request address that is not a pull request's is shown as it is, and a missing one is only the time", () => {
-    expect(byId(trial({ steps: { ...NONE, first_task: done(9, 0, "example-pr") } }), "first-task").when).toBe("example-pr · 09:00");
-    expect(byId(trial({ steps: { ...NONE, first_task: done(9, 0, null) } }), "first-task").when).toBe("09:00");
+  test("without a title in the detail the task's id stands in; without a pull request there is none; never the raw JSON", () => {
+    const step = (detail: string | null, ref: string | null = "t_000000f0") => trial({ steps: { ...NONE, first_task: { at: at(9, 0), ref, detail } } });
+    expect(byId(step(JSON.stringify({ pr_url: "https://github.com/example-owner/example-repo/pull/12" })), "first-task").when).toBe("t_000000f0 · PR #12 · 09:00");
+    expect(byId(step(JSON.stringify({ title: "A hard task" })), "first-task").when).toBe("A hard task · 09:00");
+    expect(byId(step(null), "first-task").when).toBe("t_000000f0 · 09:00");
+    expect(byId(step(null, null), "first-task").when).toBe("09:00");
+    for (const d of ["{broken", "[1]", "7", JSON.stringify({ title: 5, pr_url: {} }), JSON.stringify({ title: "  ", pr_url: "" })]) {
+      const w = byId(step(d), "first-task").when!;
+      expect(w, d).toBe("t_000000f0 · 09:00");
+    }
+  });
+  test("a pull request address that is not a pull request's is shown as it is", () => expect(byId(trial({ steps: { ...NONE, first_task: { at: at(9, 0), ref: "t_1", detail: JSON.stringify({ title: "T", pr_url: "example-pr" }) } } }), "first-task").when).toBe("T · example-pr · 09:00"));
+  test("a title is one line and no longer than a line should be", () => {
+    const long = byId(trial({ steps: { ...NONE, first_task: { at: at(9, 0), ref: "t_1", detail: JSON.stringify({ title: `A\n  hard ${"x".repeat(400)}` }) } } }), "first-task").when!;
+    expect(long).not.toContain("\n");
+    expect(long.length).toBeLessThan(300);
   });
   test("the restart check's note shows only while it is not done, during the trial", () => {
     expect(byId(finishable(), "reboot").note).toBeNull();
@@ -180,16 +195,30 @@ describe("the conditions, in two groups", () => {
     expect(byId(broken, "open-items").label).toBe("The old crew's open items: unknown");
     expect(byId(broken, "open-items").done).toBe(false);
   });
-  test("since the backup the old crew added N rows: said, with its reassurance, only for growth", () => {
+  test("since the backup the Mac's store gained N rows (readings and settings), and the old crew's share is named separately", () => {
     const drift = [
       { table: "crew_tasks", backup_rows: 214, live_rows: 217 },
       { table: "crew_decisions", backup_rows: 31, live_rows: 31 },
       { table: "factory_events", backup_rows: 900, live_rows: 902 },
+      { table: "settings", backup_rows: 10, live_rows: 12 },
+      { table: "engine_readings", backup_rows: 5, live_rows: 9 },
     ];
-    expect(byId(startable({ backup_drift: drift }), "backup").note).toBe("Since the backup the old crew added 5 rows (this is normal until the switch).");
+    expect(byId(startable({ backup_drift: drift }), "backup").note).toBe("Since the backup, the Mac's store gained 11 rows (readings and settings; normal until the switch). The old crew added 5 rows.");
+  });
+  test("with no table of the old crew in it, the old crew is not named", () => {
+    const note = byId(startable({ backup_drift: [{ table: "settings", backup_rows: 1, live_rows: 3 }, { table: "engine_readings", backup_rows: 0, live_rows: 1 }] }), "backup").note;
+    expect(note).toBe("Since the backup, the Mac's store gained 3 rows (readings and settings; normal until the switch).");
+  });
+  test("one row is singular, in both sentences; nothing grew is no line; a table that shrank is not a gain", () => {
+    expect(byId(startable({ backup_drift: [{ table: "crew_tasks", backup_rows: 1, live_rows: 2 }] }), "backup").note).toBe("Since the backup, the Mac's store gained 1 row (readings and settings; normal until the switch). The old crew added 1 row.");
     expect(byId(startable({ backup_drift: [] }), "backup").note).toBeNull();
     expect(byId(startable({ backup_drift: [{ table: "t", backup_rows: 4, live_rows: 4 }] }), "backup").note).toBeNull();
-    expect(byId(startable({ backup_drift: [{ table: "t", backup_rows: 1, live_rows: 2 }] }), "backup").note).toContain("added 1 row ");
+    expect(byId(startable({ backup_drift: [{ table: "crew_tasks", backup_rows: 4, live_rows: 3 }] }), "backup").note).toBeNull();
+  });
+  test("the old crew's tables are the crew_ tables and the factory events, and no other table with a similar name", () => {
+    const old = (table: string) => byId(startable({ backup_drift: [{ table, backup_rows: 0, live_rows: 2 }] }), "backup").note!.includes("The old crew added");
+    for (const t of ["crew_tasks", "crew_decisions", "crew_workers", "factory_events"]) expect(old(t), t).toBe(true);
+    for (const t of ["engine_tasks", "settings", "crewmates", "my_crew_x", "factory_events_x", "engine_crew_notes"]) expect(old(t), t).toBe(false);
   });
   test("with no backup there is no drift line even if the Mac sent some", () => expect(byId(view({ backup_drift: [{ table: "t", backup_rows: 1, live_rows: 9 }] }), "backup").note).toBeNull());
 });
@@ -255,6 +284,14 @@ describe("the dialogs' sentences", () => {
   });
   test("one open task is said in the singular", () => expect(dialogSentences("trial", startable({ old_open: { count: 1, names: ["old-a"] } })).open).toBe("1 old task is still open on the lab; it will be hidden here, not closed: old-a."));
   test("a count above the names the Mac gave still says the count, and the names it has", () => expect(dialogSentences("trial", startable({ old_open: { count: 5, names: ["old-a", "old-b"] } })).open).toBe("5 old tasks are still open on the lab; they will be hidden here, not closed: old-a, old-b."));
+  test("no old tasks: it says there are none to hide, not '0 tasks'; one is singular", () => {
+    const none = dialogSentences("trial", startable({ archive: { tasks: 0, decisions: 0, factory_weeks: 0 } })).main;
+    expect(none).toBe("The crew, Home and the Factory will show only the new engine. The old crew has no tasks to hide. The old crew keeps running on the lab, untouched. Backup: /b/2026-12-09-engine-cutover. You can switch back at any time.");
+    expect(none).not.toContain("0 tasks");
+    const one = dialogSentences("trial", startable({ archive: { tasks: 1, decisions: 0, factory_weeks: 0 } })).main;
+    expect(one).toContain("The old crew's 1 task is hidden here, not deleted, and counted in Settings.");
+    expect(one).not.toContain("1 tasks");
+  });
   test("a backup the Mac did not name is the word unknown, and a task count it did not give too", () => {
     const { main } = dialogSentences("trial", startable({ backup_ref: null, steps: { ...NONE, backup: done(8, 40, null) }, archive: { tasks: undefined as unknown as number, decisions: 1, factory_weeks: 1 } }));
     expect(main).toContain("The old crew's unknown tasks are hidden");
@@ -292,7 +329,13 @@ describe("the archive line and its table", () => {
     expect(archiveLine(final(gone))).toBe("Archived: unknown tasks, 31 decisions, unknown Factory weeks (the old era; nothing is deleted). Backup at unknown, verified (counts equal).");
     expect(archiveLine(trial(gone))).toBe("Hidden while on trial: unknown tasks, 31 decisions, unknown Factory weeks of the old era (nothing is deleted). Backup at unknown.");
   });
-  test("a number that is not a number (NaN) is unknown too", () => expect(archiveLine(final({ archive: { tasks: Number.NaN, decisions: 1, factory_weeks: 1 } }))).toContain("Archived: unknown tasks, 1 decisions"));
+  test("one is singular and zero is plural on the archive lines, at both stages", () => {
+    const one = { archive: { tasks: 1, decisions: 1, factory_weeks: 1 } };
+    expect(archiveLine(final(one))).toBe("Archived: 1 task, 1 decision, 1 Factory week (the old era; nothing is deleted). Backup at /b/2026-12-09-engine-cutover, verified (counts equal).");
+    expect(archiveLine(trial(one))).toBe("Hidden while on trial: 1 task, 1 decision, 1 Factory week of the old era (nothing is deleted). Backup at /b/2026-12-09-engine-cutover.");
+    expect(archiveLine(final({ archive: { tasks: 0, decisions: 0, factory_weeks: 0 } }))).toContain("Archived: 0 tasks, 0 decisions, 0 Factory weeks");
+  });
+  test("a number that is not a number (NaN) is unknown too", () => expect(archiveLine(final({ archive: { tasks: Number.NaN, decisions: 1, factory_weeks: 1 } }))).toContain("Archived: unknown tasks, 1 decision"));
   test("a real zero is a zero", () => expect(archiveLine(final({ archive: { tasks: 0, decisions: 0, factory_weeks: 0 } }))).toContain("Archived: 0 tasks, 0 decisions, 0 Factory weeks"));
   test("the backup's folder comes from the step when the row has none", () => expect(archiveLine(final({ backup_ref: null, steps: { ...finishable().steps, backup: done(8, 40, "/b/step-ref") } }))).toContain("Backup at /b/step-ref,"));
   const pre = { before: [{ table: "crew_tasks", rows: 214 }, { table: "crew_decisions", rows: 31 }], after: [{ table: "crew_tasks", rows: 214 }, { table: "crew_decisions", rows: 31 }] };

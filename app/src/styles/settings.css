@@ -471,7 +471,15 @@
   display: grid;
   gap: var(--space-3);
   margin: 0 0 var(--space-4);
-  padding-left: var(--space-5);
+  padding: 0;
+  list-style: none;
+}
+/* The number is a part of the row, not the list's marker: a marker is placed by the list's own layout and can shift with what is drawn under a row. */
+.cutover-step-n {
+  flex: none;
+  min-width: var(--space-4);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
 }
 .cutover-step-line {
   display: flex;

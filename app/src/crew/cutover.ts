@@ -132,15 +132,42 @@ export function approvalNote(step: { detail?: string | null } | null | undefined
 
 const START_FIRST = "Start the trial first.";
 
-/** Rows the old crew added to the old tables since the backup: growth only (a shrunk table is the trial's own refusal, in its own sentence). */
-function driftRows(view: CutoverView): number {
-  let added = 0;
+/** The old crew's own tables: the `crew_` ones and the Firstmate era's factory log. Every other table is the Mac's (readings, settings, the engine's). */
+const isOldCrewTable = (table: string): boolean => /^crew_/.test(table) || table === "factory_events";
+
+/** Rows gained since the backup, in all of the Mac's tables and in the old crew's alone: growth only (a shrunk table is the trial's own refusal, in its own sentence). */
+function driftRows(view: CutoverView): { all: number; oldCrew: number } {
+  const gained = { all: 0, oldCrew: 0 };
   for (const d of view.backup_drift ?? []) {
     const b = count(d.backup_rows);
     const l = count(d.live_rows);
-    if (b !== null && l !== null && l > b) added += l - b;
+    if (b === null || l === null || l <= b) continue;
+    gained.all += l - b;
+    if (isOldCrewTable(String(d.table))) gained.oldCrew += l - b;
   }
-  return added;
+  return gained;
+}
+
+const rowsWord = (n: number) => `${n} ${n === 1 ? "row" : "rows"}`;
+/** The line under the backup: what the Mac's store gained since, and, named apart, what the old crew added. */
+function driftNote(g: { all: number; oldCrew: number }): string | null {
+  if (g.all <= 0) return null;
+  const base = `Since the backup, the Mac's store gained ${rowsWord(g.all)} (readings and settings; normal until the switch).`;
+  return g.oldCrew > 0 ? `${base} The old crew added ${rowsWord(g.oldCrew)}.` : base;
+}
+
+/** The first-task step's `title` and `pr_url`, as the Mac wrote them into its detail; each only when it is a non-empty string. */
+function firstTaskFacts(step: { detail?: string | null }): { title: string | null; pr: string | null } {
+  const d = detailOf(step);
+  const text = (v: unknown) => (typeof v === "string" && v.trim() !== "" ? oneLine(v) : null);
+  return { title: text(d?.title), pr: text(d?.pr_url) };
+}
+
+/** What the first-task step says: the task's title (its id when the detail has none), its pull request, and when. Never the detail itself. */
+function firstTaskWhen(first: { at: number; ref?: string | null; detail?: string | null }, when: (ms: number) => string): string {
+  const { title, pr } = firstTaskFacts(first);
+  const ref = typeof first.ref === "string" && first.ref.trim() !== "" ? oneLine(first.ref) : null;
+  return [title ?? ref, pr ? prLabel(pr) : null, when(first.at)].filter((x) => x !== null).join(" · ");
 }
 
 /** The conditions of both lists, in the order the card draws them. `when` formats a time the way the page says times. */
@@ -150,7 +177,7 @@ export function conditionRows(view: CutoverView, when: (ms: number) => string): 
   const backup = steps.backup ?? null;
   const first = steps.first_task ?? null;
   const reboot = steps.reboot_check ?? null;
-  const added = backup ? driftRows(view) : 0;
+  const drift = backup ? driftNote(driftRows(view)) : null;
   const open = count(view.old_open?.count);
   const saved = addressSaved(view);
   const finishRefusal = view.can_finish;
@@ -168,7 +195,7 @@ export function conditionRows(view: CutoverView, when: (ms: number) => string): 
       label: "Backup of the Mac's store taken and verified (counts equal)",
       done: backup !== null,
       when: backup ? when(backup.at) : null,
-      note: added > 0 ? `Since the backup the old crew added ${added} ${added === 1 ? "row" : "rows"} (this is normal until the switch).` : null,
+      note: drift,
       names: [],
       action: backup ? null : "Take and verify the backup",
       enabled: backup === null,
@@ -203,7 +230,7 @@ export function conditionRows(view: CutoverView, when: (ms: number) => string): 
       group: "final",
       label: "The first real task finished through Hermes and Pi, and you approved it",
       done: first !== null,
-      when: first ? [first.ref ? prLabel(first.ref) : null, when(first.at)].filter((x) => x !== null).join(" · ") : null,
+      when: first ? firstTaskWhen(first, when) : null,
       note: first ? approvalNote(first) : onTrial || stage === "cut-over" ? null : START_FIRST,
       names: [],
       action: stepButton(first !== null, "Record the first task…"),
@@ -257,7 +284,9 @@ export function dialogSentences(kind: DialogKind, view: CutoverView): { main: st
   if (kind === "reboot") return { main: REBOOT_CONFIRM, open: null };
   if (kind === "switch-back") return { main: SWITCH_BACK_CONFIRM, open: null };
   if (kind === "finish") return { main: FINISH_CONFIRM, open: null };
-  const main = `The crew, Home and the Factory will show only the new engine. The old crew's ${figure(view.archive?.tasks)} tasks are hidden here, not deleted, and counted in Settings. The old crew keeps running on the lab, untouched. Backup: ${backupRef(view)}. You can switch back at any time.`;
+  const tasks = view.archive?.tasks;
+  const hidden = tasks === 0 ? "The old crew has no tasks to hide." : tasks === 1 ? "The old crew's 1 task is hidden here, not deleted, and counted in Settings." : `The old crew's ${figure(tasks)} tasks are hidden here, not deleted, and counted in Settings.`;
+  const main = `The crew, Home and the Factory will show only the new engine. ${hidden} The old crew keeps running on the lab, untouched. Backup: ${backupRef(view)}. You can switch back at any time.`;
   const open = count(view.old_open?.count);
   if (open === null || open <= 0) return { main, open: null };
   const names = (view.old_open.names ?? []).join(", ");
@@ -268,12 +297,15 @@ export function dialogSentences(kind: DialogKind, view: CutoverView): { main: st
   };
 }
 
+/** `1 task`, `2 tasks`, `0 tasks`, `unknown tasks`: a figure the Mac gave with its noun in the right number; the word unknown is plural. */
+const counted = (n: number | null | undefined, one: string, many: string): string => (typeof n === "number" && Number.isFinite(n) ? `${n} ${n === 1 ? one : many}` : `${UNKNOWN} ${many}`);
+
 /** The line the card keeps from the trial on: hidden while on trial, archived after the cut-over, nothing before. */
 export function archiveLine(view: CutoverView): string | null {
   const a = view.archive;
   const stage = stageOf(view);
-  if (stage === "trial") return `Hidden while on trial: ${figure(a?.tasks)} tasks, ${figure(a?.decisions)} decisions, ${figure(a?.factory_weeks)} Factory weeks of the old era (nothing is deleted). Backup at ${backupRef(view)}.`;
-  if (stage === "cut-over") return `Archived: ${figure(a?.tasks)} tasks, ${figure(a?.decisions)} decisions, ${figure(a?.factory_weeks)} Factory weeks (the old era; nothing is deleted). Backup at ${backupRef(view)}, verified (counts equal).`;
+  if (stage === "trial") return `Hidden while on trial: ${counted(a?.tasks, "task", "tasks")}, ${counted(a?.decisions, "decision", "decisions")}, ${counted(a?.factory_weeks, "Factory week", "Factory weeks")} of the old era (nothing is deleted). Backup at ${backupRef(view)}.`;
+  if (stage === "cut-over") return `Archived: ${counted(a?.tasks, "task", "tasks")}, ${counted(a?.decisions, "decision", "decisions")}, ${counted(a?.factory_weeks, "Factory week", "Factory weeks")} (the old era; nothing is deleted). Backup at ${backupRef(view)}, verified (counts equal).`;
   return null;
 }
 

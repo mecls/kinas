@@ -667,6 +667,15 @@ pub struct CutoverView {
     pub can_switch_back: bool,
     pub restart_check_note: String,
     pub backup_drift: Vec<Drift>,
+    /// The engine's address as saved, or None before one is. The captain's own private ssh target: shown to them, never logged.
+    pub engine_address: Option<EngineAddress>,
+}
+
+/// The engine's address, as `place::engine_place` reads it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct EngineAddress {
+    pub target: String,
+    pub label: String,
 }
 
 const NAMES_SHOWN: i64 = 50;
@@ -784,7 +793,29 @@ pub(crate) fn status(conn: &Connection, org: &str, now: i64) -> Result<CutoverVi
         can_switch_back: engine == Engine::Hermes,
         restart_check_note: if provable { String::new() } else { RESTART_BY_WORD.to_string() },
         backup_drift: drift_of(conn, org),
+        engine_address: crate::place::engine_place(conn, org).map(|(target, label)| EngineAddress { target, label }),
     })
+}
+
+/// Saves the engine's address (the trial's first condition). Refused while the Hermes engine is in use, so the address cannot move
+/// under a running trial; refused with the place's own sentence when the target or the label is not one; `already` when that pair is
+/// what is stored. Nothing is written on a refusal, and the two settings are written together or not at all.
+pub(crate) fn save_address(conn: &Connection, org: &str, target: &str, label: &str) -> Result<CutoverResult, String> {
+    if engine_of(conn, org) == Engine::Hermes {
+        return Ok(CutoverResult::refused(refusal("on-trial", "Switch back to the first mate before changing the engine's address.")));
+    }
+    if let Err(help) = crate::place::valid_target(target).and_then(|()| crate::place::valid_label(label)) {
+        return Ok(CutoverResult::refused(refusal("bad-address", help)));
+    }
+    if crate::place::engine_place(conn, org).is_some_and(|(t, l)| t == target && l == label) {
+        return Ok(CutoverResult::already());
+    }
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    if let Err(help) = crate::place::save_engine(&tx, org, target, label) {
+        return Ok(CutoverResult::refused(refusal("bad-address", help)));
+    }
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(CutoverResult::done())
 }
 
 fn store_failed(what: &str) -> impl Fn(String) -> CrewError + '_ {
@@ -849,6 +880,20 @@ pub async fn crew_record_reboot_check(app: AppHandle) -> Result<CutoverResult, C
     })
     .await
     .map_err(|e| CrewError::internal(format!("the record did not finish: {e}")))?
+}
+
+/// Saves where the Hermes engine's machine is (an ssh target and a label), which the trial needs. Neither value is logged.
+#[tauri::command]
+pub async fn crew_save_engine_address(app: AppHandle, target: String, label: String) -> Result<CutoverResult, CrewError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = app.state::<Store>();
+        let conn = store.conn();
+        let result = save_address(&conn, store.org_id(), &target, &label).map_err(store_failed("could not save the address"))?;
+        log::info!("crew: engine address {:?}", result.outcome);
+        Ok(result)
+    })
+    .await
+    .map_err(|e| CrewError::internal(format!("the address did not save: {e}")))?
 }
 
 /// The second stage: records the cut-over (rule 14) once the trial has run a real task and come back from a restart, or says which
@@ -1845,7 +1890,7 @@ mod tests {
         let v = serde_json::to_value(status(&store.conn(), &org, NOW).unwrap()).unwrap();
         let mut keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
         keys.sort_unstable();
-        assert_eq!(keys, ["archive", "backup_drift", "backup_ref", "can_finish", "can_switch", "can_switch_back", "candidates", "cut_over_at", "engine", "old_open", "preflight", "restart_check_note", "stage", "steps"]);
+        assert_eq!(keys, ["archive", "backup_drift", "backup_ref", "can_finish", "can_switch", "can_switch_back", "candidates", "cut_over_at", "engine", "engine_address", "old_open", "preflight", "restart_check_note", "stage", "steps"]);
         assert_eq!(v["stage"], "firstmate");
         assert_eq!(v["steps"], serde_json::json!({"backup": null, "trial": null, "first_task": null, "reboot_check": null, "cut_over": null}));
         assert!(v["can_finish"]["reason"].is_string() && v["can_finish"]["why"].is_string());
@@ -2403,7 +2448,7 @@ mod tests {
         let lib = std::fs::read_to_string(root.join("src/lib.rs")).unwrap();
         let handler = &lib[lib.find("generate_handler![").expect("the handler")..];
         let handler = &handler[..handler.find("])").unwrap()];
-        for name in ["crew_cutover_status", "crew_backup_store", "crew_record_first_task", "crew_record_reboot_check", "crew_set_engine", "crew_finish_cutover", "crew_factory_data"] {
+        for name in ["crew_cutover_status", "crew_backup_store", "crew_record_first_task", "crew_record_reboot_check", "crew_set_engine", "crew_finish_cutover", "crew_save_engine_address", "crew_factory_data"] {
             assert!(handler.lines().any(|l| l.trim() == format!("crew::engine_cutover::{name},")), "{name} is not in the invoke handler");
         }
         assert!(!handler.lines().any(|l| l.trim().ends_with("factory::factory_data,")), "the unguarded Factory command is registered");
@@ -2432,5 +2477,85 @@ mod tests {
         let v = status(&conn, &org, NOW + 30_003).unwrap();
         assert_eq!((v.stage, v.cut_over_at), ("trial", None));
         assert_eq!(step_kinds(&conn), ["backup", "trial-started", "switched-back", "trial-started"]);
+    }
+
+    fn settings_text(conn: &Connection) -> Vec<(String, String)> {
+        conn.prepare("SELECT key, value FROM settings WHERE key IN ('engine_target', 'engine_label') ORDER BY key").unwrap().query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect()
+    }
+
+    /// Fails if a valid pair is not saved and read back (in the view too, and nowhere else in the store), if the same pair again is not
+    /// `already`, or if a different valid pair does not replace it.
+    #[test]
+    fn an_engine_address_is_saved_read_back_and_the_same_pair_is_already() {
+        let (_d, store) = open();
+        let org = store.org_id().to_string();
+        let conn = store.conn();
+        assert_eq!(status(&conn, &org, NOW).unwrap().engine_address, None);
+        assert_eq!(save_address(&conn, &org, "engine@203.0.113.25", "lab").unwrap(), CutoverResult::done());
+        assert_eq!(status(&conn, &org, NOW).unwrap().engine_address, Some(EngineAddress { target: "engine@203.0.113.25".into(), label: "lab".into() }));
+        assert_eq!(crate::place::engine_place(&conn, &org), Some(("engine@203.0.113.25".into(), "lab".into())));
+        assert_eq!(save_address(&conn, &org, "engine@203.0.113.25", "lab").unwrap(), CutoverResult::already());
+        // One part different is a change, not `already`.
+        assert_eq!(save_address(&conn, &org, "engine@203.0.113.25", "lab-2").unwrap(), CutoverResult::done());
+        assert_eq!(save_address(&conn, &org, "engine@203.0.113.26", "lab-2").unwrap(), CutoverResult::done());
+        assert_eq!(crate::place::engine_place(&conn, &org), Some(("engine@203.0.113.26".into(), "lab-2".into())));
+        let json = serde_json::to_value(status(&conn, &org, NOW).unwrap()).unwrap();
+        assert_eq!(json["engine_address"], serde_json::json!({"target": "engine@203.0.113.26", "label": "lab-2"}));
+    }
+
+    /// Fails if a target or label the place refuses is saved, if the refusal is not `bad-address` with the place's own sentence for that
+    /// part, or if any refusal writes anything (a good target beside a bad label included: the pair goes together or not at all).
+    #[test]
+    fn a_bad_target_or_label_is_refused_in_the_places_words_and_writes_nothing() {
+        let (_d, store) = open();
+        let org = store.org_id().to_string();
+        let conn = store.conn();
+        save_address(&conn, &org, "engine@203.0.113.25", "lab").unwrap();
+        let kept = settings_text(&conn);
+        let before = all_counts(&conn).unwrap();
+        for target in ["", "-oProxyCommand=x", "a b", "a;b", "$(x)", "h:2222", "u@", &"a".repeat(254)] {
+            let (reason, why) = refused(save_address(&conn, &org, target, "lab"));
+            assert_eq!((reason.as_str(), why), ("bad-address", crate::place::valid_target(target).unwrap_err().to_string()), "{target:?}");
+        }
+        for label in ["", "LAB", "-a", "a b", "a_b", &"a".repeat(33)] {
+            let (reason, why) = refused(save_address(&conn, &org, "engine@203.0.113.99", label));
+            assert_eq!((reason.as_str(), why), ("bad-address", crate::place::valid_label(label).unwrap_err().to_string()), "{label:?}");
+        }
+        assert_eq!(settings_text(&conn), kept, "the saved pair is untouched, even by a good target with a bad label");
+        assert_eq!(all_counts(&conn).unwrap(), before);
+    }
+
+    /// Fails if the address can change while the Hermes engine is in use (even to a valid pair, or to the same one), or if the refusal
+    /// writes anything; and if it can still change after switching back.
+    #[test]
+    fn the_address_cannot_move_under_a_running_trial() {
+        let r = ready();
+        let org = r.store.org_id().to_string();
+        let mut conn = r.store.conn();
+        assert_eq!(switch(&mut conn, &org, Engine::Hermes, NOW + 30_000).unwrap(), CutoverResult::done());
+        let kept = settings_text(&conn);
+        for (t, l) in [("engine@203.0.113.99", "other"), ("engine@203.0.113.25", "lab"), ("-bad", "x")] {
+            let (reason, why) = refused(save_address(&conn, &org, t, l));
+            assert_eq!(reason, "on-trial", "{t}");
+            assert_eq!(why, "Switch back to the first mate before changing the engine's address.");
+        }
+        assert_eq!(settings_text(&conn), kept);
+        assert_eq!(switch(&mut conn, &org, Engine::Firstmate, NOW + 30_001).unwrap(), CutoverResult::done());
+        assert_eq!(save_address(&conn, &org, "engine@203.0.113.99", "other").unwrap(), CutoverResult::done());
+    }
+
+    /// Fails if the trial's `no-address` does not clear once an address is saved: the one path in a release build to the trial.
+    #[test]
+    fn the_trials_no_address_clears_after_saving_one() {
+        let (_d, store) = open();
+        let root = tempfile::tempdir().unwrap();
+        let org = store.org_id().to_string();
+        let mut conn = store.conn();
+        backup_store(&conn, store.path(), root.path(), &org, NOW + 1).unwrap();
+        assert_eq!(refused(switch(&mut conn, &org, Engine::Hermes, NOW + 2)).0, "no-address");
+        assert_eq!(status(&conn, &org, NOW + 2).unwrap().can_switch.reason.as_deref(), Some("no-address"));
+        assert_eq!(save_address(&conn, &org, "engine@203.0.113.25", "lab").unwrap(), CutoverResult::done());
+        assert!(status(&conn, &org, NOW + 3).unwrap().can_switch.ok);
+        assert_eq!(switch(&mut conn, &org, Engine::Hermes, NOW + 3).unwrap(), CutoverResult::done());
     }
 }

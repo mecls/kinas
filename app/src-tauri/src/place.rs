@@ -53,8 +53,7 @@ pub(crate) fn engine_place(conn: &Connection, org: &str) -> Option<(String, Stri
 }
 
 /// Saves the engine's address after the same validation as the VPS's. Nothing is written unless both are valid. Used by the
-/// tests today and by the cut-over's Settings later.
-#[cfg_attr(not(test), allow(dead_code))]
+/// cut-over's Settings (`crew_save_engine_address`) and the tests.
 pub(crate) fn save_engine(conn: &Connection, org: &str, target: &str, label: &str) -> Result<(), &'static str> {
     valid_target(target)?;
     valid_label(label)?;

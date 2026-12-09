@@ -156,6 +156,7 @@ pub fn run() {
             crew::engine_cutover::crew_record_reboot_check,
             crew::engine_cutover::crew_set_engine,
             crew::engine_cutover::crew_finish_cutover,
+            crew::engine_cutover::crew_save_engine_address,
             crew::crew_focus_pane,
             crew::crew_open_pr,
             crew::crew_answer,

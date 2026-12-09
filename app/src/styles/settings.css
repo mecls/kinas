@@ -481,6 +481,16 @@
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
+.cutover-step {
+  /* The label's left edge: the number's column, the gap, the dot and the gap (.cutover-step-line's own). */
+  --cutover-indent: calc(var(--space-4) + var(--dot) + var(--space-2) * 2);
+}
+.cutover-step-body {
+  padding-left: var(--cutover-indent);
+}
+.cutover-step-meta {
+  margin: var(--space-1) 0 0;
+}
 .cutover-step-line {
   display: flex;
   flex-wrap: wrap;

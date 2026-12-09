@@ -109,6 +109,8 @@ export function CutoverCard({
     "first-task": { testid: "cutover-first-task-button", run: () => onChoosing(!choosing) },
     reboot: { testid: "cutover-reboot-button", run: onReboot },
   };
+  /** A row has a body (the meta and what hangs under the label) only when something is to be said; an empty one would add a gap. */
+  const hasBody = (r: (typeof rows)[number]) => r.when !== null || r.id === "address" || r.names.length > 0 || r.note !== null || (r.id === "first-task" && choosing && r.enabled);
   const group = (g: ConditionGroup) =>
     !rows.some((r) => r.group === g) ? null : (
     <div className="cutover-group" data-group={g}>
@@ -124,7 +126,6 @@ export function CutoverCard({
                 </span>
                 {r.done ? <Dot color="--ok" /> : <Dot color="--ink-3" kind="ring" />}
                 <span className="cutover-step-label">{r.label}</span>
-                {r.when && <span className="ui-ink2">· {r.when}</span>}
                 {r.action && (
                   <Button
                     data-testid={press[r.id]!.testid}
@@ -137,28 +138,37 @@ export function CutoverCard({
                   </Button>
                 )}
               </div>
-              {r.id === "address" && <AddressField view={view} busy={busy} save={saveAddress} onSaved={onAddressSaved} />}
-              {r.names.length > 0 && <p className="settings-help cutover-names">{r.names.join(", ")}</p>}
-              {r.note && <p className="settings-help cutover-note">{r.note}</p>}
-              {r.id === "first-task" && choosing && r.enabled && (
-                <div className="cutover-chooser" data-testid="cutover-first-task-chooser">
-                  {candidates.length === 0 ? (
-                    <p className="settings-help" data-testid="cutover-first-task-none">
-                      {NO_CANDIDATE}
+              {hasBody(r) && (
+                <div className="cutover-step-body">
+                  {r.when && (
+                    <p className="settings-help cutover-step-meta" data-testid="cutover-step-meta">
+                      {r.when}
                     </p>
-                  ) : (
-                    <ul className="cutover-choices">
-                      {candidates.map((c) => (
-                        <li key={c.id} className="cutover-choice" data-id={c.id}>
-                          <span>{c.title}</span>
-                          <span className="ui-ink2">{c.pr}</span>
-                          <Button kind="text" data-testid="cutover-first-task-choice" data-id={c.id} disabled={busy} aria-label={`Record ${c.title} as the first real task`} onClick={() => onRecord(c.id)}>
-                            Record
-                          </Button>
-                        </li>
-                      ))}
-                    </ul>
                   )}
+                {r.id === "address" && <AddressField view={view} busy={busy} save={saveAddress} onSaved={onAddressSaved} />}
+                {r.names.length > 0 && <p className="settings-help cutover-names">{r.names.join(", ")}</p>}
+                {r.note && <p className="settings-help cutover-note">{r.note}</p>}
+                {r.id === "first-task" && choosing && r.enabled && (
+                  <div className="cutover-chooser" data-testid="cutover-first-task-chooser">
+                    {candidates.length === 0 ? (
+                      <p className="settings-help" data-testid="cutover-first-task-none">
+                        {NO_CANDIDATE}
+                      </p>
+                    ) : (
+                      <ul className="cutover-choices">
+                        {candidates.map((c) => (
+                          <li key={c.id} className="cutover-choice" data-id={c.id}>
+                            <span>{c.title}</span>
+                            <span className="ui-ink2">{c.pr}</span>
+                            <Button kind="text" data-testid="cutover-first-task-choice" data-id={c.id} disabled={busy} aria-label={`Record ${c.title} as the first real task`} onClick={() => onRecord(c.id)}>
+                              Record
+                            </Button>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
                 </div>
               )}
             </li>

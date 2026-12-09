@@ -28,6 +28,7 @@ import {
   openers,
   POLL_MS,
   pollWaits,
+  joinMeta,
   makePollTick,
   makeWatcher,
   startPoll,
@@ -941,5 +942,23 @@ describe("the watcher the card holds", () => {
     const w = makeWatcher({ load: async () => void log.push("load") });
     await w.open((o) => void log.push(`show:${o}`), () => true);
     expect(log).toEqual(["load", "show:true"]);
+  });
+});
+
+describe("a row's meta line", () => {
+  test("parts joined by a separator, only between parts", () => {
+    expect(joinMeta(["A hard task", "PR #12", "9 Dec at 02:50"])).toBe("A hard task · PR #12 · 9 Dec at 02:50");
+    expect(joinMeta(["08:40"])).toBe("08:40");
+  });
+  test("a missing, empty or blank part is dropped, so no separator leads, trails or doubles", () => {
+    expect(joinMeta([null, "PR #12", "09:00"])).toBe("PR #12 · 09:00");
+    expect(joinMeta(["T", undefined, "09:00"])).toBe("T · 09:00");
+    expect(joinMeta(["T", "  ", ""])).toBe("T");
+    expect(joinMeta([null, "", undefined, " "])).toBeNull();
+    expect(joinMeta([])).toBeNull();
+  });
+  test("a part's own text is trimmed and kept whole", () => expect(joinMeta(["  A, B  ", "x · y"])).toBe("A, B · x · y"));
+  test("the rows' meta never begins or ends with the separator", () => {
+    for (const v of [startable(), trial(), finishable(), final()]) for (const r of conditionRows(v, time)) if (r.when !== null) expect(r.when, r.id).toMatch(/^[^·\s].*[^·\s]$|^[^·\s]$/);
   });
 });

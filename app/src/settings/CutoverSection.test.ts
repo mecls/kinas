@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { CutoverView } from "../api.ts";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { AddressField, AddressFieldView, CutoverCard, CutoverDialog, CutoverDialogView } from "./CutoverSection.tsx";
 
 // Settings → Cut-over, drawn to markup (DESIGN.md 1.15, slice 11; build spec §26 D3; mockup settings-engine.html): the four conditions with their
@@ -263,6 +265,48 @@ describe("each button is wired to its own handler", () => {
     (choices[1]!.props!.onClick as () => void)();
     (choices[0]!.props!.onClick as () => void)();
     expect(ids).toEqual(["t-2", "t-1"]);
+  });
+});
+
+describe("a row's meta and sub-lines sit under its label", () => {
+  const m = card(finishable({ steps: { ...finishable().steps, first_task: { at: at(9, 0), ref: "t_000000f0", detail: JSON.stringify({ title: "A hard task", pr_url: "https://github.com/example-owner/example-repo/pull/12", approval: "answer-recorded" }) } } }));
+  test("the meta has no separator of its own in front: it is the parts, joined between", () => {
+    expect(m).toMatch(/data-testid="cutover-step-meta">A hard task · PR #12 · 09:00</);
+    expect(m).not.toMatch(/>\s*·/);
+    expect(m).not.toMatch(/·\s*</);
+  });
+  test("every row with a time has its meta in the row's body, after the label's line, with the note", () => {
+    const li = m.split('data-testid="cutover-step-first-task"')[1]!.split("</li>")[0]!;
+    expect(li.indexOf("cutover-step-line")).toBeLessThan(li.indexOf("cutover-step-body"));
+    expect(li.indexOf("cutover-step-body")).toBeLessThan(li.indexOf("cutover-step-meta"));
+    expect(li.indexOf("cutover-step-meta")).toBeLessThan(li.indexOf("Approved by you in Kinas"));
+    expect(li.slice(0, li.indexOf("cutover-step-body"))).not.toContain("cutover-step-meta");
+  });
+  test("the address field, the notes and the chooser are in the body too", () => {
+    const two = { candidates: [{ task_id: "t-1", title: "One", pr_url: null }] };
+    const t = card(trial({ ...two, engine_address: { target: "engine@203.0.113.25", label: "lab" } }), { choosing: true });
+    for (const id of ["cutover-step-address", "cutover-step-first-task"]) {
+      const li = t.split(`data-testid="${id}"`)[1]!.split("</li>")[0]!;
+      const body = li.slice(li.indexOf("cutover-step-body"));
+      expect(li).toContain("cutover-step-body");
+      expect(body).toContain(id === "cutover-step-address" ? 'data-testid="cutover-address"' : 'data-testid="cutover-first-task-chooser"');
+    }
+    const locked = t.split('data-testid="cutover-step-address"')[1]!.split("</li>")[0]!;
+    expect(locked.slice(locked.indexOf("cutover-step-body"))).toContain("cutover-address-locked");
+  });
+  test("a row with nothing to say under it has no empty body", () => {
+    const li = card(startable()).split('data-testid="cutover-open-items"')[1]!.split("</li>")[0]!;
+    expect(li).not.toContain("cutover-step-body");
+  });
+  const css = readFileSync(join(import.meta.dir, "..", "styles", "settings.css"), "utf8");
+  const rule = (sel: string) => css.split("}").find((b) => b.includes(`\n${sel} {`) || b.startsWith(`${sel} {`))!;
+  test("the body is indented to the label's left edge: the number's width, the dot and the two gaps, all tokens", () => {
+    const body = rule(".cutover-step-body");
+    expect(body).toContain("padding-left: var(--cutover-indent)");
+    const indent = css.match(/--cutover-indent:\s*([^;]+);/)![1]!;
+    expect(indent).toBe("calc(var(--space-4) + var(--dot) + var(--space-2) * 2)");
+    expect(rule(".cutover-step-n")).toContain("min-width: var(--space-4)");
+    expect(rule(".cutover-step-line")).toContain("gap: var(--space-2)");
   });
 });
 

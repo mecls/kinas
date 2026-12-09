@@ -163,11 +163,17 @@ function firstTaskFacts(step: { detail?: string | null }): { title: string | nul
   return { title: text(d?.title), pr: text(d?.pr_url) };
 }
 
+/** A row's meta line: its parts joined by a separator, only between parts. A missing, empty or blank part is dropped, so a separator never leads, trails or doubles. */
+export function joinMeta(parts: ReadonlyArray<string | null | undefined>): string | null {
+  const kept = parts.map((p) => (typeof p === "string" ? p.trim() : "")).filter((p) => p !== "");
+  return kept.length === 0 ? null : kept.join(" · ");
+}
+
 /** What the first-task step says: the task's title (its id when the detail has none), its pull request, and when. Never the detail itself. */
 function firstTaskWhen(first: { at: number; ref?: string | null; detail?: string | null }, when: (ms: number) => string): string {
   const { title, pr } = firstTaskFacts(first);
   const ref = typeof first.ref === "string" && first.ref.trim() !== "" ? oneLine(first.ref) : null;
-  return [title ?? ref, pr ? prLabel(pr) : null, when(first.at)].filter((x) => x !== null).join(" · ");
+  return joinMeta([title ?? ref, pr ? prLabel(pr) : null, when(first.at)]) ?? "";
 }
 
 /** The conditions of both lists, in the order the card draws them. `when` formats a time the way the page says times. */

@@ -2417,4 +2417,20 @@ mod tests {
         // The control: the line check would see the old command if it were put back.
         assert!("            crew::factory::factory_data,".trim().ends_with("factory::factory_data,"));
     }
+
+    /// A trial started again after a way back, with no cut-over made, is still a trial: the engine row exists then, and starting the
+    /// trial must not set the cut-over time. Fails if a trial on an existing row sets it.
+    #[test]
+    fn a_second_trial_on_an_existing_row_is_still_a_trial() {
+        let r = ready();
+        let org = r.store.org_id().to_string();
+        let mut conn = r.store.conn();
+        assert_eq!(switch(&mut conn, &org, Engine::Hermes, NOW + 30_000).unwrap(), CutoverResult::done());
+        assert_eq!(switch(&mut conn, &org, Engine::Firstmate, NOW + 30_001).unwrap(), CutoverResult::done());
+        assert_eq!(switch(&mut conn, &org, Engine::Hermes, NOW + 30_002).unwrap(), CutoverResult::done());
+        assert_eq!(engine_row(&conn, &org).1, None);
+        let v = status(&conn, &org, NOW + 30_003).unwrap();
+        assert_eq!((v.stage, v.cut_over_at), ("trial", None));
+        assert_eq!(step_kinds(&conn), ["backup", "trial-started", "switched-back", "trial-started"]);
+    }
 }

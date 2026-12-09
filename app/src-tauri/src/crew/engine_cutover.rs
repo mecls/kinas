@@ -334,7 +334,7 @@ pub(crate) fn record_first_task(conn: &Connection, org: &str, task: &str, now: i
         Err(r) => return Ok(CutoverResult::refused(r)),
     };
     let detail = serde_json::json!({
-        "task": found.task, "pr_url": found.pr_url, "approved_commit": found.approved_sha, "approval": found.approval, "run": found.run_id, "tie": found.tie,
+        "task": found.task, "title": found.title, "pr_url": found.pr_url, "approved_commit": found.approved_sha, "approval": found.approval, "run": found.run_id, "tie": found.tie,
         "events_epoch": events_epoch(conn, org),
     })
     .to_string();
@@ -1169,6 +1169,7 @@ mod tests {
         assert_eq!(detail["pr_url"], "https://github.com/example-owner/scratch-repo/pull/7");
         assert_eq!(detail["approved_commit"], SHA);
         assert_eq!(detail["approval"], "answer-recorded");
+        assert_eq!(detail["title"], "Fix the typo", "the card shows the task's title");
         assert_eq!(detail["events_epoch"], "e100");
         assert_eq!(detail["tie"], "latest-local-run", "the Mac stores no tested commit, and the detail says which tie was used");
         assert_eq!(record_first_task(&conn, &org, "t_whatever", NOW + 1).unwrap(), CutoverResult::already(), "already recorded, whatever the id");
